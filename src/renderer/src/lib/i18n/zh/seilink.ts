@@ -212,4 +212,9 @@ export const ZH_SEILINK: Record<string, string> = {
   "Right": "右侧",
   "Above": "上方",
   "Below": "下方",
+  // WorldLink pin on top (261120)
+  "Pin on top": "置顶悬浮",
+  "Back to the room": "回到房间",
+  "Pinned on top": "已置顶悬浮",
+  "Back in the room": "已回到房间",
 };
