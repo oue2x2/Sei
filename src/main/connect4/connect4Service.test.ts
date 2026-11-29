@@ -63,6 +63,7 @@ import {
   linesText,
   fourChancesText,
   fourLineWords,
+  underWinColumns,
   connect4ChatFacts,
   reactionText,
   winningColumns,
@@ -560,6 +561,16 @@ describe('Four in a Row turns', () => {
       '. . . . Y Y .',
       '. R R R . . Y',
     ]);
+    // Red's three across row 3 needs column 6 row 3; column 6 holds one piece, so a piece there hands it over.
+    const under = B([
+      '. . . . . . .',
+      '. . . R . . .',
+      '. . Y Y Y . .',
+      '. . R R R . .',
+      '. . R R Y . .',
+      '. . R Y Y Y R',
+    ]);
+    expect(underWinColumns(under, 'r')).toEqual([5]);
     expect(fourChancesText(fork, sides, 'move')).toContain(
       'you have 2 spaces to make four next move (columns 1 and 5), and my one piece can fill only one of them',
     );
