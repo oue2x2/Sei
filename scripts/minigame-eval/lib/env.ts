@@ -139,6 +139,10 @@ export class Meter {
         if (kind === 'hop') kind = this.lastKind;
         else this.lastKind = kind;
         const at = Date.now();
+        // MG_DUMP_PROMPTS=<file>: append each request (system + messages) as one JSON line, to read what a turn saw.
+        if (process.env.MG_DUMP_PROMPTS) {
+          appendFileSync(process.env.MG_DUMP_PROMPTS, JSON.stringify({ at, kind, system: params.system, messages: params.messages }) + '\n');
+        }
         this.inflight++;
         try {
           const res = await inner.call(params);
