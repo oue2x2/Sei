@@ -150,6 +150,25 @@ them" ledger wording did not move it either). Echoing a tease back ("lol ur
 kinda slow yourself") was 5/8 in the probe and is left alone (pass 11 is
 the last change there).
 
+**The errands pit chain (261129, pass 69).** errands-03 on the 11-29
+scorecard (4 of 11 lines off) was a skill gap the brain then talked around.
+(1) find and dig({block}) picked different blocks: find scores candidates
+(exposed over buried, depth below her costs extra, recent failures skipped)
+but the dig by name took the plain nearest, a buried coal under her, and its
+walk dug her 10 blocks down. Both now use `behaviors/blockPick.js`. (2)
+give() walked with the bare pathfinder, which never climbs out of a hole,
+so every hand-over from the pit timed out with "try build to Y=71". It now
+walks with goTo(x,y,z)'s walk (`giveWalk` in registry.js: climbOut, then
+escapeUp after a failed walk far below). (3) Facts she misread: the vertical
+hint carries the count ("try build to Y=71 (pillar up 10)"; she pillared 4,
+then 2), a pillar that leaves her down a shaft says so (`pillarHoleNote`;
+she said "i'm out of the pit" at y=65 under a y=71 rim), and the give
+in_flight line says how many blocks are left and how far above her the
+player is ("almost there" while 16 blocks off and 10 down). Direct repros in
+`pathing-repro.mjs` (dig_name_after_find, shaft10_give, pocket10_give,
+buried_coal_give): 0/2 each on dev, 2/2 each after. gather() still anchors
+on the plain nearest block (not changed: it matters less for stone and logs).
+
 **Event-sourced FSM.** `src/bot/brain/fsm.js` is a priority queue with a
 single-flight dispatcher and one `AbortController`:
 

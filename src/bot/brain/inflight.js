@@ -112,9 +112,10 @@ export function describeArgs(name, args) {
  *
  * @param {{ id:number, name:string, args:any, startedAt:number, progress:any } | null} entry
  * @param {number} [now=Date.now()] — injected for deterministic tests.
- * @param {{ inventory?: Record<string, number> | null, giveWalking?: boolean | null }} [opts]
+ * @param {{ inventory?: Record<string, number> | null, giveWalking?: boolean | null, giveGap?: { blocks:number, up:number } | null }} [opts]
  *   inventory: the item counts the same snapshot shows on its inventory line.
  *   giveWalking: true while a running give() is still walking to the player.
+ *   giveGap: how far that walk still has to go (adapter observers/snapshot.js).
  * @returns {string} empty string when entry is null/undefined; otherwise the
  *   formatted line.
  */
@@ -161,8 +162,14 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
     // 261120 (pass 59): while the give is still walking over, say that.
     // "handing" read as the toss itself and she told them it had landed.
     // opts.giveWalking comes from the adapter (true while out of toss range).
+    // 261129 (pass 69): with how far there is still to go, and how far up
+    // they are when she is well below them (down a pit, at a cliff foot).
+    const gap = opts?.giveGap
+    const far = gap && Number.isFinite(gap.blocks)
+      ? ` (${gap.blocks} blocks to go${gap.up >= 3 ? `, and ${to} is ${gap.up} blocks above you` : ''})`
+      : ''
     const walking = opts?.giveWalking === true
-      ? `, still walking over to ${to} to hand them ${n}${entry.args.item}. Nothing is tossed until you get there`
+      ? `, still walking over to ${to} to hand them ${n}${entry.args.item}. Nothing is tossed until you get there${far}`
       : `, handing ${n}${entry.args.item} to ${to}. Nothing is handed over until the toss lands`
     suffix = `${walking}, so stopping it keeps them with you. They are meant for ${to}, so do not count them toward anything of yours`
   }
