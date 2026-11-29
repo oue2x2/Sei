@@ -68,6 +68,7 @@ import {
   __setBattleshipTestHooks,
   __resetBattleshipForTests,
   openHitsText,
+  openHitRuns,
   firedCellsText,
   roomCellsText,
   chatFactsText,
@@ -425,7 +426,9 @@ describe('Fleet Battle shots', () => {
     // T573: one frame for the whole shot turn, the one her say is spoken in.
     expect(turn).toContain('Checked facts, written the way you say them to');
     expect(JSON.stringify(calls[1].system)).toContain('ends with a \\"(game)\\" note that only you see');
-    expect(turn).toContain('- Your ships: 5 of 5 afloat (');
+    // The player's own lines say "you" for her (T573).
+    expect(JSON.stringify(calls[1].system)).toContain('own messages run the other way');
+    expect(turn).toContain("- Your ships (Player's): 5 of 5 afloat (");
     expect(turn).toContain('none sunk yet');
     expect(turn).not.toContain('Their ships you sank');
     expect(turn).not.toContain('your hit');
@@ -489,7 +492,7 @@ describe('Fleet Battle shots', () => {
     const rows = block.split('\\n').filter((l) => /^[A-J]  /.test(l));
     expect(rows).toHaveLength(10);
     expect(rows.join('')).not.toMatch(/S/);
-    expect(block).toContain('where I shoot');
+    expect(block).toContain("Player's board, the one I (Sui) shoot at");
     expect(block).not.toContain('Your own board');
   });
 
@@ -709,6 +712,17 @@ describe('Fleet Battle prompt facts', () => {
     );
     expect(text).toContain('- Cells you already fired at: E5, F5.');
     expect(text).toContain('- Next shot: mine.');
+    // Its own open hits as the X marks on the player's own board (T573).
+    const mine = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: ['E8', 'F8'] });
+    expect(mine).toContain('- My hits on your ships still afloat, marked on your fleet, the board with your own ships (not the board you shoot at): E8, F8. They are my hits on your ships, not yours');
+    expect(mine).toContain("My hits on Ren's board are never a tip");
+    expect(chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: [] })).toContain('- My hits on your ships still afloat: none.');
+    // Runs with their direction (T573): "the three X's in your column E" for E2-E4.
+    const runs = openHitRuns(gridWith({ E2: 'hit', E3: 'hit', E4: 'hit' }));
+    expect(runs).toEqual(['E2 to E4, 3 hits in a line across row E (the ends of the line not fired at yet: E1, E5)']);
+    const withRuns = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: ['E2', 'E3', 'E4'], theirOpenRuns: runs, myOpenHits: ['E2', 'E3', 'E4'], myOpenRuns: runs });
+    expect(withRuns).toContain('- Your hits on my ships that are still afloat: E2 to E4, 3 hits in a line across row E');
+    expect(withRuns).toContain('marked on your fleet, the board with your own ships (not the board you shoot at): E2 to E4, 3 hits in a line across row E');
     const none = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [] });
     expect(none).toContain('- My ships, the ones you shoot at: none sunk yet, all 5 afloat.');
     expect(none).toContain('- Your ships, the ones I shoot at: none sunk yet, all 5 afloat.');
@@ -747,7 +761,7 @@ describe('Fleet Battle turns after the 261128 eval', () => {
     reply = () => ({ content: [text('nice try')] });
     await handlePlayerChat({ characterId: CHAR, text: 'where are your ships?' });
     const sent = JSON.stringify(calls[0].messages);
-    expect(sent).toContain('(game) You placed your fleet.');
+    expect(sent).toContain("(game) Sui placed Sui's fleet.");
     expect(sent).not.toMatch(/carrier A1|A1 to A5/);
     const block = lastUserText(calls[0]);
     // No grids on a chat reply (T567): the facts are the board.
@@ -767,7 +781,9 @@ describe('Fleet Battle turns after the 261128 eval', () => {
     reply = () => ({ content: [text('lucky')] });
     await handlePlayerChat({ characterId: CHAR, text: 'where next?' });
     const block = lastUserText(calls[0]);
-    expect(block).toContain('- Your hits on my ships that are still afloat: A1 (which ship it is stays hidden until it sinks).');
+    // As runs with their direction and open ends (T573), like her own on a move turn.
+    expect(block).toContain('- Your hits on my ships that are still afloat: A1 alone (next to it, not fired at yet: ');
+    expect(block).toContain('(which ship it is stays hidden until it sinks).');
     expect(block).toContain('- Your last shots at my ships, newest first: A1 hit.');
     expect(block).toContain('- My last shots at your ships, newest first: miss.');
     expect(block).toContain('Everything you write now is said out loud');

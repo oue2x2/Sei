@@ -517,7 +517,7 @@ function maybeBeginBattle(s: Session): void {
   s.turn = s.playerStarts ? 'player' : 'ai';
   s.gameLog.push({
     ts: Date.now(),
-    text: `(game) Both fleets are placed. The battle starts; ${s.playerStarts ? `${s.names.player} fires` : 'you fire'} first.`,
+    text: `(game) Both fleets are placed. The battle starts; ${s.playerStarts ? s.names.player : s.names.me} fires first.`,
   });
   if (s.turn === 'ai') enqueueAiTurn(s);
 }
@@ -680,7 +680,9 @@ async function onPlaceTool(s: Session, tu: BoardToolUse, live: () => boolean): P
   // No cells here: the log rides every turn's thread, chat replies included,
   // and Haiku 5.5 read its own positions out to the player from it ("the
   // battleship's around C5 to C8", 261128 eval). Move turns show its board.
-  s.gameLog.push({ ts: Date.now(), text: '(game) You placed your fleet.' });
+  // By name like every other log line: the closing note says "you" for the
+  // player, so a "you" meaning her here gave the thread two frames (T573).
+  s.gameLog.push({ ts: Date.now(), text: `(game) ${s.names.me} placed ${s.names.me}'s fleet.` });
   capture('battleship_fleet_placed', {
     character_id: s.characterId,
     by: 'ai',
@@ -1140,7 +1142,8 @@ async function contractBlock(s: Session): Promise<string> {
       'at least two cells long. While they are learning, the say of your shot can be one of these tips about their ' +
       'last shot instead of table talk.',
     `Write only your own lines, never lines for ${playerName}, and no bracketed stage directions. ` +
-      `Lines starting with "(game)" come from the app, never from them, and in them ${me} is you: when ` +
+      `Lines starting with "(game)" come from the app, never from them. The move lines name both sides ` +
+      `("${playerName} fired at F5 on ${me}'s board"), and in them ${me} is you: when ` +
       `${playerName} sinks ${me}'s cruiser, you say "my cruiser", and ${playerName}'s ships are "your" ships when ` +
       `you talk to ${playerName}. ` +
       'The app tells you whose turn it is.',
@@ -1204,6 +1207,19 @@ const fired = (c: string): boolean => c === 'hit' || c === 'miss' || c === 'sunk
  * in a game (261128 eval).
  */
 export function openHitsText(grid: BATTLESHIPGrid): string {
+  const parts = openHitRuns(grid);
+  return parts.length
+    ? `My hits on your ships still afloat: ${parts.join('; ')}.`
+    : 'My hits on your ships still afloat: none (every ship of yours I hit is sunk).';
+}
+
+/**
+ * The open hits on a grid as the runs a player sees ("E2 to E4, 3 hits in a
+ * line across row E (the ends of the line not fired at yet: E1, E5)"), each
+ * with the cells next to it not fired at. Move turns (her hits) and chat
+ * facts (both sides) share it.
+ */
+export function openHitRuns(grid: BATTLESHIPGrid): string[] {
   // T573: grouped into the runs a player sees. Listed one by one, Haiku 5.5
   // fired across a two-hit line as often as along it, and its says named the
   // wrong direction ("three in a row going up and down" for E6-E8).
@@ -1263,9 +1279,7 @@ export function openHitsText(grid: BATTLESHIPGrid): string {
       );
     }
   }
-  return parts.length
-    ? `My hits on your ships still afloat: ${parts.join('; ')}.`
-    : 'My hits on your ships still afloat: none (every ship of yours I hit is sunk).';
+  return parts;
 }
 
 /** The cells next to a grid's open hits ("hit", ship afloat) not fired at yet, in row order. */
@@ -1384,6 +1398,16 @@ export function chatFactsText(f: {
   theirOpenHits: ReadonlyArray<string>;
   /** The cells next to those hits the player has not fired at. */
   theirOpenNext?: ReadonlyArray<string>;
+  /** Its own hits on the player's ships still afloat (the X marks the player sees on their own board). */
+  myOpenHits?: ReadonlyArray<string>;
+  /**
+   * Both sides' open hits as runs with their direction and open ends
+   * (`openHitRuns`). With bare cells, says named the wrong direction to a
+   * beginner ("the three X's in your column E", "go for the ends of that
+   * line, D or F in row E" for E2-E3; T573 teaching games).
+   */
+  theirOpenRuns?: ReadonlyArray<string>;
+  myOpenRuns?: ReadonlyArray<string>;
 }): string {
   const P = f.player;
   const M = f.me;
@@ -1420,14 +1444,35 @@ export function chatFactsText(f: {
     // No cells for its own shots: with them it kept tipping the player
     // toward its own hits on the player's board (probes v2 to v7).
     `- My last shots at your ships, newest first: ${last('ai', 'your', false)}. My hits on your ships so far: ${hitsBy('ai')}.`,
-    `- Your hits on my ships that are still afloat: ${f.theirOpenHits.join(', ') || 'none'}` +
+    // The cells of its open hits after all (T573), as marks on the player's
+    // OWN board: the player sees them there and asks about them ("are the
+    // x's on e8 to h8 one ship?"), and without the cells every character
+    // took them for the player's hits ("your hits on my ships are 4, all on
+    // one line"; Lyra: "your E1 and E2 aren't in my shots at all").
+    // Said as "your fleet": "the X marks you see on your own board" met a
+    // player's "the X at I10 is on your board" (its board) and Chen Wei told
+    // them their own hit was his (one T573 teaching game, unmeasured since).
+    ...(f.myOpenHits
+      ? [
+          f.myOpenHits.length
+            ? `- My hits on your ships still afloat, marked on your fleet, the board with your own ships (not the board you shoot at): ${(f.myOpenRuns?.length ? f.myOpenRuns : f.myOpenHits).join(f.myOpenRuns?.length ? '; ' : ', ')}. ` +
+              'They are my hits on your ships, not yours, and never a cell for you to fire at (you fire at my board).'
+            : '- My hits on your ships still afloat: none.',
+        ]
+      : []),
+    f.theirOpenRuns?.length
+      ? `- Your hits on my ships that are still afloat: ${f.theirOpenRuns.join('; ')} (which ship it is stays hidden until it sinks).`
+      : `- Your hits on my ships that are still afloat: ${f.theirOpenHits.join(', ') || 'none'}` +
       (f.theirOpenHits.length
         ? ` (which ship it is stays hidden until it sinks). Next to them, not fired at yet: ${(f.theirOpenNext ?? []).join(', ') || 'none'}.`
         : '.'),
     `- Cells you already fired at: ${playerFired || 'none yet'}.`,
     `- Next shot: ${f.turn === 'ai' ? 'mine' : 'yours'}.`,
     `A tip for ${P} about where to shoot is only about ${P}'s own open hits above and the cells next to them; ` +
-      'with none, there is no cell to tip.',
+      'with none, there is no cell to tip.' +
+      // Her own cells are back in (T573) and she tipped toward them once
+      // ("keep shooting along column 1, down to C1" on the player's own board).
+      (f.myOpenHits?.length ? ` My hits on ${P}'s board are never a tip: ${P} cannot fire at their own board.` : ''),
   ].join('\n');
 }
 
@@ -1548,7 +1593,9 @@ function turnBlock(
         `"my" are you, ${M}).`,
     );
     lines.push(
-      `Your board, ${P}, where I shoot ("." I have not fired there, "o" my miss, "X" my hit on a ship of yours ` +
+      // Named, not "Your board": she read "Your board" as her own and said the
+      // note had "me firing at my own board" (T573, 3 of 3 Sui games).
+      `${P}'s board, the one I (${M}) shoot at ("." I have not fired there, "o" my miss, "X" my hit on a ship of yours ` +
         `still afloat, "#" a ship of yours I sank). I fired ${s.aiShots} shot${s.aiShots === 1 ? '' : 's'}:`,
     );
     lines.push(gridText(s.playerGrid, false));
@@ -1575,8 +1622,8 @@ function turnBlock(
             : '- My last shot missed your ships.',
       );
     }
-    lines.push(`- Your ships: ${fleetCountText(s.playerGrid, 'I')}.`);
-    lines.push(`- My ships: ${fleetCountText(s.aiGrid, 'you')}.`);
+    lines.push(`- Your ships (${P}'s): ${fleetCountText(s.playerGrid, 'I')}.`);
+    lines.push(`- My ships (${M}'s): ${fleetCountText(s.aiGrid, 'you')}.`);
     const theirHits = s.history.filter((h) => h.by === 'player' && h.hit).length;
     const openOnMine = cellsWhere(s.aiGrid, (c) => c === 'hit');
     lines.push(
@@ -1625,6 +1672,9 @@ function turnBlock(
           turn: s.turn,
           theirOpenHits: cellsWhere(s.aiGrid, (c) => c === 'hit'),
           theirOpenNext: openHitNeighbours(s.aiGrid),
+          myOpenHits: cellsWhere(s.playerGrid, (c) => c === 'hit'),
+          theirOpenRuns: openHitRuns(s.aiGrid),
+          myOpenRuns: openHitRuns(s.playerGrid),
         }),
       );
     }
