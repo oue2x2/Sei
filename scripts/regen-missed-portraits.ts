@@ -18,9 +18,17 @@
  *   3. Otherwise render it exactly like a cast: buildRegenPortraitPrompt (the
  *      soulcaster sheet's image_prompt + framing + tone + beastkin + male
  *      lead), the owner's art_style mapped by resolveKusartStyleId, the
- *      proxy-forced TEXT_TO_IMAGE params (+ male negative), then
- *      zoomToCharacter + toCompliantPortraitPng, and img2skin's free painter
- *      for the skin (slim for female sheets).
+ *      proxy-forced TEXT_TO_IMAGE params with the proxy's prompt hygiene and
+ *      safety negative (loaded from SEI_PROXY_DIR), then zoomToCharacter +
+ *      toCompliantPortraitPng, and img2skin's free painter for the skin (slim
+ *      for female sheets).
+ *   3b. Output moderation (261130, scripts/lib/portraitModeration.ts, the
+ *      proxy's portrait gate): the finished portrait (and a re-pointed
+ *      existing object) is checked before anything is uploaded or written.
+ *      Flagged: render again, up to MAX_RENDERS in all, then skip the row
+ *      and log it (`blocked`). A re-pointed object that is flagged is left
+ *      alone and logged for a person. A check that cannot answer fails the
+ *      row (fail closed); a re-run picks it up again.
  *   4. Upload both objects (no overwrite), then update the row only if it is
  *      unchanged since step 1 (updated_at match) and still has no portrait.
  *      The characters_set_updated_at trigger bumps updated_at, which is what
@@ -32,6 +40,9 @@
  * Env (keys only via env, never files in the repo):
  *   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY   always
  *   KUSART_API_KEY                            --apply only
+ *   SEI_PROXY_DIR                             --apply only: a sei-proxy checkout
+ *       at or past dev 81bc733 (src/image/portraitPrompt.ts is loaded from it)
+ *   PORTRAIT_MOD_SEXUAL_SCORE                 optional, as on the proxy
  *   POSTHOG_HOST, POSTHOG_PROJECT_ID, POSTHOG_API_KEY
  *       optional: the owner's art_style is read from their portrait_generated
  *       events (the only server-side copy). Without them (or --no-posthog)
@@ -42,11 +53,13 @@
  *   npx tsx scripts/regen-missed-portraits.ts --apply --limit 10    # first 10 for real
  *   flags: --from ISO --to ISO --ids uuid,uuid (ignores the window)
  *          --concurrency 1|2 --log file.jsonl --no-posthog
+ *          --exclude-file ids.txt   (uuids never touched; # comments allowed)
  */
 import { createHash } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   buildRegenPortraitPrompt,
@@ -64,19 +77,24 @@ import {
   kusartCreateBody,
   objectPath,
   parseArgs,
+  parseIdList,
   pickArtStyle,
   rowAsCharacter,
   runPool,
   type ArtStyle,
   type CliArgs,
   type CloudRow,
+  type PromptHygiene,
   type StyleEvent,
 } from './lib/portraitRegen';
+import { moderatePortrait, parseSexualScoreMax, type ModerateDeps } from './lib/portraitModeration';
 
 const KUSART_BASE = 'https://api.kusa.pics';
 const KUSART_TASK_RUNNING = 41006;
 const POLL_MS = 2_000;
 const RENDER_TIMEOUT_MS = 120_000;
+/** Renders per row at most when moderation flags them (the first + 2 more). */
+const MAX_RENDERS = 3;
 
 class StopBatch extends Error {}
 
@@ -196,9 +214,26 @@ async function kusartPost(pathname: string, body: unknown, apiKey: string, signa
   return json.data ?? {};
 }
 
-async function renderPortrait(prompt: string, styleId: string, gender: string, apiKey: string): Promise<Buffer> {
+/** The proxy's prompt hygiene, from the sei-proxy checkout in SEI_PROXY_DIR. */
+async function loadPromptHygiene(): Promise<PromptHygiene> {
+  const dir = env('SEI_PROXY_DIR', true)!;
+  const file = path.resolve(dir, 'src/image/portraitPrompt.ts');
+  const mod = (await import(pathToFileURL(file).href)) as Partial<PromptHygiene>;
+  if (typeof mod.sanitizePortraitPrompt !== 'function' || typeof mod.buildPortraitNegative !== 'function') {
+    throw new Error(`${file} has no sanitizePortraitPrompt/buildPortraitNegative (proxy checkout too old?)`);
+  }
+  return { sanitizePortraitPrompt: mod.sanitizePortraitPrompt, buildPortraitNegative: mod.buildPortraitNegative };
+}
+
+async function renderPortrait(
+  prompt: string,
+  styleId: string,
+  gender: string,
+  apiKey: string,
+  hygiene: PromptHygiene,
+): Promise<Buffer> {
   const signal = AbortSignal.timeout(RENDER_TIMEOUT_MS);
-  const created = await kusartPost('/api/go/b2b/tasks/create', kusartCreateBody(prompt, styleId, gender), apiKey, signal);
+  const created = await kusartPost('/api/go/b2b/tasks/create', kusartCreateBody(prompt, styleId, gender, hygiene), apiKey, signal);
   const taskId = created.task_id;
   if (typeof taskId !== 'string' || !taskId) throw new Error('kusart create returned no task_id');
   let task = created;
@@ -252,12 +287,18 @@ function planFor(row: CloudRow, events: StyleEvent[]): Plan | null {
   return { row, prompt: built.prompt, gender: built.gender, artStyle, styleId: resolveKusartStyleId(artStyle, built.gender) };
 }
 
-type Outcome = 'generated' | 'repointed' | 'skipped' | 'conflict' | 'failed';
+type Outcome = 'generated' | 'repointed' | 'skipped' | 'blocked' | 'conflict' | 'failed';
+
+interface ApplyCtx {
+  apiKey: string;
+  hygiene: PromptHygiene;
+  moderation: ModerateDeps;
+}
 
 async function applyOne(
   sb: SupabaseClient,
   plan: Plan,
-  apiKey: string,
+  ctx: ApplyCtx,
   log: (rec: Record<string, unknown>) => Promise<void>,
 ): Promise<Outcome> {
   const id = plan.row.id;
@@ -279,10 +320,28 @@ async function applyOne(
   if (await objectExists(sb, 'portraits', name)) {
     action = 'repointed';
     portrait = await downloadObject(sb, 'portraits', name);
+    // Rendered by an earlier run, maybe before the gate existed: check it too.
+    const v = await moderatePortrait(portrait, ctx.moderation);
+    if (v.blocked) {
+      await log({ id, action: 'blocked', reason: 'existing_object_flagged', categories: v.categories, object: name });
+      return 'blocked';
+    }
   } else {
     action = 'generated';
-    const raw = await renderPortrait(plan.prompt, plan.styleId, plan.gender, apiKey);
-    portrait = await toCompliantPortraitPng(await zoomToCharacter(raw));
+    let clean: Buffer | null = null;
+    for (let attempt = 1; attempt <= MAX_RENDERS && !clean; attempt++) {
+      const raw = await renderPortrait(plan.prompt, plan.styleId, plan.gender, ctx.apiKey, ctx.hygiene);
+      const candidate = await toCompliantPortraitPng(await zoomToCharacter(raw));
+      // Throws when moderation cannot answer: the row fails, nothing uploaded.
+      const v = await moderatePortrait(candidate, ctx.moderation);
+      if (!v.blocked) clean = candidate;
+      else await log({ id, action: 'moderation_flagged', attempt, styleId: plan.styleId, categories: v.categories });
+    }
+    if (!clean) {
+      await log({ id, action: 'blocked', reason: 'flagged_every_render', renders: MAX_RENDERS, styleId: plan.styleId });
+      return 'blocked';
+    }
+    portrait = clean;
     const { error } = await sb.storage
       .from('portraits')
       .upload(name, portrait, { contentType: 'image/png', cacheControl: PORTRAIT_CACHE_CONTROL, upsert: false });
@@ -339,11 +398,18 @@ async function main(): Promise<void> {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const apiKey = args.apply ? env('KUSART_API_KEY', true)! : '';
+  const hygiene = args.apply ? await loadPromptHygiene() : null;
+  const excluded = args.excludeFile ? parseIdList(await readFile(args.excludeFile, 'utf8')) : new Set<string>();
+  if (args.excludeFile) console.log(`[regen] --exclude-file: ${excluded.size} ids never touched`);
 
   const rows = await loadCandidates(sb, args);
   const skipCounts: Record<string, number> = {};
   const eligible: CloudRow[] = [];
   for (const r of rows) {
+    if (excluded.has(r.id.toLowerCase())) {
+      skipCounts.excluded = (skipCounts.excluded ?? 0) + 1;
+      continue;
+    }
     const e = eligibility(r);
     if (e.ok) eligible.push(r);
     else skipCounts[e.reason] = (skipCounts[e.reason] ?? 0) + 1;
@@ -400,7 +466,16 @@ async function main(): Promise<void> {
   const log = async (rec: Record<string, unknown>): Promise<void> => {
     await appendFile(logPath, JSON.stringify({ at: new Date().toISOString(), ...rec }) + '\n');
   };
-  const tally: Record<Outcome, number> = { generated: 0, repointed: 0, skipped: 0, conflict: 0, failed: 0 };
+  const ctx: ApplyCtx = {
+    apiKey,
+    hygiene: hygiene!,
+    moderation: {
+      supabaseUrl: env('SUPABASE_URL', true)!,
+      serviceKey: env('SUPABASE_SERVICE_ROLE_KEY', true)!,
+      sexualScoreMax: parseSexualScoreMax(process.env.PORTRAIT_MOD_SEXUAL_SCORE),
+    },
+  };
+  const tally: Record<Outcome, number> = { generated: 0, repointed: 0, skipped: 0, blocked: 0, conflict: 0, failed: 0 };
   let stop: string | null = null;
   await runPool(
     selected,
@@ -408,7 +483,7 @@ async function main(): Promise<void> {
     async (p, i) => {
       let outcome: Outcome;
       try {
-        outcome = await applyOne(sb, p, apiKey, log);
+        outcome = await applyOne(sb, p, ctx, log);
       } catch (err) {
         if (err instanceof StopBatch) stop = err.message;
         outcome = 'failed';

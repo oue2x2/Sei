@@ -5,6 +5,7 @@ import {
   kusartCreateBody,
   objectPath,
   parseArgs,
+  parseIdList,
   pickArtStyle,
   rowAsCharacter,
   runPool,
@@ -100,12 +101,34 @@ describe('buildRowPatch', () => {
 });
 
 describe('kusartCreateBody', () => {
-  it('forces the proxy params and adds the male negative only for male', () => {
-    const m = kusartCreateBody('p', '13', 'male') as { params: Record<string, unknown> };
-    expect(m.params).toMatchObject({ prompt: 'p', style_id: '13', width: 960, height: 1680, amount: 1, watermark: false });
-    expect(String(m.params.negative_prompt)).toContain('1girl');
-    const f = kusartCreateBody('p', '15', 'female') as { params: Record<string, unknown> };
-    expect(f.params).not.toHaveProperty('negative_prompt');
+  it("forces the proxy params and applies the proxy's hygiene for every gender", () => {
+    const hygiene = {
+      sanitizePortraitPrompt: (p: string) => `clean:${p}`,
+      buildPortraitNegative: (g: unknown) => `neg:${String(g)}`,
+    };
+    for (const g of ['male', 'female', 'other']) {
+      const b = kusartCreateBody('p', '13', g, hygiene) as { params: Record<string, unknown> };
+      expect(b.params).toEqual({
+        prompt: 'clean:p',
+        negative_prompt: `neg:${g}`,
+        style_id: '13',
+        width: 960,
+        height: 1680,
+        amount: 1,
+        watermark: false,
+      });
+    }
+  });
+});
+
+describe('parseIdList', () => {
+  it('reads uuids split by lines, commas or spaces, with # comments', () => {
+    const OTHER = '22222222-2222-4222-8222-222222222222';
+    const ids = parseIdList(`# reverted 261130\n${ID.toUpperCase()}, ${OTHER}  # two\n\n${ID}\n`);
+    expect([...ids].sort()).toEqual([ID, OTHER]);
+  });
+  it('refuses anything that is not a uuid', () => {
+    expect(() => parseIdList('11111111-1111\n')).toThrow(/not a uuid/);
   });
 });
 
@@ -125,6 +148,11 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--ids', 'nope'])).toThrow(/uuid/);
     expect(() => parseArgs(['--from', 'yesterday'])).toThrow(/date/);
     expect(parseArgs(['--ids', ID.toUpperCase()]).ids).toEqual([ID]);
+  });
+  it('takes --exclude-file', () => {
+    expect(parseArgs([]).excludeFile).toBeNull();
+    expect(parseArgs(['--exclude-file', 'x.txt']).excludeFile).toBe('x.txt');
+    expect(() => parseArgs(['--exclude-file'])).toThrow(/needs a value/);
   });
 });
 

@@ -146,27 +146,32 @@ export function buildRowPatch(
 }
 
 /**
- * Upstream negative prompt per gender. SOURCE OF TRUTH: sei-proxy
- * src/image/generatePortrait.ts PORTRAIT_NEGATIVE_BY_GENDER (the proxy adds it
- * when the client's create body says gender 'male'). Keep in sync.
+ * The proxy's prompt hygiene (sei-proxy src/image/portraitPrompt.ts:
+ * sanitizePortraitPrompt + buildPortraitNegative, v97 261130). That code is
+ * private, so the script loads it at run time from a sei-proxy checkout
+ * (SEI_PROXY_DIR) instead of keeping a copy here.
  */
-export const PORTRAIT_NEGATIVE_BY_GENDER: Readonly<Record<string, string>> = {
-  male:
-    '1girl, woman, female, feminine, breasts, cleavage, nsfw, nude, topless, ' +
-    'shirtless, bare chest, open shirt, nipples, abs, crotch, underwear, ' +
-    'revealing clothes, multiple people',
-};
+export interface PromptHygiene {
+  sanitizePortraitPrompt: (prompt: string) => string;
+  buildPortraitNegative: (gender: unknown) => string;
+}
 
-/** Proxy-forced KusArt params (sei-proxy generatePortrait.ts generatePortraitCreateRoute). */
-export function kusartCreateBody(prompt: string, styleId: string, gender: string): Record<string, unknown> {
-  const negative = Object.prototype.hasOwnProperty.call(PORTRAIT_NEGATIVE_BY_GENDER, gender)
-    ? PORTRAIT_NEGATIVE_BY_GENDER[gender]
-    : undefined;
+/**
+ * Proxy-forced KusArt params (sei-proxy generatePortrait.ts
+ * generatePortraitCreateRoute): the sanitized prompt, the safety + framing
+ * negative for every gender, fixed size, one image, no watermark.
+ */
+export function kusartCreateBody(
+  prompt: string,
+  styleId: string,
+  gender: string,
+  hygiene: PromptHygiene,
+): Record<string, unknown> {
   return {
     task_type: 'TEXT_TO_IMAGE',
     params: {
-      prompt,
-      ...(negative ? { negative_prompt: negative } : {}),
+      prompt: hygiene.sanitizePortraitPrompt(prompt),
+      negative_prompt: hygiene.buildPortraitNegative(gender),
       style_id: styleId,
       width: 960,
       height: 1680,
@@ -174,6 +179,26 @@ export function kusartCreateBody(prompt: string, styleId: string, gender: string
       watermark: false,
     },
   };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Ids from an --exclude-file: uuids separated by newlines, commas or spaces;
+ * `#` starts a comment. Anything else on a line is an error (a typo must not
+ * silently let an excluded character through).
+ */
+export function parseIdList(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    for (const tok of line.replace(/#.*$/, '').split(/[\s,]+/)) {
+      const id = tok.trim().toLowerCase();
+      if (!id) continue;
+      if (!UUID_RE.test(id)) throw new Error(`--exclude-file: not a uuid: ${id}`);
+      out.add(id);
+    }
+  }
+  return out;
 }
 
 /** KusArt business codes that mean the account cannot pay: stop the whole batch. */
@@ -188,6 +213,8 @@ export interface CliArgs {
   concurrency: number;
   log: string | null;
   posthog: boolean;
+  /** --exclude-file: ids never touched (listed in a file, see parseIdList). */
+  excludeFile: string | null;
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs {
@@ -200,6 +227,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     concurrency: MAX_CONCURRENCY,
     log: null,
     posthog: true,
+    excludeFile: null,
   };
   const value = (i: number, flag: string): string => {
     const v = argv[i + 1];
@@ -246,6 +274,9 @@ export function parseArgs(argv: readonly string[]): CliArgs {
       }
       case '--log':
         out.log = value(i++, a);
+        break;
+      case '--exclude-file':
+        out.excludeFile = value(i++, a);
         break;
       default:
         throw new Error(`unknown argument: ${a}`);
