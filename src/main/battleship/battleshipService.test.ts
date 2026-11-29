@@ -747,7 +747,7 @@ describe('Fleet Battle turns after the 261128 eval', () => {
     reply = () => ({ content: [text('nice try')] });
     await handlePlayerChat({ characterId: CHAR, text: 'where are your ships?' });
     const sent = JSON.stringify(calls[0].messages);
-    expect(sent).toContain('(game) You placed your fleet.');
+    expect(sent).toContain("(game) Sui placed Sui's fleet.");
     expect(sent).not.toMatch(/carrier A1|A1 to A5/);
     const block = lastUserText(calls[0]);
     // No grids on a chat reply (T567): the facts are the board.

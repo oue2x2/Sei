@@ -517,7 +517,7 @@ function maybeBeginBattle(s: Session): void {
   s.turn = s.playerStarts ? 'player' : 'ai';
   s.gameLog.push({
     ts: Date.now(),
-    text: `(game) Both fleets are placed. The battle starts; ${s.playerStarts ? `${s.names.player} fires` : 'you fire'} first.`,
+    text: `(game) Both fleets are placed. The battle starts; ${s.playerStarts ? s.names.player : s.names.me} fires first.`,
   });
   if (s.turn === 'ai') enqueueAiTurn(s);
 }
@@ -680,7 +680,9 @@ async function onPlaceTool(s: Session, tu: BoardToolUse, live: () => boolean): P
   // No cells here: the log rides every turn's thread, chat replies included,
   // and Haiku 5.5 read its own positions out to the player from it ("the
   // battleship's around C5 to C8", 261128 eval). Move turns show its board.
-  s.gameLog.push({ ts: Date.now(), text: '(game) You placed your fleet.' });
+  // By name like every other log line: the closing note says "you" for the
+  // player, so a "you" meaning her here gave the thread two frames (T573).
+  s.gameLog.push({ ts: Date.now(), text: `(game) ${s.names.me} placed ${s.names.me}'s fleet.` });
   capture('battleship_fleet_placed', {
     character_id: s.characterId,
     by: 'ai',
@@ -1140,7 +1142,8 @@ async function contractBlock(s: Session): Promise<string> {
       'at least two cells long. While they are learning, the say of your shot can be one of these tips about their ' +
       'last shot instead of table talk.',
     `Write only your own lines, never lines for ${playerName}, and no bracketed stage directions. ` +
-      `Lines starting with "(game)" come from the app, never from them, and in them ${me} is you: when ` +
+      `Lines starting with "(game)" come from the app, never from them. The move lines name both sides ` +
+      `("${playerName} fired at F5 on ${me}'s board"), and in them ${me} is you: when ` +
       `${playerName} sinks ${me}'s cruiser, you say "my cruiser", and ${playerName}'s ships are "your" ships when ` +
       `you talk to ${playerName}. ` +
       'The app tells you whose turn it is.',
