@@ -48,7 +48,11 @@ export function presenceOf(
 ): PresenceInfo {
   if (summon?.kind === 'online') return { category: 'in-game', label: t(PRESENCE_LABEL['in-game']) };
   if (summon?.kind === 'connecting')
-    return { category: 'connecting', label: t(PRESENCE_LABEL.connecting) };
+    return {
+      category: 'connecting',
+      // 261130: a summon waiting for the player's world to open.
+      label: summon.stage === 'waiting_world' ? t('Waiting for your world...') : t(PRESENCE_LABEL.connecting),
+    };
   const last = lastInteractionAt(character);
   if (!last) return { category: 'new', label: t(PRESENCE_LABEL.new) };
   const lastMs = Date.parse(last);

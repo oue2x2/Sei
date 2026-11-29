@@ -77,8 +77,10 @@ export function CallOverlayPusher(): null {
     }),
     ...Object.keys(backseatActive).filter((id) => backseatActive[id]),
     ...Object.keys(summons).filter((id) => {
-      const k = summons[id]?.kind;
-      return k === 'online' || k === 'connecting';
+      const st = summons[id];
+      // 261130: waiting for the world to open is not in the game yet.
+      if (st?.kind === 'connecting' && st.stage === 'waiting_world') return false;
+      return st?.kind === 'online' || st?.kind === 'connecting';
     }),
   ];
 

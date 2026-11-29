@@ -376,8 +376,10 @@ const replyClock = createVoiceReplyClock({
 
 /** A companion who is live (or joining) in a game answers through its bot. */
 function inGameNow(characterId: string): boolean {
-  const k = useDataStore.getState().summons[characterId]?.kind;
-  return k === 'online' || k === 'connecting';
+  const st = useDataStore.getState().summons[characterId];
+  // 261130: a companion waiting for the world to open answers in the app.
+  if (st?.kind === 'connecting' && st.stage === 'waiting_world') return false;
+  return st?.kind === 'online' || st?.kind === 'connecting';
 }
 /** A companion's slice of the interrupt counts, for its hang-up report. */
 function interruptsFor(characterId: string): { interrupts: CallInterruptCounts } {
@@ -1569,7 +1571,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         // floor and the idle-starter clock free up as soon as the quiet is
         // real. A straggler line landing inside the grace still feeds the
         // capture and re-arms the normal quiet window.
-        const k = useDataStore.getState().summons[speakerId]?.kind;
+        const st = useDataStore.getState().summons[speakerId];
+        // 261130: waiting for the world = answering in the app, like idle.
+        const k = st?.kind === 'connecting' && st.stage === 'waiting_world' ? 'idle' : st?.kind;
         if (
           k !== 'online' &&
           k !== 'connecting' &&

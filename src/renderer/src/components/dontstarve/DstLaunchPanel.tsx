@@ -27,6 +27,7 @@ import { DST_SURVIVORS, dstSurvivor } from '@shared/dstSurvivors';
 import { useT } from '../../lib/i18n';
 import { ERROR_COPY } from '../../lib/errors';
 import { attemptSummon } from '../../lib/summonFlow';
+import { isWaitingForWorld } from '../../lib/summonProgress';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { useDataStore } from '../../lib/stores/useDataStore';
 import { GamePackCard } from '../games/GamePackCard';
@@ -143,7 +144,7 @@ export function DstLaunchPanel({ characterId }: DstLaunchPanelProps): React.Reac
           </p>
         ) : (
           <button type="button" className={`${styles.btn} ${styles.btnBig}`} disabled={bigDisabled} onClick={showSetUp ? win.openSetup : onLaunch}>
-            {connecting ? t('Connecting...') : showSetUp ? t('Set up') : t('Launch')}
+            {connecting ? (isWaitingForWorld(summon) ? t('Waiting for your world...') : t('Connecting...')) : showSetUp ? t('Set up') : t('Launch')}
           </button>
         )}
         {setup.complete ? (

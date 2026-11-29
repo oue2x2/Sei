@@ -83,6 +83,11 @@ export interface ChatDeps {
   /** Task 4 — true when the character's bot is fully spawned in-world right now. */
   isInGame?: (characterId: string) => boolean;
   /**
+   * 261130 world wait: true while the character's summon waits for the
+   * player's world to open (it joins on its own once it does).
+   */
+  waitingForWorld?: (characterId: string) => boolean;
+  /**
    * 261020 (review): the game of the character's live play session, or null.
    * A chat quit_game whose plan leaves next_time_game out labels the plan
    * with it, matching the tag main gives the plan at game end.
@@ -143,6 +148,8 @@ interface WorldTruth {
   openWorldDetected: boolean;
   /** Game adapters (M0): status lines for the other self-launchable games. */
   otherWorlds?: { game: string; name: string; open: boolean }[];
+  /** 261130: this companion is waiting for the player's world to open. */
+  waitingForWorld?: boolean;
 }
 
 // 260725: doubled 6000 -> 12000 alongside the bot-side compaction trigger
@@ -797,6 +804,7 @@ async function prepareChatTurn(
     knowledge,
     openWorldDetected: world.openWorldDetected,
     otherWorlds: world.otherWorlds,
+    waitingForWorld: world.waitingForWorld === true,
     inGame: opts.inGame,
     voiceCall: opts.voiceCall === true,
     voicePeers: opts.voicePeers,
@@ -1058,7 +1066,11 @@ async function sendChatMessageImpl(
         await deps.lanReady;
         mark?.('lan_check_ms');
       }
-      return { openWorldDetected: deps.getLanState().kind === 'open', otherWorlds: otherWorldStatus(deps) };
+      return {
+        openWorldDetected: deps.getLanState().kind === 'open',
+        otherWorlds: otherWorldStatus(deps),
+        waitingForWorld: deps.waitingForWorld?.(args.characterId) === true,
+      };
     })();
     world.catch(() => {});
     // Build the prompt AFTER the user message is appended above, so the turn's
@@ -1948,6 +1960,8 @@ async function sendCompanionVoiceTurnImpl(
      * world existed — and repeated the "open to LAN" instructions to a player
      * standing in their open world. */
     openWorldDetected?: boolean;
+    /** 261130: the companion is waiting for the player's world to open. */
+    waitingForWorld?: boolean;
     /** 260708: honor a launch() call from this single-shot turn (no tool loop
      * runs here, so without this the model says "hopping in" and nothing
      * happens — the join only worked once the in-game sibling disconnected). */
@@ -1969,6 +1983,7 @@ async function sendCompanionVoiceTurnImpl(
 
     const prep = await prepareChatTurn(characterId, {
       openWorldDetected: ctx.openWorldDetected === true,
+      waitingForWorld: ctx.waitingForWorld === true,
       inGame: false,
       voiceCall: true,
       voicePeers: ctx.peers,
@@ -2061,7 +2076,7 @@ async function sendVoiceIdleTurnImpl(
   /** 260708: live LAN truth + single-shot launch honor (see
    * sendCompanionVoiceTurn) — an idle nudge that says "i'll hop in" must
    * actually join instead of hanging. */
-  opts: { openWorldDetected?: boolean; onLaunch?: () => void; awaitingAnswer?: boolean } = {},
+  opts: { openWorldDetected?: boolean; waitingForWorld?: boolean; onLaunch?: () => void; awaitingAnswer?: boolean } = {},
 ): Promise<{ messages: ChatMessage[]; endCall?: boolean }> {
   // The nudge can race a hang-up (the renderer timer fires as the call ends).
   // Without this guard the turn still runs a full paid LLM round-trip and
@@ -2084,6 +2099,7 @@ async function sendVoiceIdleTurnImpl(
   try {
     const prep = await prepareChatTurn(characterId, {
       openWorldDetected: opts.openWorldDetected === true,
+      waitingForWorld: opts.waitingForWorld === true,
       inGame: false,
       voiceCall: true,
       voicePeers: peers,
@@ -2200,12 +2216,13 @@ function resolveLaunch(
     if (world?.kind === 'open') {
       return { note: THOUGHT_JOINING_GAME, launch: { game, status: 'summoning' }, summon: true, game: gameId };
     }
+    // 261130 world wait: the summon waits for the world and joins once it opens.
     return {
       note:
-        `The player's ${row.name} world is not open, so you cannot join yet. ` +
-        'Ask them in your own voice to open their world in the game with the Sei mod enabled, then you can hop in.',
-      launch: { game, status: 'lan-not-open' },
-      summon: false,
+        `The player's ${row.name} world is not open yet, so you are waiting for it and will join on your own as soon as it opens. ` +
+        'Tell them in your own voice, in one short line, to open their world in the game with the Sei mod enabled and that you will hop in then. Do not call launch again.',
+      launch: { game, status: 'waiting' },
+      summon: true,
       game: gameId,
     };
   }
@@ -2255,13 +2272,15 @@ function resolveLaunch(
       game: 'minecraft',
     };
   }
+  // 261130 world wait: no world yet. The summon waits for it and joins once
+  // it opens, so the companion says so instead of a launch that bounces.
   return {
     note:
-      'The player\'s Minecraft world is not open to LAN, so you cannot join yet. ' +
+      'The player\'s Minecraft world is not open to LAN yet, so you are waiting for it and will join on your own as soon as it opens. ' +
       'In Minecraft they need to pause the game (press Esc), click "Open to LAN", then "Start LAN World". ' +
-      'Explain this to them in your own voice and ask them to do it, then you can hop in.',
-    launch: { game, status: 'lan-not-open' },
-    summon: false,
+      'Explain this to them in your own voice and tell them you will hop in once it is open. Do not call launch again.',
+    launch: { game, status: 'waiting' },
+    summon: true,
     game: 'minecraft',
   };
 }

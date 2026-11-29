@@ -1547,6 +1547,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         // Task 4 — when the character is already in-game (spawned), route this
         // message into that live session instead of the standalone chat brain.
         isInGame: (id) => deps.isSessionOnline(id),
+        // 261130: the summon is waiting for the player's world to open.
+        waitingForWorld: (id) => deps.supervisor.isWaitingForWorld?.(id) === true,
         liveGame: (id) => deps.sessionGame?.(id) ?? null,
         routeToBot: (id, payload) => deps.supervisor.sendSeiChat(id, payload),
         onLaunchFailed: (id, reason) => deps.notifyLaunchFailed(id, reason),
@@ -2403,6 +2405,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     return await sendVoiceIdleTurn(args.characterId, args.quietSeconds, args.peers, {
       awaitingAnswer: args.awaitingAnswer,
       openWorldDetected: idleWorldOpen,
+      waitingForWorld: deps.supervisor.isWaitingForWorld?.(args.characterId) === true,
       onLaunch: idleLaunchable
         ? () => {
             void deps.supervisor.summon(args.characterId).catch((e) => {
@@ -2451,13 +2454,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // launch() the way chat:send does, gated on the world actually being open.
     const reactWorldOpen = deps.getLanState().kind === 'open';
     // 260828 retry-loop guard — same as the idle-nudge honor above.
-    const reactLaunchable = reactWorldOpen && blockedAutoSummon(args.characterId) === null;
+    // 261130 world wait: a player on the call asking to play with no world
+    // open yet is honored too: the summon waits and joins once it opens.
+    const reactLaunchable = blockedAutoSummon(args.characterId) === null;
     return await sendCompanionVoiceTurn(args.characterId, {
       speakerName: args.speakerName,
       text: args.text,
       peers: args.peers,
       depth: args.depth,
       openWorldDetected: reactWorldOpen,
+      waitingForWorld: deps.supervisor.isWaitingForWorld?.(args.characterId) === true,
       onLaunch: reactLaunchable
         ? () => {
             void deps.supervisor.summon(args.characterId).catch((e) => {

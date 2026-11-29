@@ -39,6 +39,8 @@ export interface SessionEndProps {
   error_class?: string;
   /** Short kick code ('kicked', 'name_taken', 'modded', 'other', ...). */
   kick_code?: string;
+  /** 261130: the world closed and the companion went back to waiting to rejoin. */
+  rejoin_wait?: boolean;
 }
 
 function isReason(r: unknown): r is SessionEndReason {
