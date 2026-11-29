@@ -714,7 +714,7 @@ describe('Fleet Battle prompt facts', () => {
     expect(text).toContain('- Next shot: mine.');
     // Its own open hits as the X marks on the player's own board (T573).
     const mine = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: ['E8', 'F8'] });
-    expect(mine).toContain('- My hits on your ships still afloat, the X marks you see on your own board: E8, F8. They are my hits on your ships, not yours');
+    expect(mine).toContain('- My hits on your ships still afloat, marked on your fleet, the board with your own ships (not the board you shoot at): E8, F8. They are my hits on your ships, not yours');
     expect(mine).toContain("My hits on Ren's board are never a tip");
     expect(chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: [] })).toContain('- My hits on your ships still afloat: none.');
     // Runs with their direction (T573): "the three X's in your column E" for E2-E4.
@@ -722,7 +722,7 @@ describe('Fleet Battle prompt facts', () => {
     expect(runs).toEqual(['E2 to E4, 3 hits in a line across row E (the ends of the line not fired at yet: E1, E5)']);
     const withRuns = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: ['E2', 'E3', 'E4'], theirOpenRuns: runs, myOpenHits: ['E2', 'E3', 'E4'], myOpenRuns: runs });
     expect(withRuns).toContain('- Your hits on my ships that are still afloat: E2 to E4, 3 hits in a line across row E');
-    expect(withRuns).toContain('the X marks you see on your own board: E2 to E4, 3 hits in a line across row E');
+    expect(withRuns).toContain('marked on your fleet, the board with your own ships (not the board you shoot at): E2 to E4, 3 hits in a line across row E');
     const none = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [] });
     expect(none).toContain('- My ships, the ones you shoot at: none sunk yet, all 5 afloat.');
     expect(none).toContain('- Your ships, the ones I shoot at: none sunk yet, all 5 afloat.');

@@ -1449,10 +1449,13 @@ export function chatFactsText(f: {
     // x's on e8 to h8 one ship?"), and without the cells every character
     // took them for the player's hits ("your hits on my ships are 4, all on
     // one line"; Lyra: "your E1 and E2 aren't in my shots at all").
+    // Said as "your fleet": "the X marks you see on your own board" met a
+    // player's "the X at I10 is on your board" (its board) and Chen Wei told
+    // them their own hit was his (one T573 teaching game, unmeasured since).
     ...(f.myOpenHits
       ? [
           f.myOpenHits.length
-            ? `- My hits on your ships still afloat, the X marks you see on your own board: ${(f.myOpenRuns?.length ? f.myOpenRuns : f.myOpenHits).join(f.myOpenRuns?.length ? '; ' : ', ')}. ` +
+            ? `- My hits on your ships still afloat, marked on your fleet, the board with your own ships (not the board you shoot at): ${(f.myOpenRuns?.length ? f.myOpenRuns : f.myOpenHits).join(f.myOpenRuns?.length ? '; ' : ', ')}. ` +
               'They are my hits on your ships, not yours, and never a cell for you to fire at (you fire at my board).'
             : '- My hits on your ships still afloat: none.',
         ]
