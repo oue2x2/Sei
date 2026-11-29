@@ -918,6 +918,17 @@ async function zoomToCharacter(bytes: Buffer): Promise<Buffer> {
   }
 }
 
+/**
+ * Whether a portrait from this KusArt style gets the zoomToCharacter crop
+ * (261130). Chibi (style 9) is drawn full body on purpose: the oversized head
+ * reads fine at avatar size, and the full-body rescue crop
+ * (ZOOM_FULLBODY_TORSO_FRAC) cut chibi heads in the portrait QA. Exported for
+ * unit tests.
+ */
+export function shouldZoomPortrait(styleId: string): boolean {
+  return styleId !== KUSART_STYLE_BY_ART_STYLE.chibi;
+}
+
 /** KusArt task result payload (subset we consume). */
 interface KusartTaskData {
   task_id?: unknown;
@@ -1370,10 +1381,12 @@ function classifyGenError(err: unknown): 'network' | 'generation_failed' {
  * multi-figure compositions, "reference sheet" phrasing must never be used,
  * and the wide "medium shot from the waist up" wording keeps the whole head
  * in frame so zoomToCharacter can tighten it deterministically afterwards.
+ * 261130: "with empty space above the head" became "the top of the hair is
+ * inside the frame"; the tag-weighted styles still cut 15 of 244 heads.
  */
 const PORTRAIT_FRAMING_SUFFIX =
   'One character, medium shot from the waist up. ' +
-  'The entire head is fully visible with empty space above the head. ' +
+  'The entire head is fully visible and the top of the hair is inside the frame. ' +
   'The character faces the viewer and looks toward the camera. Not a close up of the face. ' +
   'Front view, never seen from behind. ' +
   'Background: a softly blurred, out of focus setting that fits the character, ' +
@@ -1393,14 +1406,35 @@ const PORTRAIT_FRAMING_SUFFIX =
  *     but barely moves gender; on top of this lead it closes the remaining
  *     open-kimono / bare-chest renders, so the proxy adds a curated male
  *     negative when the create body says gender 'male'.
- * Female and 'other' prompts are unchanged.
+ * The framing tags (PORTRAIT_FRAMING_TAGS) follow, so the gender tags stay
+ * first.
  */
-export const MALE_PORTRAIT_PREFIX = 'solo, 1boy, male focus, masculine, fully clothed. ';
+export const MALE_PORTRAIT_PREFIX = 'solo, 1boy, male focus, masculine, fully clothed, ';
+
+/**
+ * Booru framing tags that lead EVERY portrait prompt (261130). The portrait
+ * QA (244 real portraits) found only 9% waist-up, because only male prompts
+ * led with tags and the styles weigh tags far above the natural-language
+ * suffix. The proxy (sei-proxy portraitPrompt.ts) adds the same tags for
+ * older clients and merges them, so sending them here is not doubled.
+ */
+export const PORTRAIT_FRAMING_TAGS = 'upper body, cowboy shot, looking at viewer, facing viewer, adult';
+
+/**
+ * The lead for a portrait prompt: gender tags (male only), then framing.
+ * Everyone gets "fully clothed" (the male prefix already has it): the
+ * 261130 A/B drew cleavage on benign female sheets without it.
+ */
+export function portraitLead(gender?: UniqueGender): string {
+  return gender === 'male'
+    ? `${MALE_PORTRAIT_PREFIX}${PORTRAIT_FRAMING_TAGS}. `
+    : `solo, ${PORTRAIT_FRAMING_TAGS}, fully clothed. `;
+}
 
 /**
  * Assemble the KusArt prompt: subject + framing suffix + optional tone clause
- * (expression/pose) + beastkin humanization clause, led by
- * MALE_PORTRAIT_PREFIX for male companions. Em/en dashes are stripped
+ * (expression/pose) + beastkin humanization clause, led by portraitLead
+ * (framing tags for everyone, plus MALE_PORTRAIT_PREFIX for male companions). Em/en dashes are stripped
  * (the subject and tone are LLM-written and may contain them) — user copy
  * standard, and the image model reads a comma identically. Pure; exported for
  * unit tests.
@@ -1417,7 +1451,7 @@ export function assemblePortraitPrompt(args: {
   const tone = String(args.tone ?? '').replace(/\s+/g, ' ').trim();
   const toneClause = tone ? ` Their expression, pose and body language convey: ${tone}.` : '';
   const subject = args.subject.trim().replace(/[.\s]+$/, '');
-  const lead = args.gender === 'male' ? MALE_PORTRAIT_PREFIX : '';
+  const lead = portraitLead(args.gender);
   return (`${lead}${subject}. ${PORTRAIT_FRAMING_SUFFIX}` + toneClause + beastkinClause).replace(
     /\s*[—–]\s*/g,
     ', ',
@@ -1572,7 +1606,7 @@ export async function regeneratePortrait(args: RegeneratePortraitArgs): Promise<
   }
   let bytes: Buffer;
   try {
-    const cropped = await zoomToCharacter(outcome.png);
+    const cropped = shouldZoomPortrait(styleId) ? await zoomToCharacter(outcome.png) : outcome.png;
     bytes = await toCompliantPortraitPng(cropped);
   } catch (err) {
     console.warn(`[sei] portrait regenerate post-process failed: ${errText(err)}`);
@@ -1825,8 +1859,9 @@ async function runPipeline(args: {
     // Deterministic zoom-crop (character ≈ 75% of frame height). Best-effort:
     // returns rawPng unchanged when the focus detector isn't confident. BOTH
     // branches consume the crop — the tight framing also keeps the skin
-    // painter's dominant-color sample off the blurred background.
-    const cropped = await zoomToCharacter(rawPng);
+    // painter's dominant-color sample off the blurred background. Chibi is
+    // kept uncropped (shouldZoomPortrait).
+    const cropped = shouldZoomPortrait(styleId) ? await zoomToCharacter(rawPng) : rawPng;
     try {
       portraitBytes = await toCompliantPortraitPng(cropped);
       emit('portrait', 'done');

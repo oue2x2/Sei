@@ -42,10 +42,13 @@ import {
   generatePortraitPng,
   isPortraitBlocked,
   MALE_PORTRAIT_PREFIX,
+  PORTRAIT_FRAMING_TAGS,
   PORTRAIT_RETRY_MIN_MS,
   PortraitBlockedError,
   portraitGeneratedProps,
+  portraitLead,
   portraitOutcomeProps,
+  shouldZoomPortrait,
   regeneratePortrait,
   renderPortraitWithRetry,
   resolveKusartStyleId,
@@ -137,7 +140,9 @@ afterEach(async () => {
 describe('assemblePortraitPrompt', () => {
   it('appends the framing suffix, tone + beastkin clauses and strips dashes', () => {
     const p = assemblePortraitPrompt({ subject: 'A knight — armored.', tone: 'calm – steady', beastkin: true });
-    expect(p.startsWith('A knight, armored. One character, medium shot from the waist up.')).toBe(true);
+    expect(p.startsWith(`${portraitLead()}A knight, armored. One character, medium shot from the waist up.`)).toBe(true);
+    expect(p).toContain('The entire head is fully visible and the top of the hair is inside the frame.');
+    expect(p).not.toContain('empty space above the head');
     expect(p).toContain('convey: calm, steady.');
     expect(p).toContain('Beastkin: fully human face');
     expect(p).not.toMatch(/[—–]/);
@@ -149,20 +154,36 @@ describe('assemblePortraitPrompt', () => {
   });
   // Product call 261107: male portraits lead with booru tags so the
   // female-biased KusArt styles draw a (clothed) man.
-  it('leads male prompts with the 1boy / male focus / fully clothed tags', () => {
+  it('leads male prompts with the 1boy / male focus / fully clothed tags, then the framing tags', () => {
     const args = { subject: 'A wolf beastkin young man.', tone: 'sly', beastkin: true };
     const p = assemblePortraitPrompt({ ...args, gender: 'male' });
-    expect(MALE_PORTRAIT_PREFIX).toBe('solo, 1boy, male focus, masculine, fully clothed. ');
-    expect(p.startsWith('solo, 1boy, male focus, masculine, fully clothed. A wolf beastkin young man. One character')).toBe(true);
-    expect(p).toBe(MALE_PORTRAIT_PREFIX + assemblePortraitPrompt(args));
+    expect(MALE_PORTRAIT_PREFIX).toBe('solo, 1boy, male focus, masculine, fully clothed, ');
+    expect(p.startsWith(
+      'solo, 1boy, male focus, masculine, fully clothed, upper body, cowboy shot, looking at viewer, facing viewer, adult. ' +
+        'A wolf beastkin young man. One character',
+    )).toBe(true);
   });
-  it('leaves female, other and unspecified-gender prompts byte-identical', () => {
+  // 261130 portrait QA: only 9% came out waist-up; every gender now leads
+  // with the framing tags (the proxy adds the same ones for older clients).
+  it('leads female, other and unspecified-gender prompts with the same framing tags', () => {
     const args = { subject: 'A fox beastkin woman — ranger.', tone: 'warm', beastkin: true };
     const plain = assemblePortraitPrompt(args);
     expect(assemblePortraitPrompt({ ...args, gender: 'female' })).toBe(plain);
     expect(assemblePortraitPrompt({ ...args, gender: 'other' })).toBe(plain);
     expect(plain).not.toContain('1boy');
-    expect(plain.startsWith('A fox beastkin woman, ranger. One character')).toBe(true);
+    expect(PORTRAIT_FRAMING_TAGS).toBe('upper body, cowboy shot, looking at viewer, facing viewer, adult');
+    expect(plain.startsWith(
+      'solo, upper body, cowboy shot, looking at viewer, facing viewer, adult, fully clothed. A fox beastkin woman, ranger. One character',
+    )).toBe(true);
+  });
+});
+
+describe('shouldZoomPortrait', () => {
+  it('skips the zoom crop for chibi (style 9) only', () => {
+    expect(shouldZoomPortrait('9')).toBe(false);
+    for (const id of ['13', '14', '15', '18', '19', '59', '208', '211']) {
+      expect(shouldZoomPortrait(id)).toBe(true);
+    }
   });
 });
 
@@ -316,14 +337,15 @@ describe('buildRegenPortraitPrompt', () => {
     const r = buildRegenPortraitPrompt(makeChar({ metadata: { soulcaster_sheet: SHEET } }));
     expect(r).not.toBeNull();
     expect(r!.gender).toBe('female');
-    expect(r!.prompt.startsWith('A wolf-eared ranger with silver hair. One character')).toBe(true);
+    expect(r!.prompt.startsWith(`${portraitLead('female')}A wolf-eared ranger with silver hair. One character`)).toBe(true);
     expect(r!.prompt).toContain('direct and candid, never flustered');
     expect(r!.prompt).toContain('Beastkin:');
   });
   it('adds the male lead for a male sheet', () => {
     const r = buildRegenPortraitPrompt(makeChar({ metadata: { soulcaster_sheet: { ...SHEET, gender: 'male' } } }));
     expect(r!.gender).toBe('male');
-    expect(r!.prompt.startsWith(`${MALE_PORTRAIT_PREFIX}A wolf-eared ranger with silver hair. One character`)).toBe(true);
+    expect(r!.prompt.startsWith(`${portraitLead('male')}A wolf-eared ranger with silver hair. One character`)).toBe(true);
+    expect(r!.prompt.startsWith(MALE_PORTRAIT_PREFIX)).toBe(true);
   });
   it('falls back to name + description + persona source for hand-made characters', () => {
     const r = buildRegenPortraitPrompt(makeChar());

@@ -468,7 +468,12 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
                 >
                   <span className={styles.pickerRowAvatar}>
                     {src ? (
-                      <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      // 50% 18%: the face sits high in the tall portrait (261130).
+                      <img
+                        src={src}
+                        alt=""
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: '50% 18%' }}
+                      />
                     ) : (
                       <PixelPortrait
                         seed={c.id + c.name}
