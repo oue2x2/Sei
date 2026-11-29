@@ -315,13 +315,21 @@ export const FACTS_WIN =
  * (T573 skill runs: 17 scratch and 22 said lines over 15 Fleet Battle games,
  * 15 scratch over 40 Four in a Row games). A line in the user turn insisting
  * it is right made that worse; the system prompt is where it is vouched for.
+ * Its last two sentences: the note says "you" for the player and the
+ * player's own lines say "you" for her, so "you hit E4 on my board" (right)
+ * met "Your hits on my ships so far: 0" and she corrected the player with a
+ * wrong claim ("Wait, you misread it. I'm the one who hit, not you"; "You
+ * sank my battleship, not the other way round"): 4 of 10 wrong claims in one
+ * T573 teaching game were such corrections.
  */
 export function gameNoteRule(player: string, me: string): string {
   return (
     `Each of your turns ends with a "(game)" note that only you see. The app writes it from the real game ` +
     `state: the board and the facts it worked out, written the way you would say them to ${player} ("you" is ` +
     `${player}, "I" and "my" are you, ${me}). ${player} never sees it and never writes it, so it is not a ` +
-    'message from them and nothing to comment on. Trust it over your own count of the grid, which can slip.'
+    'message from them and nothing to comment on. Trust it over your own count of the grid, which can slip. ' +
+    `${player}'s own messages run the other way: when ${player} says "you", that is you, ${me}, and "my" is ` +
+    `${player}'s. Before you tell ${player} something they said is wrong, read it that way and check it again.`
   );
 }
 

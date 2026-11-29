@@ -425,6 +425,8 @@ describe('Fleet Battle shots', () => {
     // T573: one frame for the whole shot turn, the one her say is spoken in.
     expect(turn).toContain('Checked facts, written the way you say them to');
     expect(JSON.stringify(calls[1].system)).toContain('ends with a \\"(game)\\" note that only you see');
+    // The player's own lines say "you" for her (T573).
+    expect(JSON.stringify(calls[1].system)).toContain('own messages run the other way');
     expect(turn).toContain("- Your ships (Player's): 5 of 5 afloat (");
     expect(turn).toContain('none sunk yet');
     expect(turn).not.toContain('Their ships you sank');
