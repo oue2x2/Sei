@@ -621,8 +621,9 @@ export function loadSharp(): SharpLike | null {
  * (≤PORTRAIT_MAX_DIM² and ≤PORTRAIT_MAX_BYTES) so applyPortrait's validation
  * accepts them. Uses sharp (via img2skin) to progressively downscale + palette-
  * compress; falls back to the raw bytes only when they are already compliant.
+ * Exported for scripts/regen-missed-portraits.ts (same post-processing as a cast).
  */
-async function toCompliantPortraitPng(bytes: Buffer): Promise<Buffer> {
+export async function toCompliantPortraitPng(bytes: Buffer): Promise<Buffer> {
   let dims: { width: number; height: number } | null = null;
   try {
     dims = parsePngIhdr(bytes);
@@ -853,8 +854,9 @@ export function computeCropWindow(
  *
  * Best-effort throughout: sharp unavailable, decode error, or a non-confident
  * detection all return the original bytes unchanged. Never upscales.
+ * Exported for scripts/regen-missed-portraits.ts (same post-processing as a cast).
  */
-async function zoomToCharacter(bytes: Buffer): Promise<Buffer> {
+export async function zoomToCharacter(bytes: Buffer): Promise<Buffer> {
   try {
     const sharp = loadSharp();
     if (!sharp) return bytes;

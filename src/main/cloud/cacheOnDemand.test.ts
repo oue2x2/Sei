@@ -428,6 +428,49 @@ describe('ensureLocallyCached — refresh-on-open', () => {
     expect(saveCharacterRawMock).not.toHaveBeenCalled();
   });
 
+  it('own companion cast without a portrait adopts a server-drawn portrait + painted skin (scripts/regen-missed-portraits.ts)', async () => {
+    // The local copy a failed-portrait cast left: no portrait, no skin, no
+    // skin_pending, watermark never set (only refreshFromCloud sets it).
+    await makeLocal(UUID_A);
+    getCharacterMock.mockResolvedValue(
+      makeLocalChar({
+        owner: OWNER,
+        shared: false,
+        kind: 'unique',
+        metadata: { voiceId: 'v1', soulcaster_sheet: { image_prompt: 'x', gender: 'female' } },
+        cloud_updated_at: null,
+      }),
+    );
+    // The row after the backfill wrote it (as rowToCharacter maps it).
+    downloadCharacterMock.mockResolvedValue(
+      makeCharacter({
+        owner: OWNER,
+        shared: false,
+        kind: 'unique',
+        portrait_image: `${UUID_A}.png`,
+        skin: { source: 'upload', mojang_username: null, png_sha256: 'abc', applied_at: '2026-11-30T00:00:00.000Z' },
+        metadata: { voiceId: 'v1', soulcaster_sheet: { image_prompt: 'x', gender: 'female' }, skin_pending: true },
+        cloud_updated_at: '2026-11-30T00:00:01.000Z',
+      }),
+    );
+    downloadPortraitMock.mockResolvedValue(Buffer.from([9, 9, 9]));
+    downloadSkinMock.mockResolvedValue(Buffer.from([1, 2, 3, 4]));
+
+    const { ensureLocallyCached } = await import('./cacheOnDemand');
+    await ensureLocallyCached(UUID_A);
+
+    expect(downloadPortraitMock).toHaveBeenCalledWith(OWNER, UUID_A);
+    expect(downloadSkinMock).toHaveBeenCalledWith(OWNER, UUID_A);
+    const saved = saveCharacterRawMock.mock.calls[0][0];
+    expect(saved.portrait_image).toBe(`${UUID_A}.png`);
+    expect(saved.skin).toMatchObject({ source: 'upload', png_sha256: 'abc' });
+    // skin_pending rides metadata: the billed skin is made at the first Minecraft launch.
+    expect(saved.metadata.skin_pending).toBe(true);
+    expect(saved.cloud_updated_at).toBe('2026-11-30T00:00:01.000Z');
+    expect((await readFile(paths.portraitPath(UUID_A))).length).toBe(3);
+    expect((await readFile(paths.skinPngPath(UUID_A))).length).toBe(4);
+  });
+
   it('null local watermark counts as stale and backfills from cloud', async () => {
     await makeLocal(UUID_A);
     getCharacterMock.mockResolvedValue(makeLocalChar({ cloud_updated_at: null }));
