@@ -425,7 +425,7 @@ describe('Fleet Battle shots', () => {
     // T573: one frame for the whole shot turn, the one her say is spoken in.
     expect(turn).toContain('Checked facts, written the way you say them to');
     expect(JSON.stringify(calls[1].system)).toContain('ends with a \\"(game)\\" note that only you see');
-    expect(turn).toContain('- Your ships: 5 of 5 afloat (');
+    expect(turn).toContain("- Your ships (Player's): 5 of 5 afloat (");
     expect(turn).toContain('none sunk yet');
     expect(turn).not.toContain('Their ships you sank');
     expect(turn).not.toContain('your hit');
@@ -489,7 +489,7 @@ describe('Fleet Battle shots', () => {
     const rows = block.split('\\n').filter((l) => /^[A-J]  /.test(l));
     expect(rows).toHaveLength(10);
     expect(rows.join('')).not.toMatch(/S/);
-    expect(block).toContain('where I shoot');
+    expect(block).toContain("Player's board, the one I (Sui) shoot at");
     expect(block).not.toContain('Your own board');
   });
 

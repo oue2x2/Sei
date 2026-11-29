@@ -1551,7 +1551,9 @@ function turnBlock(
         `"my" are you, ${M}).`,
     );
     lines.push(
-      `Your board, ${P}, where I shoot ("." I have not fired there, "o" my miss, "X" my hit on a ship of yours ` +
+      // Named, not "Your board": she read "Your board" as her own and said the
+      // note had "me firing at my own board" (T573, 3 of 3 Sui games).
+      `${P}'s board, the one I (${M}) shoot at ("." I have not fired there, "o" my miss, "X" my hit on a ship of yours ` +
         `still afloat, "#" a ship of yours I sank). I fired ${s.aiShots} shot${s.aiShots === 1 ? '' : 's'}:`,
     );
     lines.push(gridText(s.playerGrid, false));
@@ -1578,8 +1580,8 @@ function turnBlock(
             : '- My last shot missed your ships.',
       );
     }
-    lines.push(`- Your ships: ${fleetCountText(s.playerGrid, 'I')}.`);
-    lines.push(`- My ships: ${fleetCountText(s.aiGrid, 'you')}.`);
+    lines.push(`- Your ships (${P}'s): ${fleetCountText(s.playerGrid, 'I')}.`);
+    lines.push(`- My ships (${M}'s): ${fleetCountText(s.aiGrid, 'you')}.`);
     const theirHits = s.history.filter((h) => h.by === 'player' && h.hit).length;
     const openOnMine = cellsWhere(s.aiGrid, (c) => c === 'hit');
     lines.push(
