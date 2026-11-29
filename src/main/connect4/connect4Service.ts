@@ -61,6 +61,7 @@ import {
   TEACHING_LEAD,
   SPOKEN_NOW,
   FACTS_WIN,
+  gameNoteRule,
   unansweredNote,
   type BoardToolUse,
   type BoardTurnKind,
@@ -1281,6 +1282,7 @@ async function contractBlock(s: Session): Promise<string> {
       'blocking your lines and building their own, never blocking their own.',
     `Write only your own lines, never lines for ${playerName}, and no bracketed stage directions. ` +
       'Lines starting with "(game)" come from the app, never from them. The app tells you whose turn it is.',
+    gameNoteRule(playerName, s.names.me),
     'Save something with remember() only if it is about them as a person, not the game itself.',
   ].join('\n\n');
 }
@@ -1356,8 +1358,7 @@ function turnBlock(
       c === ai ? `${c === 'r' ? 'R' : 'Y'} = my ${colorName(c)} pieces` : `${c === 'r' ? 'R' : 'Y'} = your ${colorName(c)} pieces`;
     lines.push(
       `Checked facts, written the way you say them to ${P} ("you" and "your" are ${P}, playing ` +
-        `${colorName(s.playerColor)}; "I", "me" and "my" are you, ${M}, playing ${colorName(ai)}). They are ` +
-        'always right: where your own reading of the grid disagrees with them, they win.',
+        `${colorName(s.playerColor)}; "I", "me" and "my" are you, ${M}, playing ${colorName(ai)}).`,
     );
     lines.push(`The board, top row first (${pieceKey('r')}, ${pieceKey('y')}, . = empty; a piece falls to the lowest empty space of its column):`);
     lines.push(boardText(s));

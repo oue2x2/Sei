@@ -74,6 +74,7 @@ import {
   TEACHING_LEAD,
   SPOKEN_NOW,
   FACTS_WIN,
+  gameNoteRule,
   unansweredNote,
   type BoardToolUse,
   type BoardTurnArgs,
@@ -1143,6 +1144,7 @@ async function contractBlock(s: Session): Promise<string> {
       `${playerName} sinks ${me}'s cruiser, you say "my cruiser", and ${playerName}'s ships are "your" ships when ` +
       `you talk to ${playerName}. ` +
       'The app tells you whose turn it is.',
+    gameNoteRule(playerName, me),
     'Save something with remember() only if it is about them as a person, not the game itself.',
   ].join('\n\n');
 }
