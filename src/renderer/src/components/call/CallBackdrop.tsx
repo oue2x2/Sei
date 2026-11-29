@@ -26,6 +26,10 @@ import { PixelPortrait } from '../PixelPortrait';
 import { clampPosition, coverOverflowPx, dragToPositionDelta } from '../../lib/callBackdrop';
 import styles from './CallBackdrop.module.css';
 
+/** Initial vertical background position (%), matching the 50% 18% the call
+ *  tiles use. */
+const DEFAULT_BACKDROP_POS = 18;
+
 export interface CallBackdropProps {
   /** Panes, left to right. One character = full bleed. */
   characters: Character[];
@@ -47,9 +51,11 @@ function BackdropPane({
   const paneRef = useRef<HTMLDivElement | null>(null);
   const naturalRef = useRef({ w: 0, h: 0 });
   const dragRef = useRef<{ y: number; pos: number } | null>(null);
-  // 50% = centred. The one number the drag moves, and what CSS interpolates
-  // across whatever vertical overflow the art actually has.
-  const [pos, setPos] = useState(50);
+  // 0% = top, 50% = centred. The one number the drag moves, and what CSS
+  // interpolates across whatever vertical overflow the art actually has.
+  // Starts at 18%: the face sits high in the tall portrait, and a centred
+  // crop cut the head on every framing (portrait QA 261130).
+  const [pos, setPos] = useState(DEFAULT_BACKDROP_POS);
   const [overflow, setOverflow] = useState(0);
 
   const measure = (): number => {

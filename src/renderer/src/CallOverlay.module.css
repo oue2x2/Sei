@@ -94,6 +94,12 @@
   display: block;
 }
 
+/* Portraits are tall (4:7) with the face in the upper part; a centred cover
+   crop cut the head on every framing (portrait QA 261130). */
+.circle img {
+  object-position: 50% 18%;
+}
+
 /* Idle: darkened, desaturated, slightly shrunk — "someone else has the floor". */
 .idle {
   filter: brightness(0.42) saturate(0.7);
