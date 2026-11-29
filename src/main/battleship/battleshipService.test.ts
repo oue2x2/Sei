@@ -69,6 +69,7 @@ import {
   __resetBattleshipForTests,
   openHitsText,
   firedCellsText,
+  roomCellsText,
   chatFactsText,
   placementLean,
   openingLean,
@@ -655,6 +656,26 @@ describe('Fleet Battle prompt facts', () => {
     expect(firedCellsText(gridWith(marks))).toBe(
       'I fired at 97 cells. The only cells I have not fired at: J8, J9, J10.',
     );
+  });
+
+  it('room cells: only the cells not fired at where the smallest ship afloat still fits (T573)', () => {
+    const afloat = (name: 'destroyer' | 'cruiser', size: number) => ({ name, size, cells: [], sunk: false });
+    const sunk = { name: 'carrier' as const, size: 5, cells: [], sunk: true };
+    // A1 is walled in by misses at A2 and B1: no room for a destroyer there.
+    const g = gridWith({ A2: 'miss', B1: 'miss' });
+    g.ships = [afloat('destroyer', 2), sunk];
+    expect(roomCellsText(g)).toContain('Your smallest ship still afloat is your destroyer (2 cells)');
+    expect(roomCellsText(g)).toContain('1 cell I have not fired at is boxed in with no room for one');
+    expect(roomCellsText(g)).not.toMatch(/room: A1,/);
+    expect(roomCellsText(g)).toMatch(/room: A3, A4,/);
+    // Every open cell still has room: nothing to say.
+    const open = gridWith({ C3: 'miss' });
+    open.ships = [afloat('destroyer', 2)];
+    expect(roomCellsText(open)).toBe('');
+    // A cruiser needs three in a line: A1 and A2 next to a miss at A3 and B1, B2 misses.
+    const c = gridWith({ A3: 'miss', B1: 'miss', B2: 'miss' });
+    c.ships = [afloat('cruiser', 3)];
+    expect(roomCellsText(c)).toContain('2 cells I have not fired at are boxed in');
   });
 
   it('chat facts say who sank what and the last shots from its own side', () => {

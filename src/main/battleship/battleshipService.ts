@@ -1300,6 +1300,51 @@ export function firedCellsText(grid: BATTLESHIPGrid): string {
   return `I fired at ${done.length} cells. The only cells I have not fired at: ${open.join(', ')}.`;
 }
 
+/**
+ * Move turns: the cells not fired at where the smallest ship still afloat
+ * has room, when misses, sunk ships and the edge box some cells in (T573).
+ * Only what she can see on their board: a cell she has not fired at counts as
+ * open whatever it holds. A strong player rules out the boxed-in cells at a
+ * glance; Sui spent 58 shots in a row on misses hunting the last destroyer,
+ * many of them single cells walled in by misses. '' when every cell not
+ * fired at still has room.
+ */
+export function roomCellsText(grid: BATTLESHIPGrid): string {
+  const afloat = grid.ships.filter((sh) => !sh.sunk);
+  if (afloat.length === 0) return '';
+  const smallest = afloat.reduce((a, b) => (b.size < a.size ? b : a));
+  const L = smallest.size;
+  const usable = (r: number, c: number): boolean =>
+    r >= 0 && r < ROWS && c >= 0 && c < COLS && grid.cells[r][c] !== 'miss' && grid.cells[r][c] !== 'sunk';
+  const hasRoom = (r: number, c: number): boolean => {
+    for (const [dr, dc] of [[0, 1], [1, 0]] as const) {
+      for (let start = -(L - 1); start <= 0; start++) {
+        let ok = true;
+        for (let k = 0; k < L && ok; k++) ok = usable(r + dr * (start + k), c + dc * (start + k));
+        if (ok) return true;
+      }
+    }
+    return false;
+  };
+  const open: string[] = [];
+  const room: string[] = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (fired(grid.cells[r][c])) continue;
+      open.push(battleshipCellName(r, c));
+      if (hasRoom(r, c)) room.push(battleshipCellName(r, c));
+    }
+  }
+  if (room.length === open.length) return '';
+  const boxed = open.length - room.length;
+  return (
+    `Your smallest ship still afloat is your ${smallest.name} (${L} cells), so a ship of yours can only sit where ` +
+    `${L} cells in a line are not misses or sunk ships. ${boxed} cell${boxed === 1 ? '' : 's'} I have not fired at ` +
+    `${boxed === 1 ? 'is' : 'are'} boxed in with no room for one; the cells not fired at that still have room: ` +
+    `${room.length ? room.join(', ') : 'none'}.`
+  );
+}
+
 function shotText(h: BATTLESHIPShotRecord, whose: string, withCell: boolean): string {
   const what = h.sunkShip ? `sank ${whose} ${h.sunkShip}` : h.hit ? 'hit' : 'miss';
   return withCell ? `${battleshipCellName(h.row, h.col)} ${what}` : what;
@@ -1552,6 +1597,8 @@ function turnBlock(
       lines.push(`- ${openHitsText(s.playerGrid)}`);
       const done = firedCellsText(s.playerGrid);
       if (done) lines.push(`- ${done}`);
+      const room = roomCellsText(s.playerGrid);
+      if (room) lines.push(`- ${room}`);
     }
     lines.push(`(End of the facts. Below, "you" is you again, ${s.names.me}.)`);
     lines.push(`It is YOUR shot, ${s.names.me}.`);
