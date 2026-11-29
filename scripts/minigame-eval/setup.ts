@@ -46,7 +46,20 @@ vi.mock('../../src/main/chat/sdk', async (orig) => {
       const apiKey = g.__mgEval?.apiKey;
       if (!apiKey) throw new Error('mg-eval: no api key registered');
       // MG_COMPANION_MODEL: tier experiments only (T573); the app's model otherwise.
-      return { client: new AnthropicSdk({ apiKey, maxRetries: 1 }), model: process.env.MG_COMPANION_MODEL || real.CHAT_MODEL };
+      const client = new AnthropicSdk({ apiKey, maxRetries: 1 });
+      // MG_COMPANION_THINKING=adaptive|between_tools (+ MG_COMPANION_EFFORT, MG_COMPANION_MAXTOK):
+      // thinking experiments only (T573). Applied after the app's own request rules.
+      const think = process.env.MG_COMPANION_THINKING;
+      if (think) {
+        const create = client.messages.create.bind(client.messages);
+        (client.messages as { create: unknown }).create = (body: Record<string, unknown>, opts?: unknown) => {
+          const b: Record<string, unknown> = { ...body, thinking: { type: think } };
+          if (process.env.MG_COMPANION_EFFORT) b.output_config = { ...(b.output_config as object), effort: process.env.MG_COMPANION_EFFORT };
+          if (process.env.MG_COMPANION_MAXTOK) b.max_tokens = Number(process.env.MG_COMPANION_MAXTOK);
+          return (create as (x: unknown, o?: unknown) => unknown)(b, opts);
+        };
+      }
+      return { client, model: process.env.MG_COMPANION_MODEL || real.CHAT_MODEL };
     }),
   };
 });
