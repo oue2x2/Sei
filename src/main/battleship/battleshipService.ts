@@ -1445,7 +1445,10 @@ export function chatFactsText(f: {
     `- Cells you already fired at: ${playerFired || 'none yet'}.`,
     `- Next shot: ${f.turn === 'ai' ? 'mine' : 'yours'}.`,
     `A tip for ${P} about where to shoot is only about ${P}'s own open hits above and the cells next to them; ` +
-      'with none, there is no cell to tip.',
+      'with none, there is no cell to tip.' +
+      // Her own cells are back in (T573) and she tipped toward them once
+      // ("keep shooting along column 1, down to C1" on the player's own board).
+      (f.myOpenHits?.length ? ` My hits on ${P}'s board are never a tip: ${P} cannot fire at their own board.` : ''),
   ].join('\n');
 }
 

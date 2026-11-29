@@ -714,6 +714,7 @@ describe('Fleet Battle prompt facts', () => {
     // Its own open hits as the X marks on the player's own board (T573).
     const mine = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: ['E8', 'F8'] });
     expect(mine).toContain('- My hits on your ships still afloat, the X marks you see on your own board: E8, F8. They are my hits on your ships, not yours');
+    expect(mine).toContain("My hits on Ren's board are never a tip");
     expect(chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: [] })).toContain('- My hits on your ships still afloat: none.');
     const none = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [] });
     expect(none).toContain('- My ships, the ones you shoot at: none sunk yet, all 5 afloat.');
