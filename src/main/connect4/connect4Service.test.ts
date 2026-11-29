@@ -230,8 +230,12 @@ describe('Four in a Row turns', () => {
     expect(sys).toContain('PERSONA');
     expect(sys).toContain('FOUR IN A ROW');
     expect(sys).not.toMatch(/Connect ?4|Connect Four|Forza/);
-    // The turn block shows the board as a grid and column by column.
-    expect(JSON.stringify(calls[0].messages)).toContain('Each column from the bottom up: 1: R; 2: empty');
+    // The turn block shows the board as a grid with named rows and column by
+    // column, in the frame her say is spoken in (T573).
+    const block = JSON.stringify(calls[0].messages);
+    expect(block).toContain('row 1  R . . . . . .');
+    expect(block).toContain('Each column from the bottom up: column 1: yours; column 2: empty');
+    expect(block).toContain('R = your red pieces, Y = my yellow pieces');
     await waitFor(() => chatPushed.find((m) => m.role === 'companion' && m.text === 'Bold opening'));
     // Plain text on a move turn is private working-out, never said.
     expect(chatPushed.filter((m) => m.role === 'companion').map((m) => m.text)).toEqual(['Bold opening']);
@@ -480,8 +484,18 @@ describe('Four in a Row turns', () => {
     expect(ask).toContain('I can win next move: one more of my pieces in column 7 makes four');
     // The move turn gives their last piece in the words she says it in.
     const turn = JSON.stringify(calls[2].messages[calls[2].messages.length - 1]);
-    expect(turn).toContain('your last piece went into column 3, on the bottom row');
+    expect(turn).toContain('Your last piece went into column 3, on the bottom row');
     expect(turn).toContain('never this move');
+    // T573: the move turn has the spaces that make four and the lines, in the same frame.
+    expect(JSON.stringify(calls[1].messages)).toContain('Spaces that would make four: none');
+    expect(turn).toContain(
+      'you can make four with your next piece in column 4 (it lands on the bottom row), unless I put a piece there first',
+    );
+    expect(turn).toContain('Your red lines of two or more: 3 across the bottom row, columns 1 to 3 (room to make four)');
+    expect(turn).toContain('My yellow lines of two or more: 2 stacked in column 7 (room to make four)');
+    const third = JSON.stringify(calls[2].messages);
+    expect(third).toContain('(game) Move 5: Player dropped a red piece in column 3 (the bottom row).');
+    expect(third).toContain('(game) Move 4: Sui dropped a yellow piece in column 7 (row 2 from the bottom).');
     expect(seen).toEqual([
       { text: 'Move 1', ai: 0 },
       { text: 'Move 2', ai: 1 },
@@ -506,7 +520,7 @@ describe('Four in a Row turns', () => {
     ]);
     expect(winningColumns(twoWay, 'y')).toEqual([3]);
     const t = reactionText(twoWay, sides)!;
-    expect(t).toContain('I can win next move: one more of my pieces in column 4 makes four, so you have to block it now.');
+    expect(t).toContain('I can win next move: one more of my pieces in column 4 makes four, unless you block it now.');
     expect(t).not.toContain('You, Ren, can win');
   });
 

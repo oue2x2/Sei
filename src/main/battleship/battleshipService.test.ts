@@ -415,15 +415,21 @@ describe('Fleet Battle shots', () => {
     expect(calls).toHaveLength(3);
     const ask = JSON.stringify(calls[2].messages[calls[2].messages.length - 1]);
     expect(ask).toContain('I just sank your destroyer');
-    expect(ask).toContain('You have 4 of 5 ships afloat; I have 5 of 5 afloat.');
+    expect(ask).toContain('- Your ships: 4 of 5 afloat (');
+    expect(ask).toContain('; destroyer sunk, I sank it.');
+    expect(ask).toContain('- My ships: 5 of 5 afloat (');
     expect(calls[2].maxTokens).toBeLessThan(calls[1].maxTokens);
     // The move turn gives the last shots in the words she says them in.
     const turn = JSON.stringify(calls[1].messages[calls[1].messages.length - 1]);
-    expect(turn).toContain('Written the way you say it to');
-    expect(turn).toContain('Your ships sunk: none yet.');
+    // T573: one frame for the whole shot turn, the one her say is spoken in.
+    expect(turn).toContain('Facts the app checked, written the way you say them to');
+    expect(turn).toContain('- Your ships: 5 of 5 afloat (');
+    expect(turn).toContain('none sunk yet');
     expect(turn).not.toContain('Their ships you sank');
-    expect(turn).toContain('I hit one of your ships with my last shot');
-    expect(turn).toMatch(/your last shot \(J9\) missed my ships|you (hit|sank) .* with your last shot \(J9\)/);
+    expect(turn).not.toContain('your hit');
+    expect(turn).toContain('- My last shot hit one of your ships.');
+    expect(turn).toMatch(/- Your last shot \(J9\) (missed my ships|hit one of my ships|sank my)/);
+    expect(turn).toContain('My hits on your ships still afloat: A2 alone');
     expect(turn).toContain('never this shot');
     // Each say before its own shot, the reaction after the sink.
     expect(seen).toEqual([
@@ -476,12 +482,13 @@ describe('Fleet Battle shots', () => {
     await playerMove(CHAR, 9, 9);
     await waitFor(() => state().turn === 'player' && !state().aiThinking);
     const block = lastUserText(calls[0]);
-    const theirs = block.slice(block.indexOf('Their board'), block.indexOf('Your own board'));
-    // Grid rows look like "A   . . S"; no ship letter may appear in their rows.
-    const rows = theirs.split('\\n').filter((l) => /^[A-J]  /.test(l));
+    // Grid rows look like "A   . . S"; only the player's board is shown (T573:
+    // her own ship cells were only ever a way to give them away), no ship letter.
+    const rows = block.split('\\n').filter((l) => /^[A-J]  /.test(l));
     expect(rows).toHaveLength(10);
     expect(rows.join('')).not.toMatch(/S/);
-    expect(block).toContain('Your own board');
+    expect(block).toContain('where I shoot');
+    expect(block).not.toContain('Your own board');
   });
 
   it('the player cannot fire during the character turn or at a cell twice', async () => {
@@ -620,21 +627,32 @@ describe('Fleet Battle prompt facts', () => {
   it('open hits list only unsunk hits, each with the neighbours not fired at', () => {
     const g = gridWith({ A2: 'hit', A1: 'miss', E5: 'hit', E6: 'hit', E4: 'miss', H8: 'sunk', H9: 'sunk' });
     expect(openHitsText(g)).toBe(
-      'Your open hits, on ships not sunk yet: A2 (next to it, not fired yet: B2, A3); ' +
-        'E5 (next to it, not fired yet: D5, F5); E6 (next to it, not fired yet: D6, F6, E7).',
+      'My hits on your ships still afloat: A2 alone (next to it, not fired at yet: B2, A3); ' +
+        'E5 to E6, 2 hits in a line across row E (the ends of the line not fired at yet: E7).',
     );
-    expect(openHitsText(gridWith({ H8: 'sunk', C3: 'miss' }))).toMatch(/^Your open hits: none/);
+    expect(openHitsText(gridWith({ H8: 'sunk', C3: 'miss' }))).toMatch(/^My hits on your ships still afloat: none/);
+    // A line down a column, and one closed at both ends (more than one ship).
+    expect(openHitsText(gridWith({ B3: 'hit', C3: 'hit', D3: 'hit' }))).toBe(
+      'My hits on your ships still afloat: B3 to D3, 3 hits in a line down column 3 (the ends of the line not fired at yet: A3, E3).',
+    );
+    expect(openHitsText(gridWith({ A1: 'hit', A2: 'hit', A3: 'miss' }))).toContain(
+      'A1 to A2, 2 hits in a line across row A (both ends of the line are already fired at or off the board, so ' +
+        'these hits are more than one ship side by side; next to them, not fired at yet: B1, B2)',
+    );
+    expect(openHitsText(gridWith({ C3: 'hit', C4: 'hit', D4: 'hit' }))).toContain(
+      'C3, C4, D4, touching but not in one straight line, so more than one ship',
+    );
   });
 
   it('the fired set is listed, and past half the board the open cells instead', () => {
     expect(firedCellsText(gridWith({}))).toBe('');
     expect(firedCellsText(gridWith({ C3: 'miss', A1: 'hit', J10: 'sunk' }))).toBe(
-      'Cells you already fired at (never again): A1, C3, J10.',
+      'Cells I already fired at (never again): A1, C3, J10.',
     );
     const marks: Record<string, 'miss'> = {};
     for (let r = 0; r < 10; r++) for (let c = 0; c < 10; c++) if (!(r === 9 && c >= 7)) marks[battleshipCellName(r, c)] = 'miss';
     expect(firedCellsText(gridWith(marks))).toBe(
-      'You fired at 97 cells. The only cells you have not fired at: J8, J9, J10.',
+      'I fired at 97 cells. The only cells I have not fired at: J8, J9, J10.',
     );
   });
 
@@ -658,10 +676,10 @@ describe('Fleet Battle prompt facts', () => {
     });
     expect(text).toContain('("you" is Ren, "I" and "my" are you, Sui)');
     expect(text).toContain('These facts are always right.');
-    expect(text).toContain('- My ships, the ones you shoot at: battleship sunk (you sank it); cruiser still afloat.');
-    expect(text).toContain('- Your ships, the ones I shoot at: destroyer sunk (I sank it); carrier still afloat.');
-    expect(text).toContain('- Your last shots at my ships, newest first: F5 sank my battleship, E5 hit.');
-    expect(text).toContain('- My last shots at your ships, newest first: sank your destroyer, hit.');
+    expect(text).toContain('- My ships, the ones you shoot at: battleship sunk (you sank it); 1 of 2 still afloat: cruiser.');
+    expect(text).toContain('- Your ships, the ones I shoot at: destroyer sunk (I sank it); 1 of 2 still afloat: carrier.');
+    expect(text).toContain('- Your last shots at my ships, newest first: F5 sank my battleship, E5 hit. Your hits on my ships so far: 2.');
+    expect(text).toContain('- My last shots at your ships, newest first: sank your destroyer, hit. My hits on your ships so far: 2.');
     expect(text).not.toMatch(/A1|B2|B3/); // its own shot cells are left out
     expect(text).toContain(
       '- Your hits on my ships that are still afloat: E5 (which ship it is stays hidden until it sinks). ' +
@@ -672,7 +690,7 @@ describe('Fleet Battle prompt facts', () => {
     const none = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [] });
     expect(none).toContain('- My ships, the ones you shoot at: none sunk yet, all 5 afloat.');
     expect(none).toContain('- Your ships, the ones I shoot at: none sunk yet, all 5 afloat.');
-    expect(none).toContain('- Your last shots at my ships, newest first: none yet.');
+    expect(none).toContain('- Your last shots at my ships, newest first: none yet. Your hits on my ships so far: 0.');
     expect(none).toContain('- Your hits on my ships that are still afloat: none.');
     expect(none).toContain('- Cells you already fired at: none yet.');
     expect(none).toContain('- Next shot: yours.');
@@ -772,13 +790,13 @@ describe('Fleet Battle turns after the 261128 eval', () => {
     await waitFor(() => state().turn === 'player' && !state().aiThinking);
     const first = lastUserText(calls[calls.length - 1]);
     expect(first).toContain('This is your first shot of the game. Pick a cell somewhere in the top left');
-    expect(first).not.toContain('Your open hits');
+    expect(first).not.toContain('My hits on your ships still afloat');
     await playerMove(CHAR, 9, 9);
     await waitFor(() => state().turn === 'player' && !state().aiThinking);
     const second = lastUserText(calls[calls.length - 1]);
     expect(second).not.toContain('first shot of the game');
-    expect(second).toContain('Your open hits, on ships not sunk yet: A2 (next to it, not fired yet: B2, A1, A3).');
-    expect(second).toContain('Cells you already fired at (never again): A2.');
+    expect(second).toContain('- My hits on your ships still afloat: A2 alone (next to it, not fired at yet: B2, A1, A3).');
+    expect(second).toContain('- Cells I already fired at (never again): A2.');
     expect(state().aiShots).toBe(2); // C9 was its own call, nothing chosen for it
   });
 });
