@@ -1387,6 +1387,8 @@ export function chatFactsText(f: {
   theirOpenHits: ReadonlyArray<string>;
   /** The cells next to those hits the player has not fired at. */
   theirOpenNext?: ReadonlyArray<string>;
+  /** Its own hits on the player's ships still afloat (the X marks the player sees on their own board). */
+  myOpenHits?: ReadonlyArray<string>;
 }): string {
   const P = f.player;
   const M = f.me;
@@ -1423,6 +1425,19 @@ export function chatFactsText(f: {
     // No cells for its own shots: with them it kept tipping the player
     // toward its own hits on the player's board (probes v2 to v7).
     `- My last shots at your ships, newest first: ${last('ai', 'your', false)}. My hits on your ships so far: ${hitsBy('ai')}.`,
+    // The cells of its open hits after all (T573), as marks on the player's
+    // OWN board: the player sees them there and asks about them ("are the
+    // x's on e8 to h8 one ship?"), and without the cells every character
+    // took them for the player's hits ("your hits on my ships are 4, all on
+    // one line"; Lyra: "your E1 and E2 aren't in my shots at all").
+    ...(f.myOpenHits
+      ? [
+          f.myOpenHits.length
+            ? `- My hits on your ships still afloat, the X marks you see on your own board: ${f.myOpenHits.join(', ')}. ` +
+              'They are my hits on your ships, not yours, and never a cell for you to fire at (you fire at my board).'
+            : '- My hits on your ships still afloat: none.',
+        ]
+      : []),
     `- Your hits on my ships that are still afloat: ${f.theirOpenHits.join(', ') || 'none'}` +
       (f.theirOpenHits.length
         ? ` (which ship it is stays hidden until it sinks). Next to them, not fired at yet: ${(f.theirOpenNext ?? []).join(', ') || 'none'}.`
@@ -1630,6 +1645,7 @@ function turnBlock(
           turn: s.turn,
           theirOpenHits: cellsWhere(s.aiGrid, (c) => c === 'hit'),
           theirOpenNext: openHitNeighbours(s.aiGrid),
+          myOpenHits: cellsWhere(s.playerGrid, (c) => c === 'hit'),
         }),
       );
     }
