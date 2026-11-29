@@ -205,3 +205,26 @@ describe('digToolAction review fixes (261025)', () => {
     expect(r).toBe('dug oak_leaves')
   })
 })
+
+// 261129 (pass 69): a dig by name goes for the block find would answer. The
+// 11-29 scorecard errands-03: find said the surface coal 24m off, the dig by
+// name went for a buried coal under her and walked her 10 blocks down.
+describe('digToolAction by name picks like find (261129)', () => {
+  it('prefers an exposed ore over a nearer buried one', async () => {
+    // Buried coal 8 below and 1 over (all stone around it); the surface coal
+    // sits on the ground 20 blocks off with air above it.
+    const bot = makeBot({ blocks: { '1,57,0': 'coal_ore', '20,65,0': 'coal_ore' } })
+    const goTo = vi.fn(async () => { bot.entity.position = new Vec3(18.5, 65, 0.5); return 'reached' })
+    const digAction = vi.fn(async () => { bot._give('coal', 1); return 'dug coal_ore' })
+    await digToolAction({ block: 'coal_ore', maxDistance: 48 }, bot, {}, { goTo, digAction, sleep: noSleep })
+    expect(goTo.mock.calls[0].slice(1, 4)).toEqual([20, 65, 0])
+  })
+
+  it('still takes the nearest when every one is in the open', async () => {
+    const bot = makeBot({ blocks: { '3,65,0': 'coal_ore', '20,65,0': 'coal_ore' } })
+    const goTo = vi.fn(async () => 'reached')
+    const digAction = vi.fn(async () => 'dug coal_ore')
+    await digToolAction({ block: 'coal_ore' }, bot, {}, { goTo, digAction, sleep: noSleep })
+    expect(digAction.mock.calls[0][0]).toMatchObject({ x: 3, y: 65, z: 0 })
+  })
+})

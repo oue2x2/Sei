@@ -509,7 +509,12 @@ export async function buildAction(args, bot, config, deps = {}) {
         ? `pillared up ${rose} of ${n}, then stopped (now at ${at}): ${r}`
         : `could not pillar up, you did not rise and are still at ${at}: ${r}`
     }
-    return `pillared up ${rose} block${rose === 1 ? '' : 's'} (standing at y=${endY})`
+    // 261129 (pass 69): and whether she is still down a hole. "pillared up 4
+    // blocks (standing at y=65)" in a shaft whose top was at y=71 became "ok
+    // i'm out of the pit" (11-29 scorecard errands-03).
+    let hole = ''
+    try { hole = typeof deps.holeNote === 'function' ? (deps.holeNote(bot) || '') : '' } catch { hole = '' }
+    return `pillared up ${rose} block${rose === 1 ? '' : 's'} (standing at y=${endY}${hole})`
   }
 
   const cells = enumerateBuildCells(args.from, args.to, args.hollow === true, bot.entity?.position ?? null)

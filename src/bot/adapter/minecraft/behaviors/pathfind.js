@@ -239,10 +239,17 @@ export function composeVerticalHint(bot, x, y, z, result) {
   const bp = bot?.entity?.position
   if (!bp || typeof bp.y !== 'number') return result
   if (y > bp.y + 2) {
-    return `${result} — unreachable — try build to Y=${y}`
+    // 261129 (pass 69): with the count. From y=61 under "try build to Y=71"
+    // she pillared 4, then 2 (11-29 scorecard errands-03), and said she was
+    // out of the pit at y=65.
+    const up = Math.round(y - Math.floor(bp.y + 0.01))
+    return `${result} — unreachable — try build to Y=${y} (pillar up ${up})`
   }
   return result
 }
+
+/** The hint composeVerticalHint appends, for callers that strip or move it. */
+export const VERTICAL_HINT_RE = / — unreachable — try build to Y=-?\d+(\.\d+)?( \(pillar up -?\d+\))?/
 
 /**
  * Navigate bot to (x, y, z) within `range` blocks.

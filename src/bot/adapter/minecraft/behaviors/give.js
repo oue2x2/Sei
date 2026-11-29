@@ -153,6 +153,14 @@ export async function giveAction(args, bot, config, _deps) {
     // A walk that did not reach will not do better a second time.
     if (!String(walked).startsWith('reached') || attempt === APPROACH_TRIES - 1) {
       const gap = Number.isFinite(after) ? `, ${after.toFixed(1)}m away` : ''
+      // 261129 (pass 69): the walk out of a hole (registry.js) answers in
+      // whole sentences (where she is stuck, what to do); keep them out of
+      // the parentheses.
+      const w = String(walked)
+      if (/[.:] /.test(w)) {
+        const g = Number.isFinite(after) ? ` (${after.toFixed(1)}m away)` : ''
+        return `could not get to ${name}${g}, so nothing was given; you still have ${have} ${item}. ${w}`
+      }
       return `could not get to ${name} (${walked}${gap}), so nothing was given; you still have ${have} ${item}`
     }
   }

@@ -281,7 +281,7 @@ describe('goTo checks it actually ended at the goal (261015)', () => {
     bot.entity.position = { x: 180.5, y: 71, z: 6.5 }
     bot.pathfinder.goto = vi.fn(async () => {})
     const r = await goTo(bot, 184, 77, 6, 2, 1000)
-    expect(r).toMatch(/^cant_reach \(closest=7\.0m to target 184,77,6\) — unreachable — try build to Y=77$/)
+    expect(r).toMatch(/^cant_reach \(closest=7\.0m to target 184,77,6\) — unreachable — try build to Y=77 \(pillar up \d+\)$/)
   })
 
   it('still reports reached at the goal, and within a block of the range', async () => {

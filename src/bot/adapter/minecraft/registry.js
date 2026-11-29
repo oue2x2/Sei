@@ -9,8 +9,8 @@ import { z } from 'zod'
 import mcDataLib from 'minecraft-data'
 import { Vec3 } from 'vec3'
 import { createRegistry } from '../../registry.js'
-import { goTo, waitForBodyFree, PROGRESS_LEGS, PROGRESS_MIN_M, timedOutClosingIn } from './behaviors/pathfind.js'
-import { climbOut, escapeUp, findOpenColumn, isPassable, MIN_PIT_DEPTH } from './behaviors/climbOut.js'
+import { goTo, waitForBodyFree, PROGRESS_LEGS, PROGRESS_MIN_M, timedOutClosingIn, VERTICAL_HINT_RE } from './behaviors/pathfind.js'
+import { climbOut, escapeUp, findOpenColumn, isPassable, pitInfo, MIN_PIT_DEPTH } from './behaviors/climbOut.js'
 import { noteUnreachable, isUnreachable, isUnreachableResult, nearestUnreachable, unreachableDetail, knownUnreachableLine } from './behaviors/unreachable.js'
 import { swimToShore, inDeepWater, targetInWater } from './behaviors/swimOut.js'
 import { resolveTerm } from './loose-terms.js'
@@ -19,6 +19,7 @@ import { getHealedPos } from './observers/posHealer.js'
 import { setFollowTarget, getFollowTargetLabel } from './behaviors/follow.js'
 import { resolveEntity } from './observers/targeting.js'
 import { digToolAction } from './behaviors/digTool.js'
+import { pickBlock } from './behaviors/blockPick.js'
 import { exploreAction } from './behaviors/explore.js'
 import { buildAction } from './behaviors/build.js'
 import { shelterAction, inPitShelter, PIT_EXIT_MS } from './behaviors/shelter.js'
@@ -169,36 +170,9 @@ function findEntity(bot, name, maxDistance) {
   }
 }
 
-// 261015 (pass 10): find looks at this many hits, nearest first.
-const FIND_CANDIDATES = 24
-// 261017 (pass 12): when the best of those is buried or deep, also look for
-// the nearest few exposed ones, no farther than this (see the find handler).
-const FIND_EXPOSED = 8
-const FIND_EXPOSED_MAX_M = 32
-// A buried block (no open face) counts as this much farther than it is: the
-// walk to it is a tunnel, and a tunnel down is a shaft she has to climb out of.
-const BURIED_PENALTY_M = 12
-// Each block more than DEPTH_FREE_M below her adds this much.
-const DEPTH_FREE_M = 3
-const DEPTH_PENALTY_PER_M = 1.5
 // A walk that timed out farther than this from its target says nothing about
 // whether the target can be reached.
 const UNREACHABLE_NEAR_M = 8
-// 261123 (pass 62): a find candidate this close (each axis) to a block she
-// could not reach counts this much farther.
-const NEAR_FAILED_M = 3
-const NEAR_FAILED_PENALTY_M = 16
-
-const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
-function isExposed(bot, p) {
-  for (const [dx, dy, dz] of FACES) {
-    try {
-      const b = bot.blockAt(new Vec3(p.x + dx, p.y + dy, p.z + dz))
-      if (b && isPassable(b)) return true
-    } catch {}
-  }
-  return false
-}
 
 /** Her feet are at least MIN_PIT_DEPTH below `y`. */
 function wellBelow(bot, y) {
@@ -208,7 +182,7 @@ function wellBelow(bot, y) {
 
 /** Drop pathfind's "— unreachable — try build to Y=N" tail. */
 function stripVerticalHint(r) {
-  return String(r).replace(/ — unreachable — try build to Y=-?\d+(\.\d+)?$/, '')
+  return String(r).replace(new RegExp(`${VERTICAL_HINT_RE.source}$`), '')
 }
 
 /** "you are still in the hole at x,y,z, N blocks below where you are going" */
@@ -352,6 +326,26 @@ async function goToCoordsFromHere(bot, target, range, timeoutMs, signal, noNote 
       : `${r} (the first walk failed, so you ${how} ${up.depth} blocks up out of the hole and walked again)`
   }
   return r
+}
+
+/**
+ * give()'s walk to the player, with pathfind.goTo's signature: goTo(x,y,z)'s
+ * walk (out of a hole first, walking on while each leg closes in).
+ */
+export function giveWalk(bot, x, y, z, range, timeoutMs, signal, walk = goToCoords) {
+  const t = timeoutMs + (inPitShelter(bot) ? PIT_EXIT_MS : 0)
+  return goToCoordsWalkingOn(bot, { x, y, z }, range, t, signal, walk)
+}
+
+/**
+ * 261129 (pass 69): the tail a pillar's result gets while she is still down
+ * a shaft (climbOut.js pitInfo), '' otherwise.
+ */
+export function pillarHoleNote(bot) {
+  const pit = pitInfo(bot)
+  if (!pit || pit.rimY == null || pit.depth < MIN_PIT_DEPTH) return ''
+  if (pit.exitY != null) return `, still ${pit.exitY - pit.feetY} blocks down the hole you are in: the way out is at y=${pit.exitY}`
+  return `, still down the hole you are in: the first opening in its wall is at y=${pit.rimY}, ${pit.depth} blocks up`
 }
 
 const CLIMB_YIELD_RETRIES = 2
@@ -611,69 +605,29 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
       // block with an open face over one buried in rock: the nearest coal in
       // the errands eval was 17 blocks down inside the stone, the walk dug a
       // shaft after it, and she spent the rest of the session in the hole.
-      const hits = bot.findBlocks({ matching, maxDistance: args.maxDistance, count: FIND_CANDIDATES, point }) ?? []
-      if (!hits.length) {
+      // 261129 (pass 69): the pick itself lives in blockPick.js, shared with
+      // dig({block}), so a dig by name goes for the block find answered.
+      const pick = pickBlock(bot, { matching, maxDistance: args.maxDistance, point })
+      if (pick.none === 'empty') {
         return { found: false, reason: `no ${args.name} in loaded chunks within ${args.maxDistance}m` }
       }
-      const fresh = hits.filter((h) => !isUnreachable(bot, h))
-      const skipped = hits.length - fresh.length
-      if (!fresh.length) {
+      if (pick.none === 'unreachable') {
         return {
           found: false,
-          reason: `every ${args.name} found nearby (${skipped}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one`,
+          reason: `every ${args.name} found nearby (${pick.skipped}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one`,
         }
       }
-      const distOf = (h) => (point && typeof h.distanceTo === 'function' ? h.distanceTo(point) : 0)
-      // Depth below her counts extra: the walk down is a shaft she has to
-      // come back up. An "exposed" ore 17 blocks down is usually on a cave
-      // wall the walk cannot reach without digging (pass 10 compare,
-      // errands-02-B: coal at y54 beat the surface coal 3 blocks farther).
-      const depthOf = (h) => (point ? Math.max(0, point.y - h.y - DEPTH_FREE_M) : 0)
-      // 261123 (pass 62): a block a few steps from one she could not reach
-      // counts as farther too (gather_craft-02: find skipped the noted iron
-      // and answered the next ore of the same vein, 2 blocks over, under the
-      // same river; the walk failed the same way).
-      const nearFailed = (c) => nearestUnreachable(bot, c, NEAR_FAILED_M)
-      const scoreOf = (c) => distOf(c) + (isExposed(bot, c) ? 0 : BURIED_PENALTY_M) + DEPTH_PENALTY_PER_M * depthOf(c) +
-        (nearFailed(c) ? NEAR_FAILED_PENALTY_M : 0)
-      let h = fresh[0]
-      let best = Infinity
-      for (const c of fresh) {
-        const score = scoreOf(c)
-        if (score < best) { best = score; h = c }
-      }
-      // 261017 (pass 12): the nearest 24 can all be buried. In the 261016
-      // errands eval a seed coal vein 16 blocks down filled the whole list,
-      // so the exposed coal on the surface 3 blocks farther was never
-      // scored, and she dug a shaft after the buried one (the eval arena has
-      // ~135 coal nearer than its surface coal, so no fixed count is enough).
-      // When the winner carries a penalty, ask for the nearest exposed ones
-      // too (mineflayer applies a function useExtraInfo on top of
-      // `matching`). Bounded: an exposed-only search reads every block of
-      // every section in range until it has its count, so it is capped at
-      // FIND_EXPOSED_MAX_M, and at the winner's score, since nothing farther
-      // than that can beat it.
-      if (point && best > distOf(h) + 0.5) {
-        const reach = Math.min(args.maxDistance, FIND_EXPOSED_MAX_M, Math.ceil(best))
-        let open = []
-        try {
-          open = bot.findBlocks({ matching, maxDistance: reach, count: FIND_EXPOSED, point, useExtraInfo: (b) => !!b?.position && isExposed(bot, b.position) }) ?? []
-        } catch {}
-        for (const c of open) {
-          if (isUnreachable(bot, c)) continue
-          const score = scoreOf(c)
-          if (score < best) { best = score; h = c }
-        }
-      }
+      const h = pick.pos
+      const skipped = pick.skipped
       const blk = bot.blockAt(h)
-      const d = Number(distOf(h).toFixed(1))
+      const d = Number(pick.dist.toFixed(1))
       const out = {
         found: true,
         id: blk?.name ?? 'unknown',
         pos: { x: h.x, y: h.y, z: h.z },
         distance: d,
       }
-      const near = nearFailed(h)
+      const near = pick.near
       const notes = []
       if (skipped) notes.push(`skipped ${skipped} you could not reach recently`)
       if (near) notes.push(`This one is only ${Math.max(1, Math.round(near.d))} blocks from one you could not reach, so the way to it is probably blocked the same way`)
@@ -711,7 +665,7 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
     placeBlockAction
   )
 
-  registry.register('build', BuildSchema, buildAction)
+  registry.register('build', BuildSchema, (args, bot, config) => buildAction(args, bot, config, { holeNote: pillarHoleNote }))
 
   // `shelter`: a thin convenience composing build() (hollow walls + a roof
   // layer) and dig() (a doorway) into one enclosed structure. size.max(5) caps
@@ -936,7 +890,13 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
       count: z.number().int().min(1).max(64).optional(),
       player: z.string().optional(),
     }),
-    giveAction
+    // 261129 (quality pass 69): the walk over is goTo's own walk, which
+    // climbs out of a hole first and climbs again when the walk fails far
+    // below the player. give used the bare pathfinder walk, so from the
+    // bottom of a pit (11-29 scorecard errands-03: 10 blocks down after
+    // digging a coal) every hand-over timed out ("try build to Y=71") and
+    // she pillared a few blocks at a time by hand, never reaching the top.
+    (args, bot, config) => giveAction(args, bot, config, { goTo: giveWalk })
   )
 
   // 261011: walk onto dropped items so they get collected (gear after a

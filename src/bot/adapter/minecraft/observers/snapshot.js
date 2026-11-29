@@ -39,18 +39,40 @@ const MAX_ENTITIES = 6
 // Same value as behaviors/give.js TOSS_RANGE (importing it here would make an
 // import cycle, give.js imports resolveOwner from this file).
 export const GIVE_TOSS_RANGE = 4
+function giveTargetPos(bot, inFlight, ownerPinName, companions) {
+  if (!inFlight || inFlight.name !== 'give') return null
+  const named = typeof inFlight.args?.player === 'string' && inFlight.args.player.trim() ? inFlight.args.player.trim() : null
+  const players = bot?.players || {}
+  const target = named
+    ? Object.entries(players).find(([name]) => name.toLowerCase() === named.toLowerCase())?.[1] ?? null
+    : resolveOwner(bot, ownerPinName ?? null, companions)?.player ?? null
+  return target?.entity?.position ?? null
+}
+
 export function giveStillWalking(bot, inFlight, ownerPinName, companions) {
   try {
-    if (!inFlight || inFlight.name !== 'give') return null
-    const named = typeof inFlight.args?.player === 'string' && inFlight.args.player.trim() ? inFlight.args.player.trim() : null
-    const players = bot?.players || {}
-    const target = named
-      ? Object.entries(players).find(([name]) => name.toLowerCase() === named.toLowerCase())?.[1] ?? null
-      : resolveOwner(bot, ownerPinName ?? null, companions)?.player ?? null
-    const pos = target?.entity?.position
+    const pos = giveTargetPos(bot, inFlight, ownerPinName, companions)
     const me = bot?.entity?.position
     if (!pos || !me || typeof me.distanceTo !== 'function') return null
     return me.distanceTo(pos) > GIVE_TOSS_RANGE
+  } catch { return null }
+}
+
+/**
+ * 261129 (quality pass 69): how far a running give() still has to go, for
+ * its in_flight line: { blocks, up } (up = how far the player stands above
+ * her feet), or null. Stuck 10 blocks down a pit 16 blocks from the player,
+ * the line said only "still walking over to Alex", and asked how it was going
+ * she said "walking over now, almost there" (11-29 scorecard errands-03).
+ */
+export function giveGap(bot, inFlight, ownerPinName, companions) {
+  try {
+    const pos = giveTargetPos(bot, inFlight, ownerPinName, companions)
+    const me = bot?.entity?.position
+    if (!pos || !me || typeof me.distanceTo !== 'function') return null
+    const blocks = Math.round(me.distanceTo(pos))
+    const up = Math.floor(pos.y + 0.01) - Math.floor(me.y + 0.01)
+    return Number.isFinite(blocks) && Number.isFinite(up) ? { blocks, up } : null
   } catch { return null }
 }
 
@@ -355,7 +377,7 @@ export function composeSnapshot(bot, opts = {}) {
   // preserves the em-dash + y=<currentY> channels byte-stable;
   // only the elapsed trailer changes from `(Xs)` to `started=Xs ago`.
   // 261014: the gather line reads the same item counts as the inventory line.
-  let inFlightLine = getInFlightLineForSnapshot(inFlight, Date.now(), { inventory: inv, giveWalking: giveStillWalking(bot, inFlight, ownerPinName, companions) })
+  let inFlightLine = getInFlightLineForSnapshot(inFlight, Date.now(), { inventory: inv, giveWalking: giveStillWalking(bot, inFlight, ownerPinName, companions), giveGap: giveGap(bot, inFlight, ownerPinName, companions) })
   if (inFlightLine && fight) inFlightLine += attackInFlightSuffix(fight, bot, pinUsername ?? ownerPinName ?? null)
   if (inFlightLine) lines.push(inFlightLine)
   // 261012: say so when nothing runs. The absence of an in_flight line was the
