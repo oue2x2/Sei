@@ -423,6 +423,7 @@ describe('Fleet Battle shots', () => {
     const turn = JSON.stringify(calls[1].messages[calls[1].messages.length - 1]);
     // T573: one frame for the whole shot turn, the one her say is spoken in.
     expect(turn).toContain('Checked facts, written the way you say them to');
+    expect(JSON.stringify(calls[1].system)).toContain('ends with a \\"(game)\\" note that only you see');
     expect(turn).toContain('- Your ships: 5 of 5 afloat (');
     expect(turn).toContain('none sunk yet');
     expect(turn).not.toContain('Their ships you sank');

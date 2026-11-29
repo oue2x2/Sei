@@ -306,6 +306,26 @@ export const FACTS_WIN =
   'what you know, never as facts, a list or the app.';
 
 /**
+ * The contract line that says what the "(game)" note closing each turn is
+ * (T573). The note is in the user turn, so with nothing in the system prompt
+ * vouching for it the characters took it for something the player pasted:
+ * "stop pasting your notes at me" (Eris), "that board dump was weird" (Sui),
+ * and in their private scratch "this block is pretending to be app notes"
+ * before re-reading the grid themselves and missing the block it named
+ * (T573 skill runs: 17 scratch and 22 said lines over 15 Fleet Battle games,
+ * 15 scratch over 40 Four in a Row games). A line in the user turn insisting
+ * it is right made that worse; the system prompt is where it is vouched for.
+ */
+export function gameNoteRule(player: string, me: string): string {
+  return (
+    `Each of your turns ends with a "(game)" note that only you see. The app writes it from the real game ` +
+    `state: the board and the facts it worked out, written the way you would say them to ${player} ("you" is ` +
+    `${player}, "I" and "my" are you, ${me}). ${player} never sees it and never writes it, so it is not a ` +
+    'message from them and nothing to comment on. Trust it over your own count of the grid, which can slip.'
+  );
+}
+
+/**
  * The last line of a chat-reply turn block. Lyra, given the teaching
  * paragraph, planned her answer in plain text on chat turns ("Ren is new and
  * asks to be taught as we go. I should reply with the rules...") and every
