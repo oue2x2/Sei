@@ -599,6 +599,48 @@ async function onMoveTool(s: Session, tu: BoardToolUse, token: number, seq: numb
   };
 }
 
+/**
+ * The four a piece of `color` at (row, col) would complete, cell by cell
+ * ("across row 2 from the bottom, columns 2 to 5" / "on a diagonal from
+ * column 2 on the bottom row up to column 5 on row 4"). T573: told only "you
+ * can win in column 6", Eris said "but you haven't got a piece there" and
+ * Sui looked for a stack; a strong player sees the line itself.
+ */
+export function fourLineWords(
+  board: ReadonlyArray<ReadonlyArray<CONNECT4Color | null>>,
+  row: number,
+  col: number,
+  color: CONNECT4Color,
+): string {
+  const next = board.map((r) => r.slice());
+  next[row][col] = color;
+  const rowName = (r: number): string => (r === ROWS - 1 ? 'the bottom row' : `row ${ROWS - r} from the bottom`);
+  const dirs: Array<[number, number]> = [[0, 1], [1, 0], [1, 1], [1, -1]];
+  for (const [dr, dc] of dirs) {
+    const cells: Array<[number, number]> = [[row, col]];
+    for (const sign of [1, -1]) {
+      for (let step = 1; step < COLS; step++) {
+        const r = row + dr * step * sign;
+        const c = col + dc * step * sign;
+        if (r < 0 || r >= ROWS || c < 0 || c >= COLS || next[r][c] !== color) break;
+        cells.push([r, c]);
+      }
+    }
+    if (cells.length < WIN) continue;
+    if (dr === 1 && dc === 0) return `up column ${col + 1}`;
+    if (dr === 0) {
+      const cs = cells.map(([, c]) => c + 1).sort((a, b) => a - b);
+      return `across ${rowName(row)}, columns ${cs[0]} to ${cs[cs.length - 1]}`;
+    }
+    // Lowest cell first (the largest row index is nearest the bottom).
+    const sorted = cells.slice().sort((a, b) => b[0] - a[0]);
+    const [lr, lc] = sorted[0];
+    const [hr, hc] = sorted[sorted.length - 1];
+    return `on a diagonal from column ${lc + 1} on ${rowName(lr)} up to column ${hc + 1} on ${rowName(hr)}`;
+  }
+  return '';
+}
+
 /** Columns where `color` makes four with its next piece (playable now). */
 export function winningColumns(
   board: ReadonlyArray<ReadonlyArray<CONNECT4Color | null>>,
@@ -635,22 +677,23 @@ export function reactionText(
   const mine = winningColumns(board, sides.ai);
   if (theirs.length === 0 && mine.length === 0) return null;
   const P = sides.player;
-  const cols = (cs: number[]): string => cs.map((c) => `column ${c + 1}`).join(' or ');
+  const cols = (cs: number[], color: CONNECT4Color): string =>
+    cs.map((c) => `column ${c + 1} (four ${fourLineWords(board, dropRow(board, c), c, color)})`).join(' or ');
   const facts: string[] = [];
   if (theirs.length) {
     facts.push(
-      `- You, ${P}, can win right now: one more of your own pieces in ${cols(theirs)} makes four. That is your win ` +
+      `- You, ${P}, can win right now: one more of your own pieces in ${cols(theirs, playerColor)} makes four. That is your win ` +
         'to take, not a line to block.',
     );
   }
   if (mine.length) {
     facts.push(
-      `- I can win next move: one more of my pieces in ${cols(mine)} makes four` +
+      `- I can win next move: one more of my pieces in ${cols(mine, sides.ai)} makes four` +
         (mine.length > 1 ? '; you can only block one of them.' : ', unless you block it now.'),
     );
   }
   return [
-    `Your piece is on the board and it is ${P}'s move. Facts the app checked about the board now, written the way ` +
+    `Your piece is on the board and it is ${P}'s move. Checked facts about the board now, written the way ` +
       `you say them to ${P} ("you" is ${P}, "I" and "my" are you; ${P} is ${colorName(playerColor)}, you are ` +
       `${colorName(sides.ai)}):`,
     ...facts,
@@ -1007,6 +1050,12 @@ export function fourChancesText(
 ): string {
   const parts: string[] = [];
   const theirColor: CONNECT4Color = sides.ai === 'r' ? 'y' : 'r';
+  // Move turns (T573): the spaces a piece can take right now come first, then
+  // the ones a column still has to fill up to. With the playable one listed
+  // like the others, Haiku 5.5 missed that one-move block in 3 of 8 Chen Wei
+  // games: its scratch re-read the grid and settled on another column.
+  const nowParts: string[] = [];
+  const theirNow: number[] = [];
   // Her own wins first on her move turn; the player's chances first in chat.
   for (const color of mode === 'move' ? [sides.ai, theirColor] : [theirColor, sides.ai]) {
     for (let c = 0; c < COLS; c++) {
@@ -1024,22 +1073,30 @@ export function fourChancesText(
           const P = `you (${sides.player}, ${colorName(color)})`;
           const I = `I (${sides.me}, ${colorName(color)})`;
           const rowWords = r === ROWS - 1 ? 'the bottom row' : `row ${ROWS - r} from the bottom`;
-          const at = `column ${c + 1}, ${rowWords}`;
+          if (now) {
+            if (!mine) theirNow.push(c + 1);
+            nowParts.push(
+              mine
+                ? `${I} can make four right now: my piece in column ${c + 1} lands on ${rowWords} and wins ` +
+                    `(four ${fourLineWords(board, r, c, color)})`
+                : `${P} can make four with your next piece in column ${c + 1} (it lands on ${rowWords}, four ` +
+                    `${fourLineWords(board, r, c, color)}): unless my piece goes into column ${c + 1} now, you win ` +
+                    'on your next move',
+            );
+            continue;
+          }
           // The space just under it is the next one that column takes.
-          const underIsNext = !now && (r + 1 === ROWS - 1 || board[r + 2][c] !== null);
+          const underIsNext = r + 1 === ROWS - 1 || board[r + 2][c] !== null;
           parts.push(
-            now
-              ? mine
-                ? `${I} can make four right now: my piece in column ${c + 1} lands on ${rowWords} and wins`
-                : `${P} can make four with your next piece in column ${c + 1} (it lands on ${rowWords}), unless I put a piece there first`
-              : `${mine ? I : P} would make four at ${at}, once that column fills up to it` +
-                  (underIsNext
-                    ? mine
-                      ? `; the next piece in column ${c + 1} fills the space just under it: if you play there, I can ` +
-                        'make four on top of it, and if I play there, you can block it'
-                      : `; the next piece in column ${c + 1} fills the space just under it: if I play there, you can ` +
-                        'make four on top of it, and if you play there, I can block it'
-                    : ''),
+            `${mine ? I : P} would make four at column ${c + 1}, ${rowWords} (four ` +
+              `${fourLineWords(board, r, c, color)}), once that column fills up to it` +
+              (underIsNext
+                ? mine
+                  ? `; the next piece in column ${c + 1} fills the space just under it: if you play there, I can ` +
+                    'make four on top of it, and if I play there, you can block it'
+                  : `; the next piece in column ${c + 1} fills the space just under it: if I play there, you can ` +
+                    'make four on top of it, and if you play there, I can block it'
+                : ''),
           );
           continue;
         }
@@ -1059,8 +1116,14 @@ export function fourChancesText(
     }
   }
   if (mode === 'move') {
-    return parts.length
-      ? `- Spaces that would make four: ${parts.join('; ')}.`
+    if (theirNow.length > 1) {
+      nowParts.push(
+        `you have ${theirNow.length} spaces to make four next move (columns ${theirNow.join(' and ')}), and my one piece can fill only one of them`,
+      );
+    }
+    const all = [...nowParts, ...parts];
+    return all.length
+      ? `- Spaces that would make four: ${all.join('; ')}.`
       : '- Spaces that would make four: none, neither of us has three lined up with an open fourth space.';
   }
   return parts.length
@@ -1075,7 +1138,7 @@ export function connect4ChatFacts(
 ): string {
   const P = sides.player;
   return [
-    `Facts the app checked, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you, ` +
+    `Checked facts, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you, ` +
       `${sides.me}). Anything you say about the board has to match them. ${FACTS_WIN}`,
     // Chances first (T568): with the lines first, Eris answered "do you have
     // a win coming?" with "Yes, I have a win coming. Column 7 ... block it"
@@ -1292,7 +1355,7 @@ function turnBlock(
     const pieceKey = (c: CONNECT4Color): string =>
       c === ai ? `${c === 'r' ? 'R' : 'Y'} = my ${colorName(c)} pieces` : `${c === 'r' ? 'R' : 'Y'} = your ${colorName(c)} pieces`;
     lines.push(
-      `Facts the app checked, written the way you say them to ${P} ("you" and "your" are ${P}, playing ` +
+      `Checked facts, written the way you say them to ${P} ("you" and "your" are ${P}, playing ` +
         `${colorName(s.playerColor)}; "I", "me" and "my" are you, ${M}, playing ${colorName(ai)}). They are ` +
         'always right: where your own reading of the grid disagrees with them, they win.',
     );
@@ -1314,10 +1377,11 @@ function turnBlock(
   }
   if (kind === 'move') {
     const sides: Connect4Sides = { ai, player: P, me: M };
-    lines.push(fourChancesText(s.board, sides, 'move'));
     lines.push(linesText(s.board, sides, 'move'));
     const open = legalColumns(s).map((c) => c + 1);
     lines.push(`- Open columns: ${open.join(', ')}.`);
+    // Last, next to "It is YOUR move" (T573): the line read before choosing.
+    lines.push(fourChancesText(s.board, sides, 'move'));
     lines.push(`(End of the facts. Below, "you" is you again, ${M}.)`);
     lines.push(`It is YOUR move, ${M}.`);
     if (retryNote) lines.push(retryNote);

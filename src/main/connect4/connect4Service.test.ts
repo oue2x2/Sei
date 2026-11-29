@@ -62,6 +62,7 @@ import {
   dropRow,
   linesText,
   fourChancesText,
+  fourLineWords,
   connect4ChatFacts,
   reactionText,
   winningColumns,
@@ -480,8 +481,10 @@ describe('Four in a Row turns', () => {
     // Quiet positions: one call each. After the third: red can win in 4, yellow in 7.
     expect(calls).toHaveLength(4);
     const ask = JSON.stringify(calls[3].messages[calls[3].messages.length - 1]);
-    expect(ask).toContain('can win right now: one more of your own pieces in column 4 makes four');
-    expect(ask).toContain('I can win next move: one more of my pieces in column 7 makes four');
+    expect(ask).toContain('can win right now: one more of your own pieces in column 4 (four across the bottom row, columns 1 to 4) makes four');
+    expect(ask).toContain('I can win next move: one more of my pieces in column 7 (four up column 7) makes four');
+    expect(ask).toContain('Checked facts about the board now');
+    expect(ask).not.toContain('Facts the app');
     // The move turn gives their last piece in the words she says it in.
     const turn = JSON.stringify(calls[2].messages[calls[2].messages.length - 1]);
     expect(turn).toContain('Your last piece went into column 3, on the bottom row');
@@ -489,7 +492,7 @@ describe('Four in a Row turns', () => {
     // T573: the move turn has the spaces that make four and the lines, in the same frame.
     expect(JSON.stringify(calls[1].messages)).toContain('Spaces that would make four: none');
     expect(turn).toContain(
-      'you (Player, red) can make four with your next piece in column 4 (it lands on the bottom row), unless I put a piece there first',
+      'you (Player, red) can make four with your next piece in column 4 (it lands on the bottom row, four across the bottom row, columns 1 to 4): unless my piece goes into column 4 now, you win on your next move',
     );
     expect(turn).toContain('Your red lines of two or more: 3 across the bottom row, columns 1 to 3 (room to make four)');
     expect(turn).toContain('My yellow lines of two or more: 2 stacked in column 7 (room to make four)');
@@ -520,8 +523,43 @@ describe('Four in a Row turns', () => {
     ]);
     expect(winningColumns(twoWay, 'y')).toEqual([3]);
     const t = reactionText(twoWay, sides)!;
-    expect(t).toContain('I can win next move: one more of my pieces in column 4 makes four, unless you block it now.');
+    expect(t).toContain(
+      'I can win next move: one more of my pieces in column 4 (four across the bottom row, columns 4 to 7) makes four, unless you block it now.',
+    );
     expect(t).not.toContain('You, Ren, can win');
+  });
+
+  it('move-turn chances: playable spaces first, each with its line of four, and a double threat counted (T573)', () => {
+    const B = (rows: string[]) =>
+      rows.map((r) => r.split(' ').map((x) => (x === '.' ? null : x === 'R' ? 'r' : 'y'))) as Array<Array<'r' | 'y' | null>>;
+    const sides = { ai: 'y' as const, player: 'Ren', me: 'Chen Wei' };
+    // Red's diagonal c3 row 2 -> c5 row 4 is open at c2 bottom (playable) and c6 row 5 (not yet).
+    const diag = B([
+      '. . . . . . .',
+      '. . . . . . .',
+      '. . . . R . .',
+      '. . . R Y . .',
+      '. . R R Y . .',
+      '. . R Y Y . .',
+    ]);
+    const t = fourChancesText(diag, sides, 'move');
+    const now = t.indexOf('in column 2 (it lands on the bottom row, four on a diagonal from column 2 on the bottom row up to column 5 on row 4 from the bottom)');
+    const later = t.indexOf('would make four at column 6, row 5 from the bottom');
+    expect(now).toBeGreaterThan(-1);
+    expect(later).toBeGreaterThan(now);
+    expect(t).toContain('unless my piece goes into column 2 now, you win on your next move');
+    expect(fourLineWords(diag, 5, 1, 'r')).toBe('on a diagonal from column 2 on the bottom row up to column 5 on row 4 from the bottom');
+    const fork = B([
+      '. . . . . . .',
+      '. . . . . . .',
+      '. . . . . . .',
+      '. . . . . . .',
+      '. . . . Y Y .',
+      '. R R R . . Y',
+    ]);
+    expect(fourChancesText(fork, sides, 'move')).toContain(
+      'you have 2 spaces to make four next move (columns 1 and 5), and my one piece can fill only one of them',
+    );
   });
 
   it('a config read that throws fails the attempt (then Try again), never a turn stuck on thinking', async () => {
