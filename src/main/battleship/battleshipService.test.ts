@@ -72,6 +72,7 @@ import {
   firedCellsText,
   roomCellsText,
   chatFactsText,
+  shipLineText,
   placementLean,
   openingLean,
 } from './battleshipService';
@@ -418,7 +419,8 @@ describe('Fleet Battle shots', () => {
     const ask = JSON.stringify(calls[2].messages[calls[2].messages.length - 1]);
     expect(ask).toContain('I just sank your destroyer');
     expect(ask).toContain('- Your ships: 4 of 5 afloat (');
-    expect(ask).toContain('; destroyer sunk, I sank it.');
+    // T577: the sunk count as a number and the sunk ship's line.
+    expect(ask).toMatch(/; 1 of 5 sunk, I sank it: destroyer \([A-J]\d+ to [A-J]\d+, (across row [A-J]|down column \d+)\)\./);
     expect(ask).toContain('- My ships: 5 of 5 afloat (');
     expect(calls[2].maxTokens).toBeLessThan(calls[1].maxTokens);
     // The move turn gives the last shots in the words she says them in.
@@ -682,12 +684,12 @@ describe('Fleet Battle prompt facts', () => {
   });
 
   it('chat facts say who sank what and the last shots from its own side', () => {
-    const ship = (name: BATTLESHIPShip['name'], sunk: boolean): BATTLESHIPShip => ({ name, size: 2, cells: [], sunk });
+    const ship = (name: BATTLESHIPShip['name'], sunk: boolean, cells: BATTLESHIPShip['cells'] = []): BATTLESHIPShip => ({ name, size: 2, cells, sunk });
     const text = chatFactsText({
       player: 'Ren',
       me: 'Sui',
-      theirShips: [ship('carrier', false), ship('destroyer', true)],
-      yourShips: [ship('battleship', true), ship('cruiser', false)],
+      theirShips: [ship('carrier', false), ship('destroyer', true, [{ row: 1, col: 1 }, { row: 1, col: 2 }])],
+      yourShips: [ship('battleship', true, [{ row: 5, col: 4 }, { row: 6, col: 4 }]), ship('cruiser', false)],
       history: [
         { by: 'ai', row: 0, col: 0, hit: false, sunkShip: null },
         { by: 'player', row: 4, col: 4, hit: true, sunkShip: null },
@@ -701,16 +703,18 @@ describe('Fleet Battle prompt facts', () => {
     });
     expect(text).toContain('("you" is Ren, "I" and "my" are you, Sui)');
     expect(text).toContain('These facts are always right.');
-    expect(text).toContain('- My ships, the ones you shoot at: battleship sunk (you sank it); 1 of 2 still afloat: cruiser.');
-    expect(text).toContain('- Your ships, the ones I shoot at: destroyer sunk (I sank it); 1 of 2 still afloat: carrier.');
+    // T577: sunk counted as a number, each sunk ship with its line, the sizes afloat.
+    expect(text).toContain('- My ships, the ones you shoot at: 1 of 2 sunk (you sank it): battleship (F5 to G5, down column 5); 1 of 2 still afloat: cruiser 2.');
+    expect(text).toContain('- Your ships, the ones I shoot at: 1 of 2 sunk (I sank it): destroyer (B2 to B3, across row B); 1 of 2 still afloat: carrier 2.');
     expect(text).toContain('- Your last shots at my ships, newest first: F5 sank my battleship, E5 hit. Your hits on my ships so far: 2.');
     expect(text).toContain('- My last shots at your ships, newest first: sank your destroyer, hit. My hits on your ships so far: 2.');
-    expect(text).not.toMatch(/A1|B2|B3/); // its own shot cells are left out
+    expect(text).not.toMatch(/A1/); // its own shot cells are left out (a sunk ship's line is on show to both)
     expect(text).toContain(
       '- Your hits on my ships that are still afloat: E5 (which ship it is stays hidden until it sinks). ' +
         'Next to them, not fired at yet: D5, E4, E6.',
     );
-    expect(text).toContain('- Cells you already fired at: E5, F5.');
+    // T577: every shot of the player's with its result, by row.
+    expect(text).toContain('- Every shot you fired at my board (2), by row: row E: E5 hit; row F: F5 sank my battleship.');
     expect(text).toContain('- Next shot: mine.');
     // Its own open hits as the X marks on the player's own board (T573).
     const mine = chatFactsText({ player: 'Ren', me: 'Sui', theirShips: [], yourShips: [], history: [], turn: 'player', theirOpenHits: [], myOpenHits: ['E8', 'F8'] });
@@ -730,6 +734,12 @@ describe('Fleet Battle prompt facts', () => {
     expect(none).toContain('- Your hits on my ships that are still afloat: none.');
     expect(none).toContain('- Cells you already fired at: none yet.');
     expect(none).toContain('- Next shot: yours.');
+  });
+
+  it('a ship is named by its line: a row is a letter, a column a number (T577)', () => {
+    expect(shipLineText({ cells: [{ row: 0, col: 2 }, { row: 0, col: 0 }, { row: 0, col: 1 }] })).toBe('A1 to A3, across row A');
+    expect(shipLineText({ cells: [{ row: 5, col: 7 }, { row: 7, col: 7 }, { row: 6, col: 7 }] })).toBe('F8 to H8, down column 8');
+    expect(shipLineText({ cells: [] })).toBe('');
   });
 
   it('the per-game nudges vary game to game and follow the injected randomness', () => {
