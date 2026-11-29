@@ -235,6 +235,15 @@ describe('ProfileSettings, your own companion', () => {
     expect(html2).toContain('Regenerate');
   });
 
+  it('no card image: Generate is offered next to Versions, not only Upload (261130)', () => {
+    for (const kind of ['custom', 'awakened'] as const) {
+      const html = render(kind, {}, undefined, 'look');
+      expect(html).toContain('No card image');
+      expect(html).toContain('>Generate<');
+      expect(html).not.toContain('>Regenerate<');
+    }
+  });
+
   it('voice, name and description, persona and chess are edited in the tab, no popup opener (261119)', () => {
     const editors = (html: string): string[] =>
       [...html.matchAll(/data-row="([^"]+)" data-editor="true"/g)].map((m) => m[1]);

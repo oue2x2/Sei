@@ -57,6 +57,8 @@ import {
   MAX_COMPANION_SLOTS,
   MAX_PORTRAIT_REGENS,
   PORTRAIT_REGEN_LIMIT,
+  PORTRAIT_BLOCKED_COPY,
+  PORTRAIT_GEN_FAILED_COPY,
   PORTRAIT_REGEN_LIMIT_COPY,
   PREF_QUESTIONS,
   countsAsHomeSlot,
@@ -179,6 +181,14 @@ export interface PortraitGeneratedProps {
   ok: boolean;
   /** Set only on failure. */
   error_class?: 'network' | 'generation_failed';
+  /** Set only when the final image failed the proxy's content check (261130). */
+  reason?: 'content_blocked';
+  /**
+   * True when the first image was blocked and a second render ran (261130).
+   * One event per user-visible render, so `retried && ok` = blocked once,
+   * then a clean image.
+   */
+  retried: boolean;
 }
 
 /** Pure; exported for unit tests. */
@@ -188,6 +198,8 @@ export function portraitGeneratedProps(args: {
   artStyle: UserPreferences['art_style'] | null | undefined;
   styleId: string;
   error?: 'network' | 'generation_failed' | null;
+  blocked?: boolean;
+  retried?: boolean;
 }): PortraitGeneratedProps {
   return {
     source: args.source,
@@ -197,7 +209,22 @@ export function portraitGeneratedProps(args: {
     male_lead: args.gender === 'male',
     ok: !args.error,
     ...(args.error ? { error_class: args.error } : {}),
+    ...(args.error && args.blocked ? { reason: 'content_blocked' as const } : {}),
+    retried: args.retried === true,
   };
+}
+
+/** portraitGeneratedProps for a renderPortraitWithRetry outcome. Pure; exported for unit tests. */
+export function portraitOutcomeProps(
+  base: Omit<Parameters<typeof portraitGeneratedProps>[0], 'error' | 'blocked' | 'retried'>,
+  outcome: PortraitRenderOutcome,
+): PortraitGeneratedProps {
+  return portraitGeneratedProps({
+    ...base,
+    error: outcome.ok ? null : outcome.blocked ? 'generation_failed' : classifyGenError(outcome.error),
+    blocked: !outcome.ok && outcome.blocked,
+    retried: outcome.retried,
+  });
 }
 
 /**
@@ -229,6 +256,8 @@ const SHEET_TIMEOUT_MS = 60_000;
 const IMAGE_TIMEOUT_MS = 60_000;
 /** Overall wall-clock cap for the pipeline body (after the fast guards). */
 const PIPELINE_CAP_MS = 150_000;
+/** Pipeline time kept free for the save step when sizing a blocked-portrait retry. */
+const PORTRAIT_RETRY_SAVE_MARGIN_MS = 15_000;
 
 /** Progress sink: the IPC handler baked in the caller's requestId. */
 export type GenEmit = (stage: GenStage, status: 'start' | 'done' | 'error', message?: string) => void;
@@ -894,6 +923,8 @@ interface KusartTaskData {
   task_id?: unknown;
   status?: unknown;
   error_message?: unknown;
+  /** Proxy-added (261130): 'content_blocked' when the image failed moderation. Older proxies never send it. */
+  error_code?: unknown;
   result?: {
     images?: Array<{ display_url?: unknown }>;
   } | null;
@@ -958,6 +989,60 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** The proxy's `error_code` on a FAILED task whose image failed its content check (sei-proxy 261130). */
+export const PORTRAIT_BLOCKED_CODE = 'content_blocked';
+
+/** Thrown by generatePortraitPng when the proxy blocked the generated image. */
+export class PortraitBlockedError extends Error {
+  readonly code = PORTRAIT_BLOCKED_CODE;
+  constructor() {
+    super('image generation failed: the image did not pass the content check');
+    this.name = 'PortraitBlockedError';
+  }
+}
+
+export function isPortraitBlocked(err: unknown): boolean {
+  return err instanceof PortraitBlockedError || (err as { code?: unknown } | null)?.code === PORTRAIT_BLOCKED_CODE;
+}
+
+export type PortraitRenderOutcome =
+  | { ok: true; png: Buffer; retried: boolean }
+  | { ok: false; error: unknown; blocked: boolean; retried: boolean };
+
+/**
+ * Shortest time worth giving a second render (create + ~10-25s render + the
+ * proxy's moderation check). With less left, a blocked first image fails as
+ * it is instead of starting a render the caller's deadline would cut off.
+ */
+export const PORTRAIT_RETRY_MIN_MS = 25_000;
+
+/**
+ * Run one portrait render and, when the proxy blocked the image at its content
+ * check, ONE more render as a new task (261130). KusArt's anime models
+ * sometimes draw something the check refuses for a harmless prompt, and a
+ * fresh seed is usually clean. A second block, or any other failure, is
+ * returned as is. `attempt` gets its own timeout; `retryBudgetMs` (the cast's
+ * remaining pipeline time) caps the retry's and can skip it. Never throws.
+ */
+export async function renderPortraitWithRetry(
+  attempt: (timeoutMs: number) => Promise<Buffer>,
+  opts: { retryBudgetMs?: () => number } = {},
+): Promise<PortraitRenderOutcome> {
+  try {
+    return { ok: true, png: await attempt(IMAGE_TIMEOUT_MS), retried: false };
+  } catch (err) {
+    if (!isPortraitBlocked(err)) return { ok: false, error: err, blocked: false, retried: false };
+    const budget = Math.min(IMAGE_TIMEOUT_MS, opts.retryBudgetMs ? opts.retryBudgetMs() : IMAGE_TIMEOUT_MS);
+    if (budget < PORTRAIT_RETRY_MIN_MS) return { ok: false, error: err, blocked: true, retried: false };
+    console.warn('[sei] portrait failed the content check, retrying once with a new task');
+    try {
+      return { ok: true, png: await attempt(budget), retried: true };
+    } catch (err2) {
+      return { ok: false, error: err2, blocked: isPortraitBlocked(err2), retried: true };
+    }
+  }
+}
+
 /**
  * Generate the portrait via the proxy's KusArt passthrough: create a
  * TEXT_TO_IMAGE task with the caller-selected `styleId` (mapped from the
@@ -971,14 +1056,15 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
  * (no bare chest / no female anatomy). The proxy never takes negative text
  * from the client, and an older proxy simply ignores the field.
  */
-async function generatePortraitPng(
+export async function generatePortraitPng(
   prompt: string,
   styleId: string,
   jwt: string,
   gender: UniqueGender,
+  timeoutMs: number = IMAGE_TIMEOUT_MS,
 ): Promise<Buffer> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const created = await kusartPost(
       '/generate/portrait/create',
@@ -996,6 +1082,7 @@ async function generatePortraitPng(
     let task: KusartTaskData = created;
     while (String(task.status ?? 'PENDING') !== 'COMPLETED') {
       if (String(task.status) === 'FAILED') {
+        if (task.error_code === PORTRAIT_BLOCKED_CODE) throw new PortraitBlockedError();
         const reason = typeof task.error_message === 'string' && task.error_message ? task.error_message : 'task failed';
         throw new Error(`image generation failed: ${reason}`);
       }
@@ -1394,6 +1481,7 @@ export type PortraitGenerateFn = (
   styleId: string,
   jwt: string,
   gender: UniqueGender,
+  timeoutMs?: number,
 ) => Promise<Buffer>;
 
 export interface RegeneratePortraitArgs {
@@ -1405,6 +1493,25 @@ export interface RegeneratePortraitArgs {
   jwt?: string | null;
   /** Injectable generator so the orchestration is unit-testable without KusArt. */
   generate?: PortraitGenerateFn;
+}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * One short line for a failed regenerate (261130). The raw error (vendor text,
+ * HTTP codes) only goes to the log; it used to be shown after a second
+ * "Image generation failed:" prefix. Pure; exported for unit tests.
+ */
+export function portraitRegenFailure(
+  code: 'content_blocked' | 'network' | 'generation_failed',
+): Extract<PortraitRegenResult, { ok: false }> {
+  if (code === 'content_blocked') return { ok: false, code, message: PORTRAIT_BLOCKED_COPY };
+  if (code === 'network') {
+    return { ok: false, code, message: "Can't reach Sei right now. Check your connection and try again." };
+  }
+  return { ok: false, code, message: PORTRAIT_GEN_FAILED_COPY };
 }
 
 /**
@@ -1454,23 +1561,22 @@ export async function regeneratePortrait(args: RegeneratePortraitArgs): Promise<
   const generate = args.generate ?? generatePortraitPng;
 
   const portraitAnalytics = { source: 'regen' as const, gender: built.gender, artStyle, styleId };
-  let raw: Buffer;
-  try {
-    raw = await generate(built.prompt, styleId, jwt, built.gender);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const code = classifyGenError(err);
-    notePortraitGenerated(portraitGeneratedProps({ ...portraitAnalytics, error: code }));
-    return { ok: false, code, message: `Image generation failed: ${msg}` };
+  const signedJwt = jwt;
+  const outcome = await renderPortraitWithRetry((timeoutMs) =>
+    generate(built.prompt, styleId, signedJwt, built.gender, timeoutMs),
+  );
+  notePortraitGenerated(portraitOutcomeProps(portraitAnalytics, outcome));
+  if (!outcome.ok) {
+    console.warn(`[sei] portrait regenerate failed: ${errText(outcome.error)}`);
+    return portraitRegenFailure(outcome.blocked ? 'content_blocked' : classifyGenError(outcome.error));
   }
-  notePortraitGenerated(portraitGeneratedProps(portraitAnalytics));
   let bytes: Buffer;
   try {
-    const cropped = await zoomToCharacter(raw);
+    const cropped = await zoomToCharacter(outcome.png);
     bytes = await toCompliantPortraitPng(cropped);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, code: classifyGenError(err), message: `Image generation failed: ${msg}` };
+    console.warn(`[sei] portrait regenerate post-process failed: ${errText(err)}`);
+    return portraitRegenFailure(classifyGenError(err));
   }
 
   const { addPortraitVersion } = await import('./portraitStore');
@@ -1585,6 +1691,8 @@ async function runPipeline(args: {
   signal: AbortSignal;
 }): Promise<GenerateUniqueResult> {
   const { gender, dynamic, backendKind, jwt, userId, config, emit, signal } = args;
+  // The cap timer starts right before runPipeline, so this tracks it closely.
+  const pipelineStartedAt = Date.now();
 
   // ── Stage 'sheet' — soulcaster consolidation ───────────────────────────
   let sheet: Sheet;
@@ -1692,21 +1800,28 @@ async function runPipeline(args: {
     // but the ternary guard means jwt is non-null on this branch.
     const imgJwt = jwt as string;
     emit('portrait', 'start');
-    let rawPng: Buffer;
     const portraitAnalytics = {
       source: 'cast' as const,
       gender,
       artStyle: config.user_profile?.art_style,
       styleId,
     };
-    try {
-      rawPng = await generatePortraitPng(imagePrompt, styleId, imgJwt, gender);
-    } catch (err) {
-      notePortraitGenerated(portraitGeneratedProps({ ...portraitAnalytics, error: classifyGenError(err) }));
-      emit('portrait', 'error', err instanceof Error ? err.message : String(err));
+    // A blocked image is retried once (261130), inside what is left of the
+    // pipeline cap minus room for the save step, so the retry can never turn
+    // a portrait-less success into a timed-out cast.
+    const outcome = await renderPortraitWithRetry(
+      (timeoutMs) => generatePortraitPng(imagePrompt, styleId, imgJwt, gender, timeoutMs),
+      {
+        retryBudgetMs: () =>
+          signal.aborted ? 0 : PIPELINE_CAP_MS - (Date.now() - pipelineStartedAt) - PORTRAIT_RETRY_SAVE_MARGIN_MS,
+      },
+    );
+    notePortraitGenerated(portraitOutcomeProps(portraitAnalytics, outcome));
+    if (!outcome.ok) {
+      emit('portrait', 'error', errText(outcome.error));
       return; // no portrait, no skin
     }
-    notePortraitGenerated(portraitGeneratedProps(portraitAnalytics));
+    const rawPng = outcome.png;
     // Deterministic zoom-crop (character ≈ 75% of frame height). Best-effort:
     // returns rawPng unchanged when the focus detector isn't confident. BOTH
     // branches consume the crop — the tight framing also keeps the skin

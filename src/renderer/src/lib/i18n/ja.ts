@@ -885,6 +885,8 @@ export const JA: Record<string, string> = {
   "v{n}": "v{n}",
   "Applying…": "適用中…",
   "Sign in to regenerate.": "再生成するにはログインしてください。",
+  "That image didn't pass our content check. Try again.": "この画像はコンテンツチェックを通過しませんでした。もう一度お試しください。",
+  "Couldn't make a new image. Try again.": "新しい画像を作成できませんでした。もう一度お試しください。",
   "Drawing a new image. This can take up to a minute.": "新しい画像を描いています。最大1分ほどかかります。",
   "No regenerations left": "再生成の残り回数なし",
   "1 regeneration left": "再生成：残り1回",

@@ -885,6 +885,8 @@ export const RU: Record<string, string> = {
   "v{n}": "v{n}",
   "Applying…": "Применяем…",
   "Sign in to regenerate.": "Войди, чтобы сгенерировать заново.",
+  "That image didn't pass our content check. Try again.": "Эта картинка не прошла проверку контента. Попробуй ещё раз.",
+  "Couldn't make a new image. Try again.": "Не удалось создать новую картинку. Попробуй ещё раз.",
   "Drawing a new image. This can take up to a minute.": "Рисуем новое изображение. Это может занять до минуты.",
   "No regenerations left": "Повторов не осталось",
   "1 regeneration left": "Остался 1 повтор",

@@ -28,15 +28,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { sei } from '../lib/ipcClient';
 import { uiLocale, useT } from '../lib/i18n';
-import { userFacingError } from '../lib/errors';
+import { FRIENDLY_ERROR_COPY, userFacingError } from '../lib/errors';
 import { useAuthStore } from '../lib/stores/useAuthStore';
 import { useDataStore } from '../lib/stores/useDataStore';
 import { bumpPortraitRef, portraitSrc } from '../lib/portraitSrc';
 import { Button } from './Button';
 import { ModalShell, ModalFooter } from './ModalShell';
 import { PortraitImagePicker } from './PortraitImagePicker';
-import type { PortraitVersionsState } from '@shared/ipc';
-import { cardImageOrigin, portraitVersionIndex, type PortraitVersion } from '@shared/characterSchema';
+import type { PortraitRegenResult, PortraitVersionsState } from '@shared/ipc';
+import {
+  PORTRAIT_BLOCKED_COPY,
+  PORTRAIT_GEN_FAILED_COPY,
+  cardImageOrigin,
+  portraitVersionIndex,
+  type PortraitVersion,
+} from '@shared/characterSchema';
 import styles from './PortraitVersionsModal.module.css';
 
 export interface PortraitVersionsModalProps {
@@ -49,6 +55,23 @@ export interface PortraitVersionsModalProps {
   autoRegenerate?: boolean;
   /** Offer Upload / Remove (user-made companions only). */
   allowUpload?: boolean;
+}
+
+/** One translated line for a failed regenerate (main sends English copy plus a code). */
+function regenErrorText(
+  res: Extract<PortraitRegenResult, { ok: false }>,
+  t: (en: string) => string,
+): string {
+  switch (res.code) {
+    case 'not_signed_in':
+      return t('Sign in to regenerate.');
+    case 'content_blocked':
+      return t(PORTRAIT_BLOCKED_COPY);
+    case 'network':
+      return t(FRIENDLY_ERROR_COPY.NETWORK);
+    default:
+      return res.message === PORTRAIT_GEN_FAILED_COPY ? t(PORTRAIT_GEN_FAILED_COPY) : res.message;
+  }
 }
 
 export function PortraitVersionsModal({
@@ -123,7 +146,7 @@ export function PortraitVersionsModal({
     try {
       const res = await sei.charsPortraitRegenerate(characterId);
       if (!res.ok) {
-        setError(res.code === 'not_signed_in' ? t('Sign in to regenerate.') : res.message);
+        setError(regenErrorText(res, t));
         // The cap may have been hit by another device; re-read the state.
         await load();
         return;
