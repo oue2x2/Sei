@@ -1180,13 +1180,42 @@ function gridText(grid: BATTLESHIPGrid, showShips: boolean): string {
  */
 export function fleetCountText(grid: Pick<BATTLESHIPGrid, 'ships'>, sinker: 'I' | 'you'): string {
   const afloat = grid.ships.filter((sh) => !sh.sunk);
-  const sunk = grid.ships.filter((sh) => sh.sunk).map((sh) => sh.name);
+  const sunk = grid.ships.filter((sh) => sh.sunk);
   const total = grid.ships.length || 5;
+  // T577: the sunk count in so many words and each sunk ship with its line.
+  // With the names alone the says still miscounted ("two of yours gone" with
+  // three) and named rows as columns ("your A column", "column F" for F8 to
+  // F10; Sui, 3 of 4 T577 baseline games).
   return (
     `${afloat.length} of ${total} afloat` +
     (afloat.length ? ` (${afloat.map((sh) => `${sh.name} ${sh.size}`).join(', ')})` : '') +
-    (sunk.length ? `; ${sunk.join(', ')} sunk, ${sinker} sank ${sunk.length > 1 ? 'them' : 'it'}` : '; none sunk yet')
+    (sunk.length
+      ? `; ${sunk.length} of ${total} sunk, ${sinker} sank ${sunk.length > 1 ? 'them' : 'it'}: ${sunk.map(sunkShipText).join(', ')}`
+      : '; none sunk yet')
   );
+}
+
+/**
+ * A ship's cells as the line a player sees on the board (T577): "B6 to D6,
+ * down column 6" or "A1 to A5, across row A". A row is a letter, a column a
+ * number.
+ */
+export function shipLineText(sh: Pick<BATTLESHIPShip, 'cells'>): string {
+  const cells = [...sh.cells].sort((a, b) => a.row - b.row || a.col - b.col);
+  if (cells.length === 0) return '';
+  const f = cells[0];
+  const l = cells[cells.length - 1];
+  const across = cells.every((c) => c.row === f.row);
+  return (
+    `${battleshipCellName(f.row, f.col)} to ${battleshipCellName(l.row, l.col)}, ` +
+    (across ? `across row ${String.fromCharCode(65 + f.row)}` : `down column ${f.col + 1}`)
+  );
+}
+
+/** A sunk ship for the facts: "destroyer (A1 to A2, across row A)". Sunk ships are on show to both sides. */
+function sunkShipText(sh: Pick<BATTLESHIPShip, 'name' | 'cells'>): string {
+  const line = shipLineText(sh);
+  return line ? `${sh.name} (${line})` : sh.name;
 }
 
 /** Cell names of a grid in row order, picked by state. */
@@ -1411,26 +1440,38 @@ export function chatFactsText(f: {
 }): string {
   const P = f.player;
   const M = f.me;
-  const playerFired = f.history
-    .filter((h) => h.by === 'player')
-    .map((h) => battleshipCellName(h.row, h.col))
-    .join(', ');
-  const sunk = (ships: ReadonlyArray<BATTLESHIPShip>): string[] => ships.filter((sh) => sh.sunk).map((sh) => sh.name);
   const last = (by: 'ai' | 'player', whose: string, withCell: boolean): string => {
     const shots = f.history.filter((h) => h.by === by).slice(-FACT_SHOTS).reverse();
     return shots.length ? shots.map((h) => shotText(h, whose, withCell)).join(', ') : 'none yet';
   };
   const fleetWords = (ships: ReadonlyArray<BATTLESHIPShip>, sinker: string): string => {
-    const gone = sunk(ships);
-    const afloat = ships.filter((sh) => !sh.sunk).map((sh) => sh.name);
-    if (gone.length === 0) return `none sunk yet, all ${ships.length || 5} afloat`;
+    const gone = ships.filter((sh) => sh.sunk);
+    const afloat = ships.filter((sh) => !sh.sunk);
+    const total = ships.length || 5;
+    if (gone.length === 0) return `none sunk yet, all ${total} afloat`;
     // The count too (T573): Marv, with only the names, told the player "two
     // left on your side" and "one hit on my last two ships" with one left.
+    // T577: the sunk count as a number and each sunk ship's line, and the
+    // sizes afloat ("your last ships are two-ship and three-ship size" with
+    // only the battleship left, Lyra).
     return (
-      `${gone.join(', ')} sunk (${sinker} sank ${gone.length > 1 ? 'them' : 'it'}); ` +
-      `${afloat.length} of ${ships.length || 5} still afloat${afloat.length ? `: ${afloat.join(', ')}` : ''}`
+      `${gone.length} of ${total} sunk (${sinker} sank ${gone.length > 1 ? 'them' : 'it'}): ${gone.map(sunkShipText).join(', ')}; ` +
+      `${afloat.length} of ${total} still afloat${afloat.length ? `: ${afloat.map((sh) => `${sh.name} ${sh.size}`).join(', ')}` : ''}`
     );
   };
+  // T577: every shot of the player's with its result, by row. A bare list of
+  // cells left the results to memory: "you never fired at D6. that miss was
+  // at A6." (Lyra; D6 was in the list) and "your D column stuff was a little
+  // too good" when all three D shots missed (Sui).
+  const playerShots = f.history.filter((h) => h.by === 'player');
+  const byRow = new Map<number, BATTLESHIPShotRecord[]>();
+  for (const h of [...playerShots].sort((a, b) => a.row - b.row || a.col - b.col)) {
+    if (!byRow.has(h.row)) byRow.set(h.row, []);
+    byRow.get(h.row)!.push(h);
+  }
+  const shotsByRow = [...byRow.entries()]
+    .map(([r, hs]) => `row ${String.fromCharCode(65 + r)}: ${hs.map((h) => shotText(h, 'my', true)).join(', ')}`)
+    .join('; ');
   const hitsBy = (by: 'ai' | 'player'): number => f.history.filter((h) => h.by === by && h.hit).length;
   return [
     `Checked facts, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you, ${M}). ` +
@@ -1466,7 +1507,9 @@ export function chatFactsText(f: {
       (f.theirOpenHits.length
         ? ` (which ship it is stays hidden until it sinks). Next to them, not fired at yet: ${(f.theirOpenNext ?? []).join(', ') || 'none'}.`
         : '.'),
-    `- Cells you already fired at: ${playerFired || 'none yet'}.`,
+    playerShots.length
+      ? `- Every shot you fired at my board (${playerShots.length}), by row: ${shotsByRow}.`
+      : '- Cells you already fired at: none yet.',
     `- Next shot: ${f.turn === 'ai' ? 'mine' : 'yours'}.`,
     `A tip for ${P} about where to shoot is only about ${P}'s own open hits above and the cells next to them; ` +
       'with none, there is no cell to tip.' +
@@ -1625,10 +1668,13 @@ function turnBlock(
     lines.push(`- Your ships (${P}'s): ${fleetCountText(s.playerGrid, 'I')}.`);
     lines.push(`- My ships (${M}'s): ${fleetCountText(s.aiGrid, 'you')}.`);
     const theirHits = s.history.filter((h) => h.by === 'player' && h.hit).length;
-    const openOnMine = cellsWhere(s.aiGrid, (c) => c === 'hit');
+    // As runs with their row or column (T577): with bare cells ("A2, A3,
+    // A4") Sui's says called them "your A column" and "column F" (3 of 4
+    // T577 baseline games).
+    const openOnMine = openHitRuns(s.aiGrid);
     lines.push(
       `- Your hits on my ships so far: ${theirHits}` +
-        (openOnMine.length ? `; on my ships still afloat: ${openOnMine.join(', ')}.` : '.'),
+        (openOnMine.length ? `; on my ships still afloat: ${openOnMine.join('; ')}.` : '.'),
     );
   }
 
