@@ -489,7 +489,7 @@ describe('Four in a Row turns', () => {
     // T573: the move turn has the spaces that make four and the lines, in the same frame.
     expect(JSON.stringify(calls[1].messages)).toContain('Spaces that would make four: none');
     expect(turn).toContain(
-      'you can make four with your next piece in column 4 (it lands on the bottom row), unless I put a piece there first',
+      'you (Player, red) can make four with your next piece in column 4 (it lands on the bottom row), unless I put a piece there first',
     );
     expect(turn).toContain('Your red lines of two or more: 3 across the bottom row, columns 1 to 3 (room to make four)');
     expect(turn).toContain('My yellow lines of two or more: 2 stacked in column 7 (room to make four)');
