@@ -22,6 +22,8 @@ memory. Run with `env -u POSTHOG_KEY`.
 | `judge.eval.ts` | `MG_JUDGE=teach`: rubric judge per teaching game + readable `.md` transcripts. `MG_JUDGE=voice`: blind voice/distinctness check over Test 2 lines. |
 | `probe-teach.eval.ts` | Cheap teaching probe (T567, companion model only, no learner): per character, scripted player moves and fixed beginner questions (the opener, "it says hit, what now?", "whose ship sank?", "what should i watch for?"), every spoken line with its phase and the chat-reply facts it was given. `MG_CHARS`, `MG_PROBE_GAMES`, `MG_PROBE_TAG`. Writes `<out>/probe/teach.jsonl`. |
 | `repro-chat-during-move.eval.ts` | Repro: the player types while the character is making its opening Four in a Row move; records the thread the chat-reply turn was sent and what it said. |
+| `replay-bs.eval.ts` | Paired Fleet Battle probe (T577): replays recorded teaching games (`MG_REPLAY_SRC` = a teach out dir with `teach/games.jsonl` and an `MG_DUMP_PROMPTS` dump) through the real service of THIS worktree with a scripted provider, and at each target turn (`MG_REPLAY_KINDS`, e.g. `chat-reply,move`) samples the real model `MG_REPLAY_K` times on the request this code builds. Same game, same prefix, only the prompt code differs, so two worktrees compare without learner noise. Writes `<out>/replay/<MG_REPLAY_TAG>.jsonl` with the ground truth of each moment. `MG_REPLAY_GAMES` picks games. |
+| `replay-bs-judge.eval.ts` | Grades a replay tag: one judge call per game (default Sonnet 5.5, the truth is spelled out), wrong claims per sampled line by class (owner_flip, false_correction, row_col, count, cell_state, rule, leak, other). Writes `<out>/replay/<tag>.judge.jsonl`. |
 | `aggregate.py` | Test 2 tables (mean ± sd) as markdown. |
 
 Example:
@@ -34,5 +36,7 @@ python3 -I scripts/minigame-eval/aggregate.py /path/to/out
 
 Knobs: `MG_CHAR`, `MG_N`, `MG_SEED0`, `MG_GAMES`, `MG_C4_BASELINE`, `MG_SKILL_SUB`
 (skill); `MG_TEACH_GAMES` (`bs:1,c4:1`...), `MG_LEARNER_MODEL`, `MG_TEACH_CAP`
-(teach); `MG_JUDGE`, `MG_JUDGE_MODEL` (judge). Typecheck:
+(teach); `MG_JUDGE`, `MG_JUDGE_MODEL` (judge). The learner defaults to Opus, which costs
+far more per teaching game than the companion; set `MG_LEARNER_MODEL=claude-haiku-5-5`
+for cheap runs and to compare with earlier Haiku-learner numbers. Typecheck:
 `npx tsc -p scripts/minigame-eval/tsconfig.json`.
