@@ -170,8 +170,10 @@ export const SAY_PROPERTY = {
     'Optional. One short line you say out loud, in your own voice, just BEFORE your move lands. Make it how you ' +
     'feel about the moves before this one (a groan, a gloat, a tease, the way you would react) or a tip, not a ' +
     'report of the board: no counting of shots, hits, pieces or ships, no saying what is left, which line or ' +
-    'where, and nothing about this move (where it goes, what it blocks or sets up). Leave it out on most moves. ' +
-    'No cell name or column number, and do not start it with "ok".',
+    'where, and nothing about this move (where it goes, what it blocks or sets up). Say it the way only you would, ' +
+    'with your own words, habits and attitude, never a line any player could say. Anything it says about the ' +
+    'game must match the facts you were given. Leave it out on most moves. No cell name or column number, and do ' +
+    'not start it with "ok".',
 } as const;
 
 /** Most tokens the reaction hop may write: one short spoken line. */
