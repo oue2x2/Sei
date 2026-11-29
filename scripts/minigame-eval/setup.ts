@@ -45,7 +45,8 @@ vi.mock('../../src/main/chat/sdk', async (orig) => {
       const { default: AnthropicSdk } = await import('@anthropic-ai/sdk');
       const apiKey = g.__mgEval?.apiKey;
       if (!apiKey) throw new Error('mg-eval: no api key registered');
-      return { client: new AnthropicSdk({ apiKey, maxRetries: 1 }), model: real.CHAT_MODEL };
+      // MG_COMPANION_MODEL: tier experiments only (T573); the app's model otherwise.
+      return { client: new AnthropicSdk({ apiKey, maxRetries: 1 }), model: process.env.MG_COMPANION_MODEL || real.CHAT_MODEL };
     }),
   };
 });

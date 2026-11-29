@@ -119,7 +119,11 @@ describe(`judge: ${MODE}`, () => {
         const rows = readJsonl<{ character: string; game: string; lines: Array<{ text: string }> }>(outPath('skill', f));
         if (!rows.length) continue;
         const name = rows[0].character;
-        const all = rows.flatMap((r) => r.lines.map((l) => `[${r.game === 'bs' ? 'Fleet Battle' : 'Four in a Row'}] ${l.text}`));
+        // MG_VOICE_GAME=bs|c4: one game's lines only (T573 judges each game's voice on its own).
+        const only = process.env.MG_VOICE_GAME;
+        const all = rows
+          .filter((r) => !only || r.game === only)
+          .flatMap((r) => r.lines.map((l) => `[${r.game === 'bs' ? 'Fleet Battle' : 'Four in a Row'}] ${l.text}`));
         const rand = rng(7 + name.length);
         const pick: string[] = [];
         const pool = all.slice();
@@ -147,7 +151,7 @@ describe(`judge: ${MODE}`, () => {
       const r = await judge(system, user);
       spent += r.cost;
       const key = Object.fromEntries(order.map((g, i) => [letters[i], g.name]));
-      writeFileSync(outPath('skill', 'voice-judge.json'), JSON.stringify({ key, judge: r.json, raw: r.json ? undefined : r.text, groups: order, cost: r.cost }, null, 2));
+      writeFileSync(outPath('skill', `voice-judge${process.env.MG_VOICE_GAME ? `-${process.env.MG_VOICE_GAME}` : ''}.json`), JSON.stringify({ key, judge: r.json, raw: r.json ? undefined : r.text, groups: order, cost: r.cost }, null, 2));
       appendJsonl('spend.jsonl', { test: 'judge-voice', cost: r.cost });
     }
     writeFileSync(outPath(`judge-${MODE}-last-cost.txt`), `${spent}\n`);
