@@ -119,6 +119,17 @@ export const PORTRAIT_REGEN_LIMIT = 'PORTRAIT_REGEN_LIMIT';
 export const PORTRAIT_REGEN_LIMIT_COPY = 'No regenerations left for this character.';
 
 /**
+ * User copy for a card image that could not be made (261130). The proxy
+ * answers a generated image that failed its content check with a FAILED task
+ * carrying error_code 'content_blocked'; the client retries that once and,
+ * if the second image is blocked too, shows PORTRAIT_BLOCKED_COPY. Any other
+ * failure shows PORTRAIT_GEN_FAILED_COPY (the raw vendor text stays in logs).
+ * Both are i18n keys, translated in the renderer.
+ */
+export const PORTRAIT_BLOCKED_COPY = "That image didn't pass our content check. Try again.";
+export const PORTRAIT_GEN_FAILED_COPY = "Couldn't make a new image. Try again.";
+
+/**
  * Soft cap on the number of portrait versions kept per character. Regens are
  * bounded by MAX_PORTRAIT_REGENS (+1 for the original snapshot); manual
  * uploads are not, so the oldest inactive upload is evicted past this many.

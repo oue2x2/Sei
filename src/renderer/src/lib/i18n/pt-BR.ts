@@ -885,6 +885,8 @@ export const PT_BR: Record<string, string> = {
   "v{n}": "v{n}",
   "Applying…": "Aplicando…",
   "Sign in to regenerate.": "Entre para gerar de novo.",
+  "That image didn't pass our content check. Try again.": "Essa imagem não passou na nossa verificação de conteúdo. Tente de novo.",
+  "Couldn't make a new image. Try again.": "Não deu para criar uma nova imagem. Tente de novo.",
   "Drawing a new image. This can take up to a minute.": "Desenhando uma imagem nova. Pode levar até um minuto.",
   "No regenerations left": "Sem gerações restantes",
   "1 regeneration left": "1 geração restante",

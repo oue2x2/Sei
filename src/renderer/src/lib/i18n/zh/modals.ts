@@ -92,6 +92,8 @@ export const ZH_MODALS: Record<string, string> = {
   'v{n}': 'v{n}',
   'Applying…': '应用中…',
   'Sign in to regenerate.': '请登录后重新生成。',
+  "That image didn't pass our content check. Try again.": "这张图片没有通过内容审核。请再试一次。",
+  "Couldn't make a new image. Try again.": "无法生成新图片。请再试一次。",
   'Drawing a new image. This can take up to a minute.': '正在绘制新图片，最多可能需要一分钟。',
   'No regenerations left': '没有剩余的重新生成次数',
   '1 regeneration left': '剩余 1 次重新生成',

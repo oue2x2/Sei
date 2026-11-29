@@ -21,6 +21,10 @@ vi.mock('electron', () => ({
     getPath: (_n: string) => '/tmp/sei-default',
   },
 }));
+const capture = vi.fn();
+vi.mock('./lazyAnalytics', () => ({
+  loadAnalytics: async () => ({ capture }),
+}));
 vi.mock('./cloud/syncQueue', () => ({
   enqueueUpsert: vi.fn(async () => {}),
   enqueueDelete: vi.fn(async () => {}),
@@ -35,13 +39,19 @@ import { listPortraitVersionFilesOnDisk } from './portraitFiles';
 import {
   assemblePortraitPrompt,
   buildRegenPortraitPrompt,
+  generatePortraitPng,
+  isPortraitBlocked,
   MALE_PORTRAIT_PREFIX,
+  PORTRAIT_RETRY_MIN_MS,
+  PortraitBlockedError,
   portraitGeneratedProps,
+  portraitOutcomeProps,
   regeneratePortrait,
+  renderPortraitWithRetry,
   resolveKusartStyleId,
 } from './uniqueGeneration';
 import type { Character } from '../shared/characterSchema';
-import { MAX_PORTRAIT_REGENS } from '../shared/characterSchema';
+import { MAX_PORTRAIT_REGENS, PORTRAIT_BLOCKED_COPY, PORTRAIT_GEN_FAILED_COPY } from '../shared/characterSchema';
 
 const UUID_A = '550e8400-e29b-41d4-a716-446655440000';
 
@@ -171,11 +181,133 @@ describe('resolveKusartStyleId', () => {
 describe('portraitGeneratedProps', () => {
   it('builds the shape-only analytics props', () => {
     expect(portraitGeneratedProps({ source: 'cast', gender: 'male', artStyle: '3d', styleId: '208' })).toEqual({
-      source: 'cast', gender: 'male', art_style: '3d', style_id: '208', male_lead: true, ok: true,
+      source: 'cast', gender: 'male', art_style: '3d', style_id: '208', male_lead: true, ok: true, retried: false,
     });
     expect(portraitGeneratedProps({ source: 'regen', gender: 'female', artStyle: null, styleId: '15', error: 'network' })).toEqual({
       source: 'regen', gender: 'female', art_style: 'none', style_id: '15', male_lead: false, ok: false, error_class: 'network',
+      retried: false,
     });
+  });
+
+  it('carries the content-check outcome of a render (261130)', () => {
+    const base = { source: 'cast' as const, gender: 'female' as const, artStyle: 'anime' as const, styleId: '15' };
+    const blocked = new PortraitBlockedError();
+    expect(portraitOutcomeProps(base, { ok: false, error: blocked, blocked: true, retried: true })).toMatchObject({
+      ok: false, error_class: 'generation_failed', reason: 'content_blocked', retried: true,
+    });
+    const healed = portraitOutcomeProps(base, { ok: true, png: png(1), retried: true });
+    expect(healed).toMatchObject({ ok: true, retried: true });
+    expect(healed).not.toHaveProperty('reason');
+    const net = portraitOutcomeProps(base, { ok: false, error: new Error('fetch failed'), blocked: false, retried: true });
+    expect(net).toMatchObject({ ok: false, error_class: 'network', retried: true });
+    expect(net).not.toHaveProperty('reason');
+  });
+});
+
+describe('renderPortraitWithRetry (261130)', () => {
+  it('returns the first image without a retry', async () => {
+    const attempt = vi.fn(async () => png(1));
+    const r = await renderPortraitWithRetry(attempt);
+    expect(r).toMatchObject({ ok: true, retried: false });
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a blocked image once with a new render', async () => {
+    const attempt = vi.fn<(timeoutMs: number) => Promise<Buffer>>();
+    attempt.mockRejectedValueOnce(new PortraitBlockedError()).mockResolvedValueOnce(png(2));
+    const r = await renderPortraitWithRetry(attempt);
+    expect(r.ok).toBe(true);
+    expect(r.retried).toBe(true);
+    if (r.ok) expect(r.png.equals(png(2))).toBe(true);
+    expect(attempt).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails as blocked when the second image is blocked too, and never tries a third', async () => {
+    const attempt = vi.fn(async (): Promise<Buffer> => {
+      throw new PortraitBlockedError();
+    });
+    const r = await renderPortraitWithRetry(attempt);
+    expect(r).toMatchObject({ ok: false, blocked: true, retried: true });
+    expect(attempt).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry any other failure', async () => {
+    const attempt = vi.fn(async (): Promise<Buffer> => {
+      throw new Error('image generation failed: HTTP 429 (/generate/portrait/create)');
+    });
+    const r = await renderPortraitWithRetry(attempt);
+    expect(r).toMatchObject({ ok: false, blocked: false, retried: false });
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a non-block failure on the retry as not blocked, but retried', async () => {
+    const attempt = vi.fn<(timeoutMs: number) => Promise<Buffer>>();
+    attempt.mockRejectedValueOnce(new PortraitBlockedError()).mockRejectedValueOnce(new Error('fetch failed'));
+    const r = await renderPortraitWithRetry(attempt);
+    expect(r).toMatchObject({ ok: false, blocked: false, retried: true });
+  });
+
+  it('sizes the retry to the remaining budget and skips it when too little is left', async () => {
+    const attempt = vi.fn<(timeoutMs: number) => Promise<Buffer>>();
+    attempt.mockRejectedValueOnce(new PortraitBlockedError()).mockResolvedValueOnce(png(3));
+    const r = await renderPortraitWithRetry(attempt, { retryBudgetMs: () => 40_000 });
+    expect(r.ok).toBe(true);
+    expect(attempt.mock.calls.map((c) => c[0])).toEqual([60_000, 40_000]);
+
+    const late = vi.fn(async (): Promise<Buffer> => {
+      throw new PortraitBlockedError();
+    });
+    const r2 = await renderPortraitWithRetry(late, { retryBudgetMs: () => PORTRAIT_RETRY_MIN_MS - 1 });
+    expect(r2).toMatchObject({ ok: false, blocked: true, retried: false });
+    expect(late).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('generatePortraitPng content check (261130)', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.useRealTimers();
+  });
+  const envelope = (data: Record<string, unknown>): Response =>
+    new Response(JSON.stringify({ code: 0, data }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const BLOCKED = {
+    task_id: 't1',
+    status: 'FAILED',
+    error_message: 'the image did not pass the content check, please try again',
+    error_code: 'content_blocked',
+  };
+
+  it('throws PortraitBlockedError when /result answers a blocked task', async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      calls.push(String(url));
+      return String(url).endsWith('/create') ? envelope({ task_id: 't1', status: 'PENDING' }) : envelope(BLOCKED);
+    }) as typeof fetch;
+    const p = generatePortraitPng('prompt', '15', 'jwt', 'female').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(2_500);
+    const err = await p;
+    expect(err).toBeInstanceOf(PortraitBlockedError);
+    expect(isPortraitBlocked(err)).toBe(true);
+    expect(calls.map((u) => u.replace(/^.*\/generate/, '/generate'))).toEqual([
+      '/generate/portrait/create',
+      '/generate/portrait/result',
+    ]);
+  });
+
+  it('throws PortraitBlockedError when /create already answers a blocked task', async () => {
+    globalThis.fetch = vi.fn(async () => envelope(BLOCKED)) as typeof fetch;
+    await expect(generatePortraitPng('prompt', '15', 'jwt', 'female')).rejects.toBeInstanceOf(PortraitBlockedError);
+  });
+
+  it('keeps a FAILED task without error_code (older proxy) an ordinary failure', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      envelope({ task_id: 't1', status: 'FAILED', error_message: 'task failed' }),
+    ) as typeof fetch;
+    const err = await generatePortraitPng('prompt', '15', 'jwt', 'female').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(isPortraitBlocked(err)).toBe(false);
   });
 });
 
@@ -269,6 +401,49 @@ describe('regeneratePortrait', () => {
     expect(r2).toMatchObject({ ok: false, code: 'generation_failed' });
     expect(await listPortraitVersionFilesOnDisk(UUID_A)).toEqual([]);
     expect((await getPortraitVersions(UUID_A)).regenCount).toBe(0);
+  });
+
+  it('a blocked image is retried once and the second image is stored (261130)', async () => {
+    capture.mockClear();
+    await saveCharacter(makeChar());
+    const generate = vi.fn<(p: string, s: string, j: string, g: string, t?: number) => Promise<Buffer>>();
+    generate.mockRejectedValueOnce(new PortraitBlockedError()).mockResolvedValueOnce(png(5));
+    const r = await regeneratePortrait({ characterId: UUID_A, jwt: 'jwt', generate });
+    expect(r.ok).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(typeof generate.mock.calls[1][4]).toBe('number');
+    await vi.waitFor(() => expect(capture).toHaveBeenCalled());
+    expect(capture).toHaveBeenCalledWith('portrait_generated', expect.objectContaining({ ok: true, retried: true }));
+  });
+
+  it('blocked twice: one short friendly line, no doubled prefix, nothing stored (261130)', async () => {
+    capture.mockClear();
+    await saveCharacter(makeChar());
+    const generate = vi.fn(async (): Promise<Buffer> => {
+      throw new PortraitBlockedError();
+    });
+    const r = await regeneratePortrait({ characterId: UUID_A, jwt: 'jwt', generate });
+    expect(r).toEqual({ ok: false, code: 'content_blocked', message: PORTRAIT_BLOCKED_COPY });
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(await listPortraitVersionFilesOnDisk(UUID_A)).toEqual([]);
+    expect((await getPortraitVersions(UUID_A)).regenCount).toBe(0);
+    await vi.waitFor(() => expect(capture).toHaveBeenCalled());
+    expect(capture).toHaveBeenCalledTimes(1);
+    const props = capture.mock.calls[0][1] as Record<string, unknown>;
+    expect(props).toMatchObject({ ok: false, reason: 'content_blocked', retried: true, source: 'regen' });
+    expect(JSON.stringify(props)).not.toContain('cartographer');
+  });
+
+  it('other failures show the generic line, never the raw vendor text', async () => {
+    await saveCharacter(makeChar());
+    const r = await regeneratePortrait({
+      characterId: UUID_A,
+      jwt: 'jwt',
+      generate: async () => {
+        throw new Error('image generation failed: kusart code 50001 internal');
+      },
+    });
+    expect(r).toEqual({ ok: false, code: 'generation_failed', message: PORTRAIT_GEN_FAILED_COPY });
   });
 
   it('refuses past MAX_PORTRAIT_REGENS without calling the generator', async () => {

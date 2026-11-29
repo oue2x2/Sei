@@ -1492,7 +1492,8 @@ export type PortraitRegenResult =
   | { ok: true; state: PortraitVersionsState }
   | {
       ok: false;
-      code: 'not_signed_in' | 'limit' | 'not_found' | 'generation_failed' | 'network';
+      /** 'content_blocked' = the image failed the proxy's content check twice (261130). */
+      code: 'not_signed_in' | 'limit' | 'not_found' | 'generation_failed' | 'network' | 'content_blocked';
       message: string;
     };
 

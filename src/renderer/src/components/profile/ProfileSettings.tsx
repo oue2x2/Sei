@@ -296,9 +296,11 @@ function CardImageRow(p: RowProps): React.ReactElement {
   }, [access.cardImage, character.id, character.portrait_image, p.refreshKey]);
   const cv = versions && versions.id === character.id ? versions : null;
   // Product call 261110: a card image the player uploaded is theirs as made,
-  // so it gets no Regenerate (and no "{n} left" chip).
+  // so it gets no Regenerate (and no "{n} left" chip). A companion with no
+  // card image (261130: e.g. both creation renders failed the content check)
+  // gets the same button, labelled Generate, so Upload is not the only way out.
   const origin = cv ? cv.origin : cardImageOrigin(character);
-  const canRegenerate = hasPortrait && origin !== 'uploaded';
+  const canRegenerate = origin !== 'uploaded';
 
   const thumb = hasPortrait ? (
     <img className={styles.thumb} src={portraitSrc(character.portrait_image) ?? undefined} alt="" draggable={false} />
@@ -337,7 +339,7 @@ function CardImageRow(p: RowProps): React.ReactElement {
                 disabled={cv !== null && cv.left === 0}
                 run={() => p.openCardImage(true)}
               >
-                <span>{t('Regenerate')}</span>
+                <span>{hasPortrait ? t('Regenerate') : t('Generate')}</span>
                 {cv ? <ActionChip>{t('{n} left', { n: cv.left })}</ActionChip> : null}
               </RowButton>
               {p.regenHint}
