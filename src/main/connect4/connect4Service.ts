@@ -1018,6 +1018,11 @@ export function fourChancesText(
         const now = r === ROWS - 1 || board[r + 1][c] !== null;
         if (mode === 'move') {
           const mine = color === sides.ai;
+          // Names as well as the pronoun (T573): "you can make four with your
+          // next piece in column 4" alone, Sui reasoned it away ("column 4 is
+          // topped by red's own pieces") and lost to that column.
+          const P = `you (${sides.player}, ${colorName(color)})`;
+          const I = `I (${sides.me}, ${colorName(color)})`;
           const rowWords = r === ROWS - 1 ? 'the bottom row' : `row ${ROWS - r} from the bottom`;
           const at = `column ${c + 1}, ${rowWords}`;
           // The space just under it is the next one that column takes.
@@ -1025,9 +1030,9 @@ export function fourChancesText(
           parts.push(
             now
               ? mine
-                ? `I can make four right now: my piece in column ${c + 1} lands on ${rowWords} and wins`
-                : `you can make four with your next piece in column ${c + 1} (it lands on ${rowWords}), unless I put a piece there first`
-              : `${mine ? 'I' : 'you'} would make four at ${at}, once that column fills up to it` +
+                ? `${I} can make four right now: my piece in column ${c + 1} lands on ${rowWords} and wins`
+                : `${P} can make four with your next piece in column ${c + 1} (it lands on ${rowWords}), unless I put a piece there first`
+              : `${mine ? I : P} would make four at ${at}, once that column fills up to it` +
                   (underIsNext
                     ? mine
                       ? `; the next piece in column ${c + 1} fills the space just under it: if you play there, I can ` +
@@ -1288,7 +1293,8 @@ function turnBlock(
       c === ai ? `${c === 'r' ? 'R' : 'Y'} = my ${colorName(c)} pieces` : `${c === 'r' ? 'R' : 'Y'} = your ${colorName(c)} pieces`;
     lines.push(
       `Facts the app checked, written the way you say them to ${P} ("you" and "your" are ${P}, playing ` +
-        `${colorName(s.playerColor)}; "I", "me" and "my" are you, ${M}, playing ${colorName(ai)}).`,
+        `${colorName(s.playerColor)}; "I", "me" and "my" are you, ${M}, playing ${colorName(ai)}). They are ` +
+        'always right: where your own reading of the grid disagrees with them, they win.',
     );
     lines.push(`The board, top row first (${pieceKey('r')}, ${pieceKey('y')}, . = empty; a piece falls to the lowest empty space of its column):`);
     lines.push(boardText(s));
