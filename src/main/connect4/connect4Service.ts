@@ -642,6 +642,29 @@ export function fourLineWords(
   return '';
 }
 
+/**
+ * Columns where a piece of `mover` would let `other` make four right on top of
+ * it (the space above the one it lands on wins for `other`). T573: with that
+ * only inside the list of spaces ("the next piece in column 6 fills the space
+ * just under it: if I play there, you can make four on top of it"), Sui
+ * played column 6 "to set up row 4" and lost on top of it.
+ */
+export function underWinColumns(
+  board: ReadonlyArray<ReadonlyArray<CONNECT4Color | null>>,
+  other: CONNECT4Color,
+): number[] {
+  const out: number[] = [];
+  for (let c = 0; c < COLS; c++) {
+    const r = dropRow(board, c);
+    if (r < 1) continue;
+    const next = board.map((row) => row.slice());
+    next[r][c] = other === 'r' ? 'y' : 'r';
+    next[r - 1][c] = other;
+    if (isWinningPiece(next, r - 1, c)) out.push(c);
+  }
+  return out;
+}
+
 /** Columns where `color` makes four with its next piece (playable now). */
 export function winningColumns(
   board: ReadonlyArray<ReadonlyArray<CONNECT4Color | null>>,
@@ -1383,6 +1406,14 @@ function turnBlock(
     lines.push(`- Open columns: ${open.join(', ')}.`);
     // Last, next to "It is YOUR move" (T573): the line read before choosing.
     lines.push(fourChancesText(s.board, sides, 'move'));
+    const mineUnder = underWinColumns(s.board, s.playerColor).map((c) => c + 1);
+    const theirsUnder = underWinColumns(s.board, ai).map((c) => c + 1);
+    if (mineUnder.length) {
+      lines.push(`- Columns where my next piece would let you make four right on top of it: ${mineUnder.join(', ')}.`);
+    }
+    if (theirsUnder.length) {
+      lines.push(`- Columns where your next piece would let me make four right on top of it: ${theirsUnder.join(', ')}.`);
+    }
     lines.push(`(End of the facts. Below, "you" is you again, ${M}.)`);
     lines.push(`It is YOUR move, ${M}.`);
     if (retryNote) lines.push(retryNote);
