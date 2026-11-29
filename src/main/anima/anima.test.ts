@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { animaPackId, isAnimaPackId } from '../../shared/anima';
 import { AnimaPackError, AnimaPackStore, sha256Hex, type SparePolicy } from './animaPacks';
-import { AnimaClient, AnimaNoSession, CHECK_TTL_MS, type AnimaClientDeps, type ProxyReply } from './animaClient';
+import { AnimaClient, AnimaNoSession, CHECK_TTL_MS, FAST_POLL_FROM_MS, FAST_POLL_MS, type AnimaClientDeps, type ProxyReply } from './animaClient';
 
 const CHAR = 'bbf5b66f-2f0f-4918-a953-a2cf66d5a586';
 const NO_SPARE: SparePolicy = { count: 0, maxAgeMs: 0, maxBytes: 0 };
@@ -219,7 +219,51 @@ describe('AnimaClient', () => {
     expect(phases).toEqual(['requested', 'ready']);
     expect(h.events[0]).toMatchObject({ trigger: 'host_start', state: 'queued', created: true, fetch: true });
     expect(h.events[1]).toMatchObject({ from_cache: false, source: 'baked', wait_ms: 8_000, bytes: zip.byteLength, pack_format: 1 });
+    // 261129: where the wait went (the harness clock only moves on timers).
+    expect(h.events[0]).toMatchObject({ request_ms: 0 });
+    expect(h.events[1]).toMatchObject({ request_ms: 0, bake_ms: 8_000, polls: 2, download_ms: 0, install_ms: 0 });
     expect(h.timers).toEqual([]);
+  });
+
+  it('a run that downloads polls every 2 s while bakes usually land; a sheet run keeps 4 s (261129)', async () => {
+    const delays = async (trigger: 'host_start' | 'move_in_sheet'): Promise<number[]> => {
+      const h = await harness();
+      h.replies.push({ state: 'queued', portrait_hash: 'p1', created: true });
+      await h.client.prepare(CHAR, trigger);
+      const out: number[] = [];
+      // Up to 3 minutes of a running bake.
+      while (h.clock.t - 1_000_000 < 180_000) {
+        out.push(h.timers[0].ms);
+        h.replies.push({ state: 'running', portrait_hash: 'p1' });
+        await h.tick();
+      }
+      return out;
+    };
+    const fast = await delays('host_start');
+    const slow = await delays('move_in_sheet');
+    const at = (ds: number[], i: number) => ds.slice(0, i).reduce((a, b) => a + b, 0);
+    // Both: 4 s until 20 s in, 15 s from 2 minutes.
+    expect(fast.slice(0, FAST_POLL_FROM_MS / 4_000)).toEqual(Array(FAST_POLL_FROM_MS / 4_000).fill(4_000));
+    expect(fast.filter((d, i) => at(fast, i) >= 20_000 && at(fast, i) < 120_000).every((d) => d === FAST_POLL_MS)).toBe(true);
+    expect(fast.filter((d, i) => at(fast, i) >= 120_000)[0]).toBe(15_000);
+    // The sheet run: the old schedule (30 polls at 4 s, then 15 s).
+    expect(slow.slice(0, 30)).toEqual(Array(30).fill(4_000));
+    expect(slow[30]).toBe(15_000);
+  });
+
+  it('a sheet run upgraded by her host starting polls fast from then on', async () => {
+    const h = await harness();
+    h.replies.push({ state: 'queued', portrait_hash: 'p1', created: true });
+    await h.client.prepare(CHAR, 'move_in_sheet');
+    for (let i = 0; i < 6; i++) {
+      h.replies.push({ state: 'running', portrait_hash: 'p1' });
+      await h.tick();
+    }
+    expect(h.timers[0].ms).toBe(4_000);
+    await h.client.prepare(CHAR, 'host_start');
+    h.replies.push({ state: 'running', portrait_hash: 'p1' });
+    await h.tick();
+    expect(h.timers[0].ms).toBe(FAST_POLL_MS);
   });
 
   it('reports each stage of a bake (the WorldLink intro paces its lines on them)', async () => {
@@ -506,7 +550,7 @@ describe('AnimaClient cut-outs (261118)', () => {
     const cut = await h.client.cutoutFor(CHAR);
     expect(cut?.sha256).toBe(sha256Hex(PNG));
     expect(h.events.map((e) => e.phase)).toEqual(['requested', 'cutout']);
-    expect(h.events[1]).toMatchObject({ trigger: 'host_start', source: 'cloud_cache', cutout_kb: 0, bytes: PNG.byteLength });
+    expect(h.events[1]).toMatchObject({ trigger: 'host_start', source: 'cloud_cache', cutout_kb: 0, bytes: PNG.byteLength, request_ms: 0, bake_ms: 0, polls: 0, download_ms: 0, install_ms: 0 });
     // The same answer next time: nothing new for the views.
     h.replies.push(cutoutReply(PNG));
     await h.client.prepare(CHAR, 'editor');
