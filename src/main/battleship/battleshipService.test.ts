@@ -683,6 +683,27 @@ describe('Fleet Battle prompt facts', () => {
     expect(roomCellsText(c)).toContain('2 cells I have not fired at are boxed in');
   });
 
+  it('per-row shot facts name the ship a hit belonged to once it has sunk (T578)', () => {
+    const bs: BATTLESHIPShip = { name: 'battleship', size: 3, cells: [{ row: 5, col: 1 }, { row: 6, col: 1 }, { row: 7, col: 1 }], sunk: true };
+    const text = chatFactsText({
+      player: 'Ren',
+      me: 'Sui',
+      theirShips: [],
+      yourShips: [bs, { name: 'cruiser', size: 2, cells: [{ row: 0, col: 0 }, { row: 0, col: 1 }], sunk: false }],
+      history: [
+        { by: 'player', row: 5, col: 1, hit: true, sunkShip: null },
+        { by: 'player', row: 0, col: 0, hit: true, sunkShip: null },
+        { by: 'player', row: 6, col: 1, hit: true, sunkShip: null },
+        { by: 'player', row: 7, col: 1, hit: true, sunkShip: 'battleship' },
+      ],
+      turn: 'player',
+      theirOpenHits: ['A1'],
+    });
+    expect(text).toContain(
+      'by row: row A: A1 hit; row F: F2 hit (my battleship, sunk since); row G: G2 hit (my battleship, sunk since); row H: H2 sank my battleship.',
+    );
+  });
+
   it('chat facts say who sank what and the last shots from its own side', () => {
     const ship = (name: BATTLESHIPShip['name'], sunk: boolean, cells: BATTLESHIPShip['cells'] = []): BATTLESHIPShip => ({ name, size: 2, cells, sunk });
     const text = chatFactsText({

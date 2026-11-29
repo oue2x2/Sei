@@ -1469,8 +1469,16 @@ export function chatFactsText(f: {
     if (!byRow.has(h.row)) byRow.set(h.row, []);
     byRow.get(h.row)!.push(h);
   }
+  // T578: a hit on a ship that has since sunk is named with that ship, or the
+  // bare "F2 hit" read as an open hit ("your open hits are on row F and row
+  // H ... my cruiser, which is still floating", Sui, with that battleship sunk).
+  const rowShotText = (h: BATTLESHIPShotRecord): string => {
+    if (!h.hit || h.sunkShip) return shotText(h, 'my', true);
+    const ship = f.yourShips.find((sh) => sh.cells.some((c) => c.row === h.row && c.col === h.col));
+    return ship?.sunk ? `${battleshipCellName(h.row, h.col)} hit (my ${ship.name}, sunk since)` : shotText(h, 'my', true);
+  };
   const shotsByRow = [...byRow.entries()]
-    .map(([r, hs]) => `row ${String.fromCharCode(65 + r)}: ${hs.map((h) => shotText(h, 'my', true)).join(', ')}`)
+    .map(([r, hs]) => `row ${String.fromCharCode(65 + r)}: ${hs.map(rowShotText).join(', ')}`)
     .join('; ');
   const hitsBy = (by: 'ai' | 'player'): number => f.history.filter((h) => h.by === by && h.hit).length;
   return [
