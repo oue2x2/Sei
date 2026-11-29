@@ -14,7 +14,8 @@
  *      (portrait cutout, silhouette) stays. BYOK/local-model users with a Sei
  *      account still get a bake: it goes through sei-proxy on their Sei auth.
  *   3. POST /anima/v1/request. queued/running: poll GET /anima/v1/status
- *      (4 s for 2 min, then 15 s, then 45 s, for at most POLL_MAX_MS). ready: download
+ *      (4 s for 2 min, then 15 s, then 45 s, for at most POLL_MAX_MS; a run
+ *      that downloads polls every 2 s from 20 s to 2 min, see pollDelay). ready: download
  *      the signed pack.zip, check its sha256, extract (animaPacks.ts), then
  *      tell every view to re-resolve her avatar (onReady), which crossfades
  *      to the face set with no restart.
@@ -59,7 +60,10 @@
  *
  * Analytics: `seilink_anima` with `phase` (shape only, never the portrait or
  * a URL), see docs/agents/seilink-analytics.md. Every phase that downloaded
- * something carries `bytes` (what came over the network).
+ * something carries `bytes` (what came over the network). 261129 (T581):
+ * `ready` and `cutout` also split wait_ms into request_ms (the first answer),
+ * bake_ms (first answer to the one that said ready: the cloud bake plus the
+ * poll lag), polls, and, when this run downloaded, download_ms / install_ms.
  */
 import type { AnimaFailure, AnimaShownKind, AnimaStage, AnimaStatus, AnimaTrigger, AnimaUiState } from '../../shared/anima';
 import { animaPackId } from '../../shared/anima';
@@ -149,15 +153,31 @@ interface Run {
   avatarId: string | null;
   /** 261124: download the pack when it is ready. False: bake only (the move-in sheet), until a fetch trigger upgrades the run. */
   fetch: boolean;
+  /** 261129: when the proxy first answered (null until then), and when it said ready (for request_ms / bake_ms). */
+  answeredAt: number | null;
+  landedAt: number | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * 261129 (T581): how often a run that downloads (she is on screen, waiting
+ * for her look) polls while bakes usually land. Server side (7 days to
+ * 261129) a cut-out lands 25-38 s after the request (p10-p90) and a face set
+ * 56-97 s, so the 4 s poll added 2 s on average (up to 4 s) to every first
+ * look. Bake-only runs (the move-in sheet) keep 4 s: nothing is waiting on
+ * them, and the proxy allows 400 status reads an hour.
+ */
+export const FAST_POLL_MS = 2_000;
+export const FAST_POLL_FROM_MS = 20_000;
+const FAST_POLL_UNTIL_MS = 120_000;
+
 // A bake takes about 50-70 s, so poll every 4 s for the first 2 minutes to show it as soon
-// as it lands, then back off for slow or queued bakes.
-function pollDelay(n: number): number {
-  if (n < 30) return 4_000;
-  if (n < 40) return 15_000;
+// as it lands, then back off for slow or queued bakes (15 s for the next 150 s, then 45 s).
+// By time since the run started (until 261129 by poll count, which came to the same times).
+function pollDelay(elapsedMs: number, fast: boolean): number {
+  if (elapsedMs < FAST_POLL_UNTIL_MS) return fast && elapsedMs >= FAST_POLL_FROM_MS ? FAST_POLL_MS : 4_000;
+  if (elapsedMs < FAST_POLL_UNTIL_MS + 10 * 15_000) return 15_000;
   return 45_000;
 }
 
@@ -248,6 +268,8 @@ export class AnimaClient {
         avatarId,
         // A look already on disk is kept current from any trigger; else only a fetch trigger downloads.
         fetch: this.wanted.has(characterId) || !!entry || !!cut,
+        answeredAt: null,
+        landedAt: null,
       };
       this.runs.set(characterId, run);
       this.setStage(characterId, 'requesting');
@@ -398,6 +420,21 @@ export class AnimaClient {
     }, ms);
   }
 
+  private schedulePoll(characterId: string, run: Run, ref: string | null): void {
+    run.polls++;
+    this.schedule(characterId, run, pollDelay(this.d.now() - run.startedAt, run.fetch), ref);
+  }
+
+  /** 261129: where a run's wait went (request_ms, bake_ms, polls), for `ready` and `cutout`. */
+  private timings(run: Run): Record<string, number> {
+    const answered = run.answeredAt ?? run.startedAt;
+    return {
+      request_ms: answered - run.startedAt,
+      bake_ms: (run.landedAt ?? answered) - answered,
+      polls: run.polls,
+    };
+  }
+
   private finish(characterId: string, run: Run): void {
     if (this.runs.get(characterId) === run) this.runs.delete(characterId);
   }
@@ -428,7 +465,7 @@ export class AnimaClient {
       }
       // Network: keep polling a bake we know about; give up on a first request.
       if (kind === 'status' && this.d.now() - run.startedAt < POLL_MAX_MS) {
-        this.schedule(characterId, run, pollDelay(run.polls++), ref);
+        this.schedulePoll(characterId, run, ref);
         return;
       }
       this.once(`failed|network|${characterId}`, { phase: 'failed', reason: 'network', trigger: run.trigger });
@@ -439,6 +476,7 @@ export class AnimaClient {
     }
     run.busy = false;
     if (run.gen !== this.gen || this.runs.get(characterId) !== run) return;
+    run.answeredAt ??= this.d.now();
 
     if (res.status === 429 && this.d.now() - run.startedAt < POLL_MAX_MS) {
       this.schedule(characterId, run, 60_000, ref);
@@ -463,6 +501,8 @@ export class AnimaClient {
         state: reply.state,
         created: reply.created === true,
         fetch: run.fetch,
+        // 261129: the first answer's round trip (the proxy queues the bake and wakes a worker before it answers).
+        request_ms: run.answeredAt - run.startedAt,
       });
     }
 
@@ -480,7 +520,7 @@ export class AnimaClient {
           return;
         }
         this.setStage(characterId, reply.state);
-        this.schedule(characterId, run, pollDelay(run.polls++), ref);
+        this.schedulePoll(characterId, run, ref);
         return;
       }
       case 'ready': {
@@ -491,6 +531,7 @@ export class AnimaClient {
           return;
         }
         if (!run.fetch) return this.hold(characterId, run, reply.pack?.bytes ?? null);
+        run.landedAt = this.d.now();
         await this.install(characterId, run, reply, ref);
         return;
       }
@@ -506,6 +547,7 @@ export class AnimaClient {
         }
         if (reply.state === 'no_pack' && reply.cutout) {
           if (!run.fetch) return this.hold(characterId, run, reply.cutout.bytes ?? null);
+          run.landedAt = this.d.now();
           await this.installCutout(characterId, run, reply, ref);
           return;
         }
@@ -615,6 +657,8 @@ export class AnimaClient {
     const had = await this.d.store.hasPack(id);
     const format = sha !== pack.sha256 ? 'alt' : pack.format === ANIMA_PACK_FORMAT ? ANIMA_PACK_FORMAT : 1;
     let bytes = 0;
+    /** 261129: this run's download and install (sha256 check, unzip, write) times; empty when it downloaded nothing. */
+    let spent: { download_ms: number; install_ms: number } | null = null;
     if (!had) {
       if (this.ui.get(characterId) !== 'ready') this.setUi(characterId, 'preparing');
       this.setStage(characterId, 'downloading');
@@ -624,7 +668,9 @@ export class AnimaClient {
         bytes = await this.fetchOnce(sha, async () => {
           const zip = await this.d.download(pack.url, DOWNLOAD_MAX_BYTES);
           got = zip.byteLength;
+          const t1 = this.d.now();
           await this.d.store.install(zip, sha);
+          spent = { download_ms: t1 - t0, install_ms: this.d.now() - t1 };
           return zip.byteLength;
         });
       } catch (err) {
@@ -663,6 +709,8 @@ export class AnimaClient {
       bytes,
       pack_format: format,
       ...(bytes ? { pack_mb: Math.round(bytes / 1e5) / 10 } : {}),
+      ...this.timings(run),
+      ...(bytes && spent ? spent : {}),
     });
     this.finish(characterId, run);
     if (changed) {
@@ -690,11 +738,15 @@ export class AnimaClient {
     const before = await this.d.store.cutoutEntry(characterId).catch(() => null);
     const had = await this.d.store.hasCutout(cut.sha256);
     let bytes = 0;
+    let spent: { download_ms: number; install_ms: number } | null = null;
     if (!had) {
       try {
         bytes = await this.fetchOnce(`cutout:${cut.sha256}`, async () => {
+          const t0 = this.d.now();
           const png = await this.d.download(cut.url, ANIMA_CUTOUT_MAX_BYTES);
+          const t1 = this.d.now();
           await this.d.store.installCutout(png, cut.sha256);
+          spent = { download_ms: t1 - t0, install_ms: this.d.now() - t1 };
           return png.byteLength;
         });
       } catch (err) {
@@ -720,6 +772,8 @@ export class AnimaClient {
       wait_ms: this.d.now() - run.startedAt,
       bytes,
       ...(bytes ? { cutout_kb: Math.round(bytes / 1024) } : {}),
+      ...this.timings(run),
+      ...(bytes && spent ? spent : {}),
     });
     this.settleUi(characterId, run);
     this.finish(characterId, run);
