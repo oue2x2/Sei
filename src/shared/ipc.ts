@@ -181,7 +181,9 @@ type BotStatusBase =
   // 260926: stage 'starting' = the bot process is booting (cold boot can take
   // 20s+ on Windows); 'joining' = booted, connecting to the world. Optional so
   // older senders and tests stay valid; absent reads as 'starting'.
-  | { kind: 'connecting'; characterId: string; stage?: 'starting' | 'joining' }
+  // 261130: 'waiting_world' = no open world yet (or the live world closed);
+  // the companion joins as soon as one opens (src/main/worldWait.ts).
+  | { kind: 'connecting'; characterId: string; stage?: 'starting' | 'joining' | 'waiting_world' }
   // `startedAtMs` is the epoch ms when this session's clock started (main and
   // renderer share the system clock). The renderer derives a LIVE uptime from
   // it (Date.now() - startedAtMs) so the status line counts up even though main
@@ -641,8 +643,11 @@ export interface ChatSendResult {
   routed?: boolean;
   launch?: {
     game: string;
-    /** 'summoning' → the bot is joining a LAN world; 'lan-not-open' → could not join. */
-    status: 'summoning' | 'lan-not-open';
+    /**
+     * 'summoning' → the bot is joining a LAN world; 'lan-not-open' → could not
+     * join; 'waiting' (261130) → no world yet, the bot joins once it opens.
+     */
+    status: 'summoning' | 'lan-not-open' | 'waiting';
   };
   /**
    * Voice calls (260705): true when the companion called end_call() this turn —

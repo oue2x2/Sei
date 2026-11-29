@@ -20,6 +20,7 @@ import React from 'react';
 import { effectiveStardewName } from '../../lib/stardewName';
 import { useDataStore } from '../../lib/stores/useDataStore';
 import { attemptSummon } from '../../lib/summonFlow';
+import { isWaitingForWorld } from '../../lib/summonProgress';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { ERROR_COPY } from '../../lib/errors';
 import { useT } from '../../lib/i18n';
@@ -102,7 +103,7 @@ export function StardewLaunchPanel({ characterId }: StardewLaunchPanelProps): Re
           />
         ) : null}
         <button type="button" className={`${styles.btn} ${styles.btnBig}`} disabled={bigDisabled} onClick={showSetUp ? win.openSetup : summonNow}>
-          {connecting ? t('Connecting...') : showSetUp ? t('Set up') : t('Launch')}
+          {connecting ? (isWaitingForWorld(summon) ? t('Waiting for your world...') : t('Connecting...')) : showSetUp ? t('Set up') : t('Launch')}
         </button>
         {inGameName && setup.complete ? <p className={styles.nameLine}>{t('In game as {name}', { name: inGameName })}</p> : null}
         {summonFail ? (

@@ -30,7 +30,7 @@ import { useT } from '../lib/i18n';
 import { useDataStore } from '../lib/stores/useDataStore';
 import { useUiStore } from '../lib/stores/useUiStore';
 import { useWizardStore } from '../lib/stores/useWizardStore';
-import { summonWithHostGate } from '../lib/summonFlow';
+import { launchSummon, summonWithHostGate } from '../lib/summonFlow';
 import { Button } from './Button';
 import { ModalShell, ModalFooter } from './ModalShell';
 import { StatusPill, type StatusPillTone } from './StatusPill';
@@ -144,14 +144,21 @@ export function McSetupModal({ tab: initialTab, searching }: McSetupModalProps):
     setPendingSummonReturnToChat,
   ]);
 
-  // ── Dismiss (D-24): in searching mode, closing also cancels the summon. ──
+  // ── Dismiss (D-24) ──────────────────────────────────────────────────────
+  // 261130: closing the searching window no longer drops the summon. It hands
+  // it to main, which waits for the world ("Waiting for your world...") and
+  // joins as soon as it opens; Stop cancels it like any summon. Main's
+  // pre-gate still refuses a Forge host once the world is found.
   const onClose = (): void => {
+    const handoff = searching ? pendingSummonId : null;
+    const toChat = returnToChat;
     if (searching) {
       endWait('closed');
       setPendingSummon(null);
       setPendingSummonReturnToChat(false);
     }
     closeModal();
+    if (handoff) launchSummon(handoff, toChat, 'minecraft');
   };
 
   const onOpenSkinSetup = (): void => {

@@ -39,7 +39,7 @@ import {
 import { effectiveMcUsername, type Character } from '../shared/characterSchema';
 import type { CreditWallContext } from './creditWall';
 import { isGameId, type GameId } from '../shared/gameIpc';
-import { getGameModule, type GameModule } from './games';
+import { getGameModule, type GameModule, type GameJoinContext } from './games';
 import type { DstGameModule, DstOfferResult } from './games/dontstarve';
 import { companionLanguageFor } from './companionLanguage';
 import { buildLlmInitSection, type LlmInitSection } from './llmInitSection';
@@ -70,6 +70,13 @@ import { emitFaceCue } from './facepack/faceEvents';
 import { resolveExpression, type FacePalette } from '../bot/brain/faceExpressions.js';
 import { facePaletteForCharacterName } from './facepack/facepackStore';
 import { parseBotReplyLatency, recordReplyLatency } from './replyLatency';
+import {
+  WORLD_WAIT_MAX_MS,
+  isWorldClosedError,
+  waitForWorld,
+  type WorldWaitOutcome,
+  type WorldWaitTrigger,
+} from './worldWait';
 
 /**
  * The READY budget: from the bot reporting "booted" (its init-ack) to
@@ -132,6 +139,12 @@ interface SummonControl {
   cancelled: boolean;
   /** Set once the child is forked: kill it and reject the summon now. */
   cancel?: () => void;
+  /** 261130: what this attempt is for (a summon, or a rejoin after the world closed). */
+  trigger: WorldWaitTrigger;
+  /** 261130: set while the attempt waits for its world (isWaitingForWorld). */
+  waiting?: boolean;
+  /** 261130: the world wait this attempt went through, for its analytics. */
+  wait?: { startedAt: number; openedAt?: number; gaveUp?: boolean };
 }
 
 /**
@@ -475,7 +488,37 @@ export interface BotSupervisorOptions {
    * Optional; a throwing callback is swallowed.
    */
   onSummonReady?: (characterId: string, bootProps: Record<string, number | string | null>) => void;
+  /**
+   * 261130 world wait: how long a summon waits for its world to open before
+   * giving up with the game's missing-world error. Default WORLD_WAIT_MAX_MS
+   * (10 min); 0 = no wait (the pre-261130 immediate refusal).
+   */
+  worldWaitMs?: number;
+  /**
+   * 261130 world wait analytics: 'started' when a summon begins waiting for
+   * its world (or a live session's world closed and it waits to rejoin),
+   * 'ended' once when that attempt settles. Shape only. A throwing callback
+   * is swallowed.
+   */
+  onWorldWait?: (ev: WorldWaitEvent) => void;
 }
+
+/** 261130: one world-wait analytics beat (see BotSupervisorOptions.onWorldWait). */
+export type WorldWaitEvent =
+  | { phase: 'started'; characterId: string; game: GameId; trigger: WorldWaitTrigger }
+  | {
+      phase: 'ended';
+      characterId: string;
+      game: GameId;
+      trigger: WorldWaitTrigger;
+      outcome: WorldWaitOutcome;
+      /** From the start of the wait to the world opening (or the give-up / cancel). */
+      waitMs: number;
+      /** Did the world open during the wait? (funnel step) */
+      worldOpened: boolean;
+      /** The class a join after the wait failed with (outcome 'join_failed'). */
+      errorClass?: string;
+    };
 
 export interface BotSupervisor {
   /** Fork a bot for this character into `game` (default 'minecraft'). */
@@ -493,6 +536,13 @@ export interface BotSupervisor {
   getActiveIds(): string[];
   /** True when this specific character has a live (or connecting) session. */
   isActive(characterId: string): boolean;
+  /**
+   * 261130: is this character's summon waiting for its world to open (the
+   * 'waiting_world' stage)? The chat prompt uses it so the companion says it
+   * will hop in once the world is open instead of claiming it is in, or
+   * re-explaining a failed join.
+   */
+  isWaitingForWorld(characterId: string): boolean;
   /**
    * Task 4 — route an in-app chat message into a live game session (shared
    * brain + prompt cache). Returns false if no session is live (caller falls
@@ -632,6 +682,13 @@ interface ActiveSession {
    * called quit() and left on its own (no stop from main).
    */
   selfStopReason?: string;
+  /**
+   * 261130 world wait: the LIVE session's world closed (isWorldClosedError).
+   * The status already says 'waiting_world'; when the child exits, the
+   * supervisor summons again in rejoin mode instead of pushing idle. A stop
+   * before that (stopRequested) wins and ends it as usual.
+   */
+  rejoinWorld?: boolean;
 }
 
 export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
@@ -657,6 +714,8 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
   // sessions.set yet (two DIFFERENT characters sharing a username, summoned
   // together, would otherwise both fork and one gets kicked `name_taken`).
   const pendingUsernames = new Map<string, { username: string; game: GameId }>();
+  // 261130: no world-closed rejoin is started once the app is quitting.
+  let shuttingDown = false;
   // Plan 10-06: latest known Supabase access_token (JWT). The jwtBridge
   // module-level closure calls updateJwt() on every TOKEN_REFRESHED / SIGNED_IN
   // / USER_UPDATED / SIGNED_OUT (T-10-06-01: only the JWT, never the refresh
@@ -978,7 +1037,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
     characterId: string,
     reporter: FailureReporter,
     game: GameId,
-    ctl: SummonControl = { cancelled: false },
+    ctl: SummonControl = { cancelled: false, trigger: 'summon' },
   ): Promise<void> {
     // Multi-summon: do NOT stop the other bots. Re-summoning an already-running
     // character is a no-op (the UI shows "unsummon" for live characters, so the
@@ -1235,19 +1294,65 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
     // Game adapters (M0): the game module says what the bot needs to join
     // (Minecraft: the cached LAN port + MOTD; null = nothing to join). The
     // missing-target error is the module's (Minecraft: LAN_NOT_OPEN, unchanged).
-    let joinTarget = module.getJoinTarget({
+    const joinCtx: GameJoinContext = {
       userConfig: userCfg,
       skinServerBaseUrl: opts.getSkinServerBaseUrl(),
-    });
-    if (joinTarget == null) {
-      const status: BotStatus = {
-        kind: 'error',
-        error: module.joinTargetMissingError.error,
-        message: module.joinTargetMissingError.message,
-        characterId,
+    };
+    let joinTarget = module.getJoinTarget(joinCtx);
+    // 261130 world wait: no world yet (or a rejoin after the live world
+    // closed, whose cached state may still read open for a few seconds) waits
+    // for one instead of failing. The status says 'waiting_world'; a stop
+    // cancels it at once; the cap gives up with the game's usual message.
+    if (joinTarget == null || ctl.trigger === 'world_closed') {
+      if (ctl.cancelled) throw summonCancelledError();
+      const maxMs = opts.worldWaitMs ?? WORLD_WAIT_MAX_MS;
+      const announce = (): void => {
+        if (ctl.wait) return;
+        ctl.wait = { startedAt: Date.now() };
+        ctl.waiting = true;
+        sendStatus({ kind: 'connecting', characterId, stage: 'waiting_world' });
+        try { opts.onWorldWait?.({ phase: 'started', characterId, game, trigger: ctl.trigger }); } catch { /* analytics */ }
       };
-      sendStatus(status);
-      throw new Error(module.joinTargetMissingError.error);
+      // A rejoin is already waiting from the player's point of view.
+      if (ctl.trigger === 'world_closed') announce();
+      let armed: (() => void) | undefined;
+      const result = maxMs > 0 || ctl.trigger === 'world_closed'
+        ? await waitForWorld({
+            probe: () => module.getJoinTarget(joinCtx),
+            refresh: () => module.watcher.checkNow(),
+            maxMs,
+            armCancel: (c) => { armed = c; ctl.cancel = c; },
+            onWaiting: () => { if (maxMs > 0) announce(); },
+          })
+        : ({ kind: 'gave_up', waitedMs: 0 } as const);
+      if (armed && ctl.cancel === armed) ctl.cancel = undefined;
+      ctl.waiting = false;
+      if (result.kind === 'cancelled' || ctl.cancelled) throw summonCancelledError();
+      if (result.kind === 'gave_up') {
+        if (ctl.wait) ctl.wait.gaveUp = true;
+        const status: BotStatus = {
+          kind: 'error',
+          error: module.joinTargetMissingError.error,
+          message: module.joinTargetMissingError.message,
+          characterId,
+        };
+        sendStatus(status);
+        if (ctl.wait) {
+          reporter.fire({
+            phase: 'pre_gate',
+            errorClass: module.joinTargetMissingError.error,
+            errorMessage:
+              `${module.joinTargetMissingError.error}: no open world appeared within ` +
+              `${Math.round(maxMs / 60_000)} min of waiting (${ctl.trigger}).`,
+          });
+        }
+        throw new Error(module.joinTargetMissingError.error);
+      }
+      joinTarget = result.target;
+      if (ctl.wait) ctl.wait.openedAt = Date.now();
+      // The wait may have run minutes: hand the bot the newest JWT, not the
+      // one read before it (the rotation pump also seeds one at once).
+      if (cloudMode) cloudMode = { ...cloudMode, authToken: latestJwt ?? '' };
     }
     // 260929: Forge/NeoForge hard stop, before anything is downloaded or
     // forked. The renderer's Summon button already refuses these hosts; this
@@ -1508,6 +1613,8 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
     // cancelled; the catch below closes the port and drops the session. The
     // exit handler sees summonResolved + stopRequested and reports nothing.
     let cancelled = false;
+    // 261130: reached summon-ready (a later world-closed error is a rejoin).
+    let wentLive = false;
     ctl.cancel = () => {
       if (summonResolved) return;
       summonResolved = true;
@@ -1693,6 +1800,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
       }
       if (data.type === 'summon-ready' && !summonResolved) {
         summonResolved = true;
+        wentLive = true;
         clearTimeout(summonTimer);
         // 260926: the success-side boot breakdown (character_summoned).
         try {
@@ -1815,6 +1923,33 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         logger.warn(`[sei/sup] ChatGPT plan stopped the session: ${data.error}`);
         try { chatgptSession().reportError({ code: data.error }); } catch { /* best-effort */ }
         void _stop(characterId, STOP_TIMEOUT_MS);
+      }
+      // 261130 world wait: the live session's world closed (the player quit
+      // to the title screen, unloaded the farm, stopped hosting). Instead of
+      // the "open your world" error, go back to waiting and rejoin when the
+      // world opens again (see the exit handler). The bot leaves on its own
+      // after this error; nothing else in this handler applies to it.
+      if (
+        data.type === 'error' &&
+        wentLive &&
+        session.stopRequested !== true &&
+        !shuttingDown &&
+        isWorldClosedError(data)
+      ) {
+        if (!session.rejoinWorld) {
+          session.rejoinWorld = true;
+          logger.info(`[sei/sup] ${characterId}: the ${game} world closed; waiting for it to open again`);
+          sendStatus({ kind: 'connecting', characterId, stage: 'waiting_world' });
+          // The bot shuts itself down right after this error; if that hangs,
+          // kill it so the rejoin is not held by a stuck child.
+          const t = setTimeout(() => {
+            if (sessions.get(characterId) === session && session.stopRequested !== true) {
+              try { child.kill(); } catch { /* best-effort */ }
+            }
+          }, STOP_TIMEOUT_MS);
+          t.unref?.();
+        }
+        return;
       }
       const status = lifecycleToStatus(data, characterId, startedAtMs);
       if (status) sendStatus(status);
@@ -2080,7 +2215,11 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         // a failure; those stay diagnostic-silent. Note the summon reporter's
         // once-guard is untouched on the success path, so this is the first
         // and only fire for the attempt.
-        if (session.stopRequested !== true && code != null && code !== 0) {
+        // 261130: a world-closed session is rejoining (unless a stop came in
+        // since): its exit is expected, so no crash report and no idle push,
+        // which would clear the 'waiting_world' status the player sees.
+        const rejoining = session.rejoinWorld === true && session.stopRequested !== true && !shuttingDown;
+        if (!rejoining && session.stopRequested !== true && code != null && code !== 0) {
           // 260806: strip Node's routine warnings first. The full tails still go
           // into the diagnostic payload untouched — this only decides what the
           // output MEANS. See NODE_NOISE_PATTERNS for why it has to happen here.
@@ -2153,7 +2292,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
             : session.selfStopReason === 'quit'
               ? 'companion_quit'
               : 'bot_exit';
-        sendStatus({ kind: 'idle', characterId, endReason });
+        if (!rejoining) sendStatus({ kind: 'idle', characterId, endReason });
       }
       // Resolve `exited` only AFTER the playtime write lands. _stop awaits
       // `exited` before emitting the idle status, and the renderer refreshes the
@@ -2179,6 +2318,18 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         try { session.teardownChatgptTokens?.(); } catch { /* best-effort */ }
         session.teardownChatgptTokens = undefined;
         session.resolveExited();
+        // 261130: rejoin after the world closed. Re-checked here, after the
+        // slot is free: a stop that landed since the error ends the session
+        // normally (its _stop pushes idle), and quitting never rejoins.
+        if (session.rejoinWorld === true && session.stopRequested !== true && !sessions.has(characterId)) {
+          if (!shuttingDown) {
+            void summon(characterId, game, 'world_closed').catch(() => {
+              /* the attempt pushes its own terminal status */
+            });
+          } else {
+            sendStatus({ kind: 'idle', characterId, endReason: 'world_closed' });
+          }
+        }
       });
     });
 
@@ -2417,18 +2568,45 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
    * summon landing anywhere in the check-to-register gap joins the in-flight
    * attempt (same promise, same outcome) instead of forking a duplicate child.
    */
-  function summon(characterId: string, gameArg: GameId = 'minecraft'): Promise<void> {
+  function summon(
+    characterId: string,
+    gameArg: GameId = 'minecraft',
+    trigger: WorldWaitTrigger = 'summon',
+  ): Promise<void> {
     const pending = pendingSummons.get(characterId);
     if (pending) return pending;
     const game: GameId = isGameId(gameArg) ? gameArg : 'minecraft';
     lastGame.set(characterId, game);
     const reporter = createFailureReporter(characterId, game);
-    const ctl: SummonControl = { cancelled: false };
+    const ctl: SummonControl = { cancelled: false, trigger };
     summonControls.set(characterId, ctl);
+    // 261130: the world wait's one 'ended' beat, when the attempt settles.
+    const endWorldWait = (outcome: WorldWaitOutcome, errorClass?: string): void => {
+      const w = ctl.wait;
+      if (!w) return;
+      ctl.wait = undefined;
+      try {
+        opts.onWorldWait?.({
+          phase: 'ended',
+          characterId,
+          game,
+          trigger: ctl.trigger,
+          outcome,
+          waitMs: (w.openedAt ?? Date.now()) - w.startedAt,
+          worldOpened: w.openedAt != null,
+          ...(errorClass ? { errorClass } : {}),
+        });
+      } catch { /* analytics is never load-bearing */ }
+    };
     const attempt = _summon(characterId, reporter, game, ctl)
+      .then(() => endWorldWait('joined'))
       .catch((err: unknown) => {
         // A stop cancelled it: the user's own action, not a failure.
-        if (isSummonCancelled(err)) throw err;
+        if (isSummonCancelled(err)) {
+          endWorldWait('cancelled');
+          throw err;
+        }
+        endWorldWait(ctl.wait?.gaveUp ? 'gave_up' : 'join_failed', diagErrorClass(err));
         // Diagnostics backstop (260720): any throw whose site did not report
         // (all the pre-gate refusals, plus stragglers like a store read or
         // fork throw) is a pre-fork failure. Once-guarded, so a site-specific
@@ -2486,6 +2664,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
     // skin swaps), and a character mid-summon is about to be running — letting
     // those proceed in the fork window would race the boot's memory reads.
     isActive: (characterId: string) => sessions.has(characterId) || pendingSummons.has(characterId),
+    isWaitingForWorld: (characterId: string) => summonControls.get(characterId)?.waiting === true,
     /**
      * Task 4 — route an in-app chat message INTO a live game session so both
      * surfaces share one conversation (same brain + prompt cache). Posts a
@@ -2598,6 +2777,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
     // live bots get a short drain, then the kill escalation; whatever is
     // still alive at the cap is killed outright so quit never hangs on a bot.
     shutdown: async () => {
+      shuttingDown = true;
       let capTimer: ReturnType<typeof setTimeout> | undefined;
       const drained = await Promise.race([
         _stopAll(SHUTDOWN_DRAIN_MS, 'app_quit').then(() => true, () => true),

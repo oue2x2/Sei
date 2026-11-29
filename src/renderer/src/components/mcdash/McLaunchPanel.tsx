@@ -45,7 +45,7 @@ import { useDataStore } from '../../lib/stores/useDataStore';
 import { attemptSummon } from '../../lib/summonFlow';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { errorCopyText } from '../../lib/errors';
-import { connectingLabel } from '../../lib/summonProgress';
+import { connectingLabel, isWaitingForWorld } from '../../lib/summonProgress';
 import { MC_RANGE_VARS, mcVersionSpanList, worldTooNewForSei } from '../../lib/mcVersions';
 import { GamePackCard } from '../games/GamePackCard';
 import { SetupStepper, useSetupWindow, type StepButtonProps, type StepSkin, type StepperSkin } from '../games/SetupStepper';
@@ -150,6 +150,10 @@ export function McLaunchPanel({ characterId }: McLaunchPanelProps): React.ReactE
   const t = useT();
   const summon = useDataStore((s) => s.summons[characterId]);
   const connecting = summon?.kind === 'connecting';
+  // 261130 world wait: summoned with no open world (or the world closed
+  // mid-session). Main joins as soon as it opens; the panel keeps the
+  // "Start Minecraft" shortcut and the one open-to-LAN line in the meantime.
+  const waiting = isWaitingForWorld(summon);
   const resetLine = useResetLine();
   const failCopy = summon?.kind === 'error' ? errorCopyText(summon.error, t, summon.message) : null;
   // 260926: the pre-flight credit gate's refusal also says when free play
@@ -207,7 +211,7 @@ export function McLaunchPanel({ characterId }: McLaunchPanelProps): React.ReactE
   const seiProfile = useSeiProfile();
   const launcher = useStartMinecraft();
   const showStart =
-    setup.complete && seiProfile.version != null && lan.kind !== 'open' && !connecting && win.mode === null;
+    setup.complete && seiProfile.version != null && lan.kind !== 'open' && (!connecting || waiting) && win.mode === null;
 
   const showSetUp = setup.known && !setup.complete && win.mode === null;
   const bigDisabled = connecting || !setup.known || (!setup.complete && win.mode !== null);
@@ -263,6 +267,10 @@ export function McLaunchPanel({ characterId }: McLaunchPanelProps): React.ReactE
           <p className={styles.failLine} role="alert">
             {failReason}
             {versionsLink}
+          </p>
+        ) : waiting ? (
+          <p className={styles.versionLine} role="status" data-slot="mc-world-wait">
+            {t('Press Esc and choose Open to LAN.')}
           </p>
         ) : worldTooNew ? (
           <p className={styles.failLine} role="status">

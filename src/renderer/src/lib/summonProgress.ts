@@ -14,5 +14,15 @@ export function connectingLabel(
   tr: (key: string, params?: Record<string, string | number>) => string = defaultT,
 ): string {
   if (summon?.kind === 'connecting' && summon.stage === 'joining') return tr('Joining your world...');
+  if (isWaitingForWorld(summon)) return tr('Waiting for your world...');
   return tr('Starting companion...');
+}
+
+/**
+ * 261130 world wait: the summon is waiting for the player's world to open
+ * (or the live world closed and it waits to rejoin). Main joins on its own
+ * as soon as the world opens; a stop cancels it.
+ */
+export function isWaitingForWorld(summon: BotStatus | undefined | null): boolean {
+  return summon?.kind === 'connecting' && summon.stage === 'waiting_world';
 }

@@ -70,6 +70,23 @@ flush runs before `supervisor.shutdown()`, so it is bounded
 and with PostHog unreachable quit hung that long with the bot still in the
 world.
 
+**World wait (261130).** A summon into a game whose world is not open waits
+for it (BotStatus `connecting` / `stage: 'waiting_world'`, "Waiting for your
+world...") instead of failing with LAN_NOT_OPEN / GAME_WORLD_NOT_OPEN, and a
+live session whose world closed (`isWorldClosedError`: endReason
+`world_closed` on those classes) goes back to waiting and summons again.
+Pure loop + cap in `src/main/worldWait.ts`; the supervisor owns the status,
+the rejoin (exit handler) and cancellation (Stop aborts the wait via the
+summon's `ctl.cancel`). The cap gives up with the old error, `summon_failed`
+`pre_gate`, but does not arm the summonGuard block. Events:
+`world_wait_started` (`trigger`: summon / world_closed) and one
+`world_wait_ended` (`outcome`: joined / gave_up / cancelled / join_failed,
+`world_opened`, `wait_ms`, `wait_bucket`, `error_class` on join_failed). The
+closed session itself ends as `bot_session_ended` reason `world_closed` with
+`rejoin_wait: true` and no `bot_session_failed`. Kicks and other
+`LAN_NOT_OPEN` ends are unchanged. Tests set `worldWaitMs: 0` for the old
+immediate refusal.
+
 **Goodbyes can set up the next session (261008, retention fix 2(c)).** Every
 goodbye tool (bot `quit_game` / `end_call`, chat-surface `quit_game` /
 `end_call`) takes an optional `next_time` field (prompt text in

@@ -153,13 +153,18 @@ describe('sendChatMessage — parallel tool_use blocks', () => {
       })
       .mockResolvedValueOnce({ content: [{ type: 'text', text: 'world is closed — open to LAN first.' }] });
 
-    const result = await sendChatMessage({ characterId: CHAR, text: 'hop in' }, deps());
+    const d = deps();
+    const result = await sendChatMessage({ characterId: CHAR, text: 'hop in' }, d);
 
     const secondReq = createSpy.mock.calls[1][0] as { messages: Array<{ role: string; content: unknown }> };
-    const blocks = secondReq.messages[secondReq.messages.length - 1].content as Array<{ tool_use_id: string }>;
+    const blocks = secondReq.messages[secondReq.messages.length - 1].content as Array<{ tool_use_id: string; content: unknown }>;
     expect(blocks).toHaveLength(1);
     expect(blocks[0].tool_use_id).toBe('tu_1');
-    expect(result.launch).toEqual({ game: 'minecraft', status: 'lan-not-open' });
+    // 261130: a closed world no longer refuses the launch. The summon waits
+    // for the world in main, and the note tells the companion so.
+    expect(result.launch).toEqual({ game: 'minecraft', status: 'waiting' });
+    expect(JSON.stringify(blocks[0].content)).toContain('waiting for it');
+    await vi.waitFor(() => expect(d.summon).toHaveBeenCalledTimes(1));
   });
 
   // 260929: the chat launch() path gets the same Forge hard stop as the

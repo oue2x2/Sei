@@ -96,6 +96,14 @@ export interface BuildSystemArgs {
    */
   inGame: boolean;
   /**
+   * 261130 world wait: this companion was launched (or its world closed while
+   * it played) and is waiting for the player's world to open; it joins on its
+   * own as soon as it does. Changes the connection line so it says it will
+   * hop in once the world is open, instead of claiming it is in or treating
+   * the launch as failed.
+   */
+  waitingForWorld?: boolean;
+  /**
    * 260705: the player has a live voice call open with this companion, so the
    * reply will be spoken aloud by TTS. Leads block 0 with VOICE_CALL_PRIMER
    * (spoken register — no 'lmao'-style text shorthand). Toggling flips the
@@ -464,6 +472,10 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
   //   3. whether the PLAYER's world is open (can a launch succeed right now).
   const connLine = args.inGame
     ? 'Connection status: you are currently IN the player\'s Minecraft world (your game session is live).'
+    : args.waitingForWorld
+      ? 'Connection status: you are not in the game yet. You are waiting for the player\'s world to open, and you will join ' +
+        'on your own as soon as it does, so there is no need to call launch again. If it comes up, tell them you will hop in ' +
+        'once their world is open. Never claim to be in the game now.'
     : 'Connection status: you are NOT in any Minecraft world right now — you have no live game session. ' +
       'This is the live truth and overrides anything in the conversation: if earlier messages say you were joining ' +
       'or in the world, that session ended or the join failed. Never claim to be in the game now.';
@@ -484,14 +496,15 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
           ? 'World status: an open Minecraft world is detected, so you could join if asked. ' +
             'Only call launch when the player clearly asks you to play or join right now. ' +
             'A question like "are you in the game?" or "can you see my world?" is NOT a request to join — just answer it in words; do not launch.'
-          : 'World status: no open Minecraft world is detected — the player has none open to LAN, so launch would fail. ' +
-            'Do not call launch. If they want to play Minecraft, walk them through opening their world to LAN in your own words. ' +
+          : 'World status: no open Minecraft world is detected, the player has none open to LAN yet. ' +
+            'If they clearly ask you to play or join right now, you can call launch: you will wait and join on your own as soon as their world opens. ' +
+            'Either way, walk them through opening their world to LAN in your own words. ' +
             'You cannot see their screen, so describe the steps, do not quote any status text.') +
         (args.otherWorlds ?? [])
           .map((w) =>
             w.open
               ? `\nWorld status: an open ${w.name} world is detected, so you could join it if asked (launch with game "${w.game}"). Only call launch when the player clearly asks you to play or join right now.`
-              : `\nWorld status: no open ${w.name} world is detected, so launch with game "${w.game}" would fail. Do not call launch for it; if they want to play ${w.name}, ask them to open their world in the game first.`,
+              : `\nWorld status: no open ${w.name} world is detected yet. If they clearly ask you to play ${w.name} right now, you can call launch with game "${w.game}": you will wait and join on your own once their world opens. Ask them to open their world in the game.`,
           )
           .join('') +
         (args.searchGuide ? `\n${CHAT_SEARCH_CHECK}` : '') +

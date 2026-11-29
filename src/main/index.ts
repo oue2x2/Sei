@@ -51,6 +51,7 @@ import { reportOnboardingAbandoned } from './onboardingFunnel';
 import { initCrashReporting, appOpenedCrashProps, markStartFailed } from './crashReporting';
 import { installMainSystemProxy } from './systemProxy';
 import { notePreGateFailure, clearSummonBlock, clearSummonBlocksOfClass } from './summonGuard';
+import { WORLD_NOT_OPEN_CLASSES, worldWaitBucket } from './worldWait';
 import { createBotSupervisor, SUMMON_CANCELLED } from './botSupervisor';
 import { registerGameModule, getGameModule, listGameModules } from './games';
 import { createMinecraftGameModule } from './games/minecraft';
@@ -1002,6 +1003,13 @@ function broadcastStatus(status: BotStatus): void {
           : {};
       capture('character_summoned', { character_id: id, game, ...bootProps, ...hostProps });
     }
+  } else if (status.kind === 'connecting' && status.stage === 'waiting_world' && playStartedAt.has(id)) {
+    // 261130 world wait: the live session's world closed and the companion is
+    // waiting to rejoin. That session is over (the rejoin is a new one), but
+    // it did not fail: no bot_session_failed, reason world_closed.
+    closePlaySession(id, { reason: 'world_closed', rejoin_wait: true }, false);
+    mcSessionReporter.settled(id);
+    takeSessionDigest(id);
   } else if (status.kind === 'error' || status.kind === 'idle') {
     closePlaySession(id, sessionEndProps(status, { accountTeardown: isAccountTeardownActive() }), isSessionFailure(status));
     // 261011: a summon that never went live leaves no session to report; drop
@@ -1580,13 +1588,37 @@ async function bootstrap(): Promise<void> {
     onSummonReady: (characterId, bootProps) => {
       pendingBootProps.set(characterId, bootProps);
     },
+    // 261130 world wait: a summon waiting for its world, or a live session
+    // whose world closed waiting to rejoin. Funnel: world_wait_started, then
+    // world_wait_ended (world_opened, outcome joined / gave_up / cancelled /
+    // join_failed). Shape only.
+    onWorldWait: (ev) => {
+      if (ev.phase === 'started') {
+        capture('world_wait_started', { character_id: ev.characterId, game: ev.game, trigger: ev.trigger });
+        return;
+      }
+      capture('world_wait_ended', {
+        character_id: ev.characterId,
+        game: ev.game,
+        trigger: ev.trigger,
+        outcome: ev.outcome,
+        world_opened: ev.worldOpened,
+        wait_ms: ev.waitMs,
+        wait_bucket: worldWaitBucket(ev.waitMs),
+        ...(ev.errorClass ? { error_class: ev.errorClass } : {}),
+      });
+    },
     onSummonFailure: (info) => {
       // 260828 retry-loop guard: a pre-gate refusal is deterministic — arm the
       // auto-retry block so the launch() tool and the voice launch honors stop
       // re-attempting it (manual Summon clicks clear it; see summonGuard.ts).
       // Synchronous and before the async capture so the block is armed even if
       // analytics is disabled or the dynamic imports fail.
-      if (info.phase === 'pre_gate') notePreGateFailure(info.characterId, info.errorClass);
+      // 261130: a world-wait give-up is not one: the player only has to open
+      // the world, and the next launch() should wait again, not be refused.
+      if (info.phase === 'pre_gate' && !WORLD_NOT_OPEN_CLASSES.has(info.errorClass)) {
+        notePreGateFailure(info.characterId, info.errorClass);
+      }
       void (async () => {
         try {
           const { buildSummonDiagnostic } = await import('./diagnostics');
