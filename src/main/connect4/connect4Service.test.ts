@@ -486,7 +486,7 @@ describe('Four in a Row turns', () => {
     expect(calls).toHaveLength(4);
     const ask = JSON.stringify(calls[3].messages[calls[3].messages.length - 1]);
     expect(ask).toContain('can win right now: one more of your own pieces in column 4 (four across the bottom row, columns 1 to 4) makes four');
-    expect(ask).toContain('I can win next move: one more of my pieces in column 7 (four up column 7) makes four');
+    expect(ask).toContain(', can win next move: one more of my pieces in column 7 (four up column 7) makes four');
     expect(ask).toContain('Checked facts about the board now');
     expect(ask).not.toContain('Facts the app');
     // The move turn gives their last piece in the words she says it in.
@@ -528,7 +528,7 @@ describe('Four in a Row turns', () => {
     expect(winningColumns(twoWay, 'y')).toEqual([3]);
     const t = reactionText(twoWay, sides)!;
     expect(t).toContain(
-      'I can win next move: one more of my pieces in column 4 (four across the bottom row, columns 4 to 7) makes four, unless you block it now.',
+      'can win next move: one more of my pieces in column 4 (four across the bottom row, columns 4 to 7) makes four, unless you, ',
     );
     expect(t).not.toContain('You, Ren, can win');
   });

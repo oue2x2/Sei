@@ -712,8 +712,11 @@ export function reactionText(
   }
   if (mine.length) {
     facts.push(
-      `- I can win next move: one more of my pieces in ${cols(mine, sides.ai)} makes four` +
-        (mine.length > 1 ? '; you can only block one of them.' : ', unless you block it now.'),
+      // Names on both sides (T573): with "you can only block one of them"
+      // Sui read her own double threat as the player's ("you've got three
+      // spots to win and i can only block one") one move before winning.
+      `- I, ${sides.me}, can win next move: one more of my pieces in ${cols(mine, sides.ai)} makes four` +
+        (mine.length > 1 ? `; you, ${P}, can only block one of them.` : `, unless you, ${P}, block it now.`),
     );
   }
   return [
