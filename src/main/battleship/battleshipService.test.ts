@@ -422,7 +422,7 @@ describe('Fleet Battle shots', () => {
     // The move turn gives the last shots in the words she says them in.
     const turn = JSON.stringify(calls[1].messages[calls[1].messages.length - 1]);
     // T573: one frame for the whole shot turn, the one her say is spoken in.
-    expect(turn).toContain('Facts the app checked, written the way you say them to');
+    expect(turn).toContain('Checked facts, written the way you say them to');
     expect(turn).toContain('- Your ships: 5 of 5 afloat (');
     expect(turn).toContain('none sunk yet');
     expect(turn).not.toContain('Their ships you sank');
@@ -731,7 +731,7 @@ describe('Fleet Battle turns after the 261128 eval', () => {
     // No grids on a chat reply (T567): the facts are the board.
     expect(gridRows(block)).toHaveLength(0);
     expect(block).not.toContain('Their ships you sank');
-    expect(block).toContain('Facts the app checked');
+    expect(block).toContain('Checked facts');
     expect(block).toContain('- My ships, the ones you shoot at: none sunk yet, all 5 afloat.');
     expect(block).toContain('- Next shot: yours.');
     expect(block).toContain('They just said to you: \\"where are your ships?\\"');
@@ -771,7 +771,7 @@ describe('Fleet Battle turns after the 261128 eval', () => {
     const msgs = chatCall.messages as Array<{ role: string; content: unknown }>;
     const last = JSON.stringify(msgs[msgs.length - 1]);
     expect(last).toContain('can you teach me?');
-    expect(last.indexOf('can you teach me?')).toBeLessThan(last.indexOf('Facts the app checked'));
+    expect(last.indexOf('can you teach me?')).toBeLessThan(last.indexOf('Checked facts'));
     // In time order the line sat before the shot and before "here goes".
     const whole = JSON.stringify(msgs);
     // Its own shot in the log: named, no cell (T567).

@@ -762,7 +762,7 @@ export function sinkReactionText(s: Pick<Session, 'names' | 'playerGrid' | 'aiGr
   // ("that's two down for you" with three, "one left and it's a submarine or
   // a destroyer" after she had sunk the destroyer).
   return [
-    `Facts the app checked, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you): I just ` +
+    `Checked facts, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you): I just ` +
       `sank your ${ship}, so the ship that went down is ${P}'s and I am the one who sank it.`,
     `- Your ships: ${fleetCountText(s.playerGrid, 'I')}.`,
     `- My ships: ${fleetCountText(s.aiGrid, 'you')}.`,
@@ -1362,7 +1362,7 @@ export function chatFactsText(f: {
   };
   const hitsBy = (by: 'ai' | 'player'): number => f.history.filter((h) => h.by === by && h.hit).length;
   return [
-    `Facts the app checked, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you, ${M}). ` +
+    `Checked facts, written the way you say them to ${P} ("you" is ${P}, "I" and "my" are you, ${M}). ` +
       `Anything you say about the game has to match them. ${FACTS_WIN}`,
     // Owner first (T568): "You sank: ..." / "I sank: ..." still came out
     // flipped in 3 of 4 replies ("you haven't sunk anything of mine yet"
@@ -1497,7 +1497,7 @@ function turnBlock(
     const P = s.names.player;
     const M = s.names.me;
     lines.push(
-      `Facts the app checked, written the way you say them to ${P} ("you" and "your" are ${P}; "I", "me" and ` +
+      `Checked facts, written the way you say them to ${P} ("you" and "your" are ${P}; "I", "me" and ` +
         `"my" are you, ${M}).`,
     );
     lines.push(
