@@ -1207,6 +1207,19 @@ const fired = (c: string): boolean => c === 'hit' || c === 'miss' || c === 'sunk
  * in a game (261128 eval).
  */
 export function openHitsText(grid: BATTLESHIPGrid): string {
+  const parts = openHitRuns(grid);
+  return parts.length
+    ? `My hits on your ships still afloat: ${parts.join('; ')}.`
+    : 'My hits on your ships still afloat: none (every ship of yours I hit is sunk).';
+}
+
+/**
+ * The open hits on a grid as the runs a player sees ("E2 to E4, 3 hits in a
+ * line across row E (the ends of the line not fired at yet: E1, E5)"), each
+ * with the cells next to it not fired at. Move turns (her hits) and chat
+ * facts (both sides) share it.
+ */
+export function openHitRuns(grid: BATTLESHIPGrid): string[] {
   // T573: grouped into the runs a player sees. Listed one by one, Haiku 5.5
   // fired across a two-hit line as often as along it, and its says named the
   // wrong direction ("three in a row going up and down" for E6-E8).
@@ -1266,9 +1279,7 @@ export function openHitsText(grid: BATTLESHIPGrid): string {
       );
     }
   }
-  return parts.length
-    ? `My hits on your ships still afloat: ${parts.join('; ')}.`
-    : 'My hits on your ships still afloat: none (every ship of yours I hit is sunk).';
+  return parts;
 }
 
 /** The cells next to a grid's open hits ("hit", ship afloat) not fired at yet, in row order. */
@@ -1389,6 +1400,14 @@ export function chatFactsText(f: {
   theirOpenNext?: ReadonlyArray<string>;
   /** Its own hits on the player's ships still afloat (the X marks the player sees on their own board). */
   myOpenHits?: ReadonlyArray<string>;
+  /**
+   * Both sides' open hits as runs with their direction and open ends
+   * (`openHitRuns`). With bare cells, says named the wrong direction to a
+   * beginner ("the three X's in your column E", "go for the ends of that
+   * line, D or F in row E" for E2-E3; T573 teaching games).
+   */
+  theirOpenRuns?: ReadonlyArray<string>;
+  myOpenRuns?: ReadonlyArray<string>;
 }): string {
   const P = f.player;
   const M = f.me;
@@ -1433,12 +1452,14 @@ export function chatFactsText(f: {
     ...(f.myOpenHits
       ? [
           f.myOpenHits.length
-            ? `- My hits on your ships still afloat, the X marks you see on your own board: ${f.myOpenHits.join(', ')}. ` +
+            ? `- My hits on your ships still afloat, the X marks you see on your own board: ${(f.myOpenRuns?.length ? f.myOpenRuns : f.myOpenHits).join(f.myOpenRuns?.length ? '; ' : ', ')}. ` +
               'They are my hits on your ships, not yours, and never a cell for you to fire at (you fire at my board).'
             : '- My hits on your ships still afloat: none.',
         ]
       : []),
-    `- Your hits on my ships that are still afloat: ${f.theirOpenHits.join(', ') || 'none'}` +
+    f.theirOpenRuns?.length
+      ? `- Your hits on my ships that are still afloat: ${f.theirOpenRuns.join('; ')} (which ship it is stays hidden until it sinks).`
+      : `- Your hits on my ships that are still afloat: ${f.theirOpenHits.join(', ') || 'none'}` +
       (f.theirOpenHits.length
         ? ` (which ship it is stays hidden until it sinks). Next to them, not fired at yet: ${(f.theirOpenNext ?? []).join(', ') || 'none'}.`
         : '.'),
@@ -1649,6 +1670,8 @@ function turnBlock(
           theirOpenHits: cellsWhere(s.aiGrid, (c) => c === 'hit'),
           theirOpenNext: openHitNeighbours(s.aiGrid),
           myOpenHits: cellsWhere(s.playerGrid, (c) => c === 'hit'),
+          theirOpenRuns: openHitRuns(s.aiGrid),
+          myOpenRuns: openHitRuns(s.playerGrid),
         }),
       );
     }
