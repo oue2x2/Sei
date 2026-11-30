@@ -256,6 +256,26 @@ describe('live world closes (261130)', () => {
     expect(r.onSummonFailure).not.toHaveBeenCalled();
   });
 
+  it('the rejoin tells the bot it is a rejoin, so it does not greet again (T595)', async () => {
+    const r = rig();
+    const fake = await live(r);
+    fake.emitSpawn();
+    await vi.waitFor(() => expect(fake.childPostMessage).toHaveBeenCalled());
+    expect(fake.childPostMessage.mock.calls[0][0]).not.toHaveProperty('rejoin');
+    r.closeWorld();
+    fake.emitPortMessage(worldClosed);
+    const second = armFakeChild();
+    fake.emitPortMessage({ type: 'summon-stopped', reason: 'error' });
+    fake.emitExit(0);
+    await vi.waitFor(() => expect(r.events.some((e) => e.phase === 'started')).toBe(true));
+    r.openWorld();
+    await vi.waitFor(() => expect(forkSpy).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    second.emitSpawn();
+    await vi.waitFor(() => expect(second.childPostMessage).toHaveBeenCalled());
+    expect(second.childPostMessage.mock.calls[0][0]).toMatchObject({ rejoin: 'world_reopened' });
+    second.emitPortMessage({ type: 'summon-ready' });
+  });
+
   it('a stop before the old bot exits ends the session, no rejoin', async () => {
     const r = rig();
     const fake = await live(r);

@@ -34,6 +34,7 @@ export const ZH_DONTSTARVE: Record<string, string> = {
   'The game': '游戏',
   'A hosted world': '主持的世界',
   'Waiting for your world...': '等待你的世界…',
+  'Stop waiting': '停止等待',
   "macOS blocked Sei from adding the helper to the game (it needs App Management permission).":
     'macOS 阻止了 Sei 把助手添加到游戏中（需要“应用程序管理”权限）。',
 

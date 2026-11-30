@@ -52,7 +52,8 @@ import { pickPalette } from '../lib/portraitPalettes';
 import { useDominantColor } from '../lib/useDominantColor';
 import { presenceOf, useMinuteTick } from '../lib/presence';
 import { actionVerb } from '../lib/actionVerb';
-import { connectingLabel } from '../lib/summonProgress';
+import { connectingLabel, isWaitingForWorld } from '../lib/summonProgress';
+import { stopSummonNow } from '../lib/summonFlow';
 import { readGameLayout, writeGameLayout } from '../lib/gameLayoutPref';
 import { PixelPortrait } from '../components/PixelPortrait';
 import { Presence } from '../components/Presence';
@@ -403,8 +404,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
   const onDisconnect = (): void => {
     // Instant: drop the entry from the store immediately so the panel flips to
     // "Play"; `stop` still tears down any live session (idempotent).
-    useDataStore.getState().setStatus({ kind: 'idle', characterId });
-    void sei.stop(characterId);
+    stopSummonNow(characterId);
   };
 
   /** Show a resident's card in the side panel; clicking the same one closes it. */
@@ -1012,6 +1012,13 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
                 {online ? (
                   <Button kind="danger" fullWidth onClick={onDisconnect}>
                     {t('Disconnect')}
+                  </Button>
+                ) : isWaitingForWorld(summon) ? (
+                  // 261130 (T595): waiting for the world can take minutes, so
+                  // the button stops it (the presence line above already
+                  // says "Waiting for your world...").
+                  <Button kind="ghost" fullWidth onClick={onDisconnect}>
+                    {t('Stop waiting')}
                   </Button>
                 ) : connecting ? (
                   <Button kind="ghost" fullWidth disabled>

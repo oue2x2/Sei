@@ -537,6 +537,11 @@ async function bootstrapWithInit(initData) {
     // 261020: true = that plan is not tied to this session's game (a call
     // plan, or one about no game): raised as talk, not as a task here.
     nextStepPlanNotForGame, // boolean | undefined
+    // 261130 (T595): 'world_reopened' when main restarts this bot after the
+    // session's world closed and opened again (world wait). Stashed as
+    // config._seiRejoin; brain/rejoin.js turns the spawn greeting into a
+    // rejoin note. undefined = a fresh session.
+    rejoin,               // 'world_reopened' | undefined
     // 260909: web search settings bridged from UserConfig.web_search_* by
     // the supervisor: { provider, api_key } | undefined. Maps into config.web
     // below; absent (older main) -> keyless 'auto' chain.
@@ -761,6 +766,11 @@ async function bootstrapWithInit(initData) {
     config._seiNextStepPlan =
       typeof nextStepPlan === 'string' && nextStepPlan.trim() ? nextStepPlan : nextStepPlan === null ? null : undefined
     config._seiNextStepPlanNotForGame = nextStepPlanNotForGame === true
+  } catch {}
+
+  // 261130 (T595): a rejoin after the world closed and reopened (see rejoin above).
+  try {
+    config._seiRejoin = rejoin === 'world_reopened' ? 'world_reopened' : undefined
   } catch {}
 
   // 260801: the supervisor's watchdog deadline, read by connect.js to size its

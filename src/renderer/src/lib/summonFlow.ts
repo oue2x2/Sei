@@ -63,6 +63,18 @@ export function launchSummon(id: string, fromChat: boolean, game: GameId = 'mine
 }
 
 /**
+ * 261130 (T595): stop a companion's summon or session from a button, now.
+ * The store flips to idle at once so the button reads Launch / Play again,
+ * and sei.stop tears down whatever main has (idempotent; a summon still
+ * waiting for its world is cancelled and ends as user_stop). Same path as
+ * the presence panel's Disconnect and the game surface's End game.
+ */
+export function stopSummonNow(id: string): void {
+  useDataStore.getState().setStatus({ kind: 'idle', characterId: id });
+  void sei.stop(id);
+}
+
+/**
  * Summon behind the host-compatibility disclaimer. If the detected host
  * warrants a warning the user has not yet acknowledged this session, open the
  * disclaimer modal (which resumes via launchSummon on "Summon anyway");

@@ -1685,6 +1685,7 @@ export const IT: Record<string, string> = {
   "The game": "Il gioco",
   "A hosted world": "Un mondo ospitato",
   "Waiting for your world...": "In attesa del tuo mondo...",
+  "Stop waiting": "Smetti di aspettare",
   "macOS blocked Sei from adding the helper to the game (it needs App Management permission).": "macOS ha impedito a Sei di aggiungere la mod di supporto al gioco: serve il permesso Gestione app.",
   "Looking for Don't Starve Together on this computer...": "Ricerca di Don’t Starve Together su questo computer...",
   "Check again": "Controlla di nuovo",

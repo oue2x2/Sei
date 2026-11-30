@@ -57,6 +57,8 @@ interface Opts {
   dismissed?: boolean;
   lanOpen?: boolean;
   lanVersion?: string;
+  /** The companion c1's summon status (default: none). */
+  summon?: unknown;
 }
 
 async function mockStores(opts: Opts): Promise<void> {
@@ -73,7 +75,7 @@ async function mockStores(opts: Opts): Promise<void> {
   }));
   const data = {
     lan: opts.lanOpen ? { kind: 'open', port: 1, motd: '', lastSeenAt: 1, versionName: opts.lanVersion } : { kind: 'closed' },
-    summons: {},
+    summons: opts.summon ? { c1: opts.summon } : {},
     characters: [],
   };
   vi.doMock('../../lib/stores/useDataStore', () => ({
@@ -244,6 +246,21 @@ describe('useMcSetupSteps + McLaunchPanel', () => {
     expect(steps).toContain('data-complete="true"');
     const panel = await renderPanel({ installs: [], extras });
     expect(panel).toContain('>Launch<');
+  });
+
+  // 261130 (T595): a summon waiting for the world can wait for minutes; the
+  // big button is the Stop for it instead of a disabled label.
+  it('Test 13: waiting for the world, the big button reads Stop waiting and is enabled', async () => {
+    const ready = { ...VANILLA, loader: 'fabric' as const, fabric_mc_versions: ['1.21.4'], csl_installed: true };
+    const panel = await renderPanel({ installs: [ready], summon: { kind: 'connecting', characterId: 'c1', stage: 'waiting_world' } });
+    const big = panel.match(/<button[^>]*>Stop waiting<\/button>/)?.[0] ?? '';
+    expect(big).not.toBe('');
+    expect(big).not.toContain('disabled');
+    expect(panel).toContain('Waiting for your world... Press Esc and choose Open to LAN.');
+    // Still joining (not waiting): the label stays a disabled progress line.
+    const joining = await renderPanel({ installs: [ready], summon: { kind: 'connecting', characterId: 'c1', stage: 'joining' } });
+    expect(joining).toMatch(/<button[^>]*disabled[^>]*>Joining your world\.\.\.<\/button>/);
+    expect(joining).not.toContain('Stop waiting');
   });
 
   it('Test 8: every t() key has a zh entry and no em dash', async () => {

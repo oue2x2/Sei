@@ -1892,6 +1892,7 @@ export const JA: Record<string, string> = {
   "The game": "ゲーム",
   "A hosted world": "ホストしたワールド",
   "Waiting for your world...": "ワールドを待っています…",
+  "Stop waiting": "待つのをやめる",
   "macOS blocked Sei from adding the helper to the game (it needs App Management permission).": "macOSがSeiによる補助MODの追加をブロックしました（「アプリ管理」の権限が必要です）。",
   "Looking for Don't Starve Together on this computer...": "このPCでDon't Starve Togetherを探しています…",
   // ── stardew ──

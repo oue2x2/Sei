@@ -44,6 +44,7 @@ import {
   NEXT_TIME_FOR_PLAYER_FIELD,
   NEXT_TIME_GAME_FIELD,
   FIRST_CONTACT,
+  REJOIN_NOTE,
   nextTimeGreeting,
   MEMORY_GOAL_TAIL,
   ACK_LINE,
@@ -77,6 +78,7 @@ import { createWebSession, electronFetchProvider, botWebTools, isWebTool, runSer
 import { sessionActionStats } from './actionStats.js'
 import { sessionDigest } from './sessionDigest.js'
 import { linkGoalToSpine, linkFinished } from './goalLink.js'
+import { rejoinKind } from './rejoin.js'
 
 // Post-process say() text before it hits in-game chat. Safety-only:
 // whitespace collapse (chat is single-line) and force lowercase (hardcoded).
@@ -2062,7 +2064,10 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   // Per-session (orchestrator-instance) state, never reset per loop. Skipped
   // when the full FIRST CONTACT block is already present so the first idle tick
   // never double-injects.
-  let greetedPlayer = false
+  // 261130 (T595): a rejoin inside the same session (brain/rejoin.js) already
+  // greeted the player on its first join; this brain is new, but the session
+  // is not, so the sticky hint stays off.
+  let greetedPlayer = rejoinKind(config) !== null
   // 260707b: while a voice call is live the conversation is ALREADY going — the
   // launch reply (or call greeting) covered the arrival, so forcing a greet here
   // produced a second, overlapping greeting spoken into the call (the FIRST
@@ -3884,6 +3889,11 @@ function maybeWarnByteCap(loop, warned) {
     // so a player who said hello the moment she spawned got a reply (which
     // carries GREETING_HINT and greets) and then this tick greeted them a
     // second time.
+    // 261130 (T595): the spawn tick of a rejoin (kick with the world still
+    // open, or the world closed and reopened) says so instead of greeting.
+    if (data?.reason === 'rejoined') {
+      eventText += `\n\n${REJOIN_NOTE(data.rejoin)}`
+    }
     if (data?.reason === 'just_connected_first_spawn' && !voiceCallActive && !greetedPlayer) {
       _firstContactAt = Date.now()
       // 261011: a first-ever session has no memories, and the old single

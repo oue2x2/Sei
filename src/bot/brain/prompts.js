@@ -41,6 +41,7 @@ export {
   nextTimeGreeting,
   callGreetingNote,
   FIRST_CONTACT,
+  REJOIN_NOTE,
   // Render functions (interpolate runtime values into the prompt text).
   renderPersona,
   renderProactivenessDirective,
