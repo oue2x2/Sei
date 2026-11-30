@@ -26,7 +26,7 @@ import React, { useEffect } from 'react';
 import { DST_SURVIVORS, dstSurvivor } from '@shared/dstSurvivors';
 import { useT } from '../../lib/i18n';
 import { ERROR_COPY } from '../../lib/errors';
-import { attemptSummon } from '../../lib/summonFlow';
+import { attemptSummon, stopSummonNow } from '../../lib/summonFlow';
 import { isWaitingForWorld } from '../../lib/summonProgress';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { useDataStore } from '../../lib/stores/useDataStore';
@@ -108,6 +108,7 @@ export function DstLaunchPanel({ characterId }: DstLaunchPanelProps): React.Reac
 
   const name = character?.name ?? t('Your companion');
   const connecting = summon?.kind === 'connecting';
+  const waiting = isWaitingForWorld(summon);
   const failReason = summon?.kind === 'error' ? (ERROR_COPY[summon.error] ?? ERROR_COPY.BOT_CRASH) : null;
   // `worlds.dontstarve` is typed as the whole WorldState union; narrow on game.
   const dstWorld = world && world.game === 'dontstarve' ? world : null;
@@ -143,10 +144,17 @@ export function DstLaunchPanel({ characterId }: DstLaunchPanelProps): React.Reac
             })}
           </p>
         ) : (
-          <button type="button" className={`${styles.btn} ${styles.btnBig}`} disabled={bigDisabled} onClick={showSetUp ? win.openSetup : onLaunch}>
-            {connecting ? (isWaitingForWorld(summon) ? t('Waiting for your world...') : t('Connecting...')) : showSetUp ? t('Set up') : t('Launch')}
+          // 261130 (T595): while waiting for the world the big button stops the wait.
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnBig}`}
+            disabled={bigDisabled && !waiting}
+            onClick={waiting ? () => stopSummonNow(characterId) : showSetUp ? win.openSetup : onLaunch}
+          >
+            {waiting ? t('Stop waiting') : connecting ? t('Connecting...') : showSetUp ? t('Set up') : t('Launch')}
           </button>
         )}
+        {waiting ? <p className={styles.nameLine} role="status">{t('Waiting for your world...')}</p> : null}
         {setup.complete ? (
           <p className={styles.nameLine}>{t('{name} will appear as "{ingame}" next to you.', { name, ingame: dstName(character?.name) })}</p>
         ) : null}

@@ -1892,6 +1892,7 @@ export const RU: Record<string, string> = {
   "The game": "Игра",
   "A hosted world": "Захостенный мир",
   "Waiting for your world...": "Ждём твой мир...",
+  "Stop waiting": "Не ждать",
   "macOS blocked Sei from adding the helper to the game (it needs App Management permission).": "macOS не дала Sei добавить мод в игру (нужно разрешение на управление приложениями).",
   "Looking for Don't Starve Together on this computer...": "Ищем Don't Starve Together на этом компьютере...",
   // ── stardew ──

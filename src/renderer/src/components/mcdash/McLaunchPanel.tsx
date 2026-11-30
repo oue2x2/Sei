@@ -42,7 +42,7 @@
 
 import React from 'react';
 import { useDataStore } from '../../lib/stores/useDataStore';
-import { attemptSummon } from '../../lib/summonFlow';
+import { attemptSummon, stopSummonNow } from '../../lib/summonFlow';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { errorCopyText } from '../../lib/errors';
 import { connectingLabel, isWaitingForWorld } from '../../lib/summonProgress';
@@ -214,7 +214,10 @@ export function McLaunchPanel({ characterId }: McLaunchPanelProps): React.ReactE
     setup.complete && seiProfile.version != null && lan.kind !== 'open' && (!connecting || waiting) && win.mode === null;
 
   const showSetUp = setup.known && !setup.complete && win.mode === null;
-  const bigDisabled = connecting || !setup.known || (!setup.complete && win.mode !== null);
+  // 261130 (T595): while waiting for the world the big button is the Stop
+  // (the wait can run for minutes and the only other way out was the small
+  // End game x); the waiting line below says what it is waiting for.
+  const bigDisabled = (connecting && !waiting) || !setup.known || (!setup.complete && win.mode !== null);
 
   return (
     <div
@@ -244,9 +247,9 @@ export function McLaunchPanel({ characterId }: McLaunchPanelProps): React.ReactE
           type="button"
           className={`${styles.btn} ${styles.btnBig}`}
           disabled={bigDisabled}
-          onClick={showSetUp ? win.openSetup : launch}
+          onClick={waiting ? () => stopSummonNow(characterId) : showSetUp ? win.openSetup : launch}
         >
-          {connecting ? connectingLabel(summon, t) : showSetUp ? t('Set up') : t('Launch')}
+          {waiting ? t('Stop waiting') : connecting ? connectingLabel(summon, t) : showSetUp ? t('Set up') : t('Launch')}
         </button>
         {showStart ? (
           <McButton kind="primary" disabled={launcher.busy} onClick={() => void launcher.start(seiProfile.version)}>
@@ -270,7 +273,7 @@ export function McLaunchPanel({ characterId }: McLaunchPanelProps): React.ReactE
           </p>
         ) : waiting ? (
           <p className={styles.versionLine} role="status" data-slot="mc-world-wait">
-            {t('Press Esc and choose Open to LAN.')}
+            {t('Waiting for your world...')} {t('Press Esc and choose Open to LAN.')}
           </p>
         ) : worldTooNew ? (
           <p className={styles.failLine} role="status">
