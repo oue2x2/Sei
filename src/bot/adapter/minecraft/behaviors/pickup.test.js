@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { Vec3 } from 'vec3'
-import { pickupAction } from './pickup.js'
+import { pickupAction, stepToDrop } from './pickup.js'
 import { noteLostWeapon } from './weaponSelect.js'
 
 function dropEntity(id, name, x, y, z, count = 1) {
@@ -148,5 +148,74 @@ describe('pickup when the item is already in the inventory (261019)', () => {
     await pickupAction({ maxDistance: 32 }, bot, {}, deps(timed))
     expect(times[0]).toBe(4000)
     expect(times[1]).toBeGreaterThanOrEqual(1500 + 27 * 280)
+  })
+})
+
+// 261130 (quality pass 70): a walk "near" a drop can end outside the pickup
+// box; the errands coal cube's bottom-block drop lies in a 1-high cell no
+// walk can stand in. stepToDrop walks straight at it.
+describe('stepToDrop (261130)', () => {
+  // She starts at x=1.15 (the walk's goal cell, 0.35 off its centre).
+  // Forward moves her 0.2 a tick toward where she looks, but never past
+  // x=1.7 (the face of the 1-high cell the drop lies in). The server collects
+  // the drop once it is within 1.3 of her on both flat axes.
+  function stepBot(drop, { wallX = 1.7 } = {}) {
+    const controls = {}
+    let yaw = null
+    const bot = {
+      entity: { position: new Vec3(1.15, 71, 0.5) },
+      entities: { [drop.id]: drop },
+      pathfinder: { setGoal: () => {} },
+      lookAt: async (p) => { const at = bot.entity.position; yaw = Math.atan2(p.z - at.z, p.x - at.x) },
+      setControlState: (k, v) => { controls[k] = v },
+      controls,
+    }
+    const tick = setInterval(() => {
+      const at = bot.entity.position
+      if (controls.forward && yaw != null) {
+        bot.entity.position = new Vec3(Math.min(wallX, at.x + 0.2 * Math.cos(yaw)), at.y, at.z + 0.2 * Math.sin(yaw))
+      }
+      const e = bot.entities[drop.id]
+      if (e && Math.abs(e.position.x - bot.entity.position.x) < 1.3 && Math.abs(e.position.z - bot.entity.position.z) < 1.3) delete bot.entities[drop.id]
+    }, 20)
+    return { bot, controls, stop: () => clearInterval(tick) }
+  }
+
+  it('walks up to the face of the cell and the drop is collected', async () => {
+    const drop = dropEntity(9, 'coal', 2.75, 71, 0.5)
+    const { bot, controls, stop } = stepBot(drop)
+    try {
+      expect(await stepToDrop(bot, drop)).toBe(true)
+      expect(controls.forward).toBe(false)
+      expect(bot.entities[9]).toBeUndefined()
+    } finally { stop() }
+  })
+
+  it('leaves a drop below her feet to the walk (it lies in a hole)', async () => {
+    const drop = dropEntity(9, 'cobblestone', 1.5, 70, 0.5)
+    const { bot, controls, stop } = stepBot(drop)
+    try {
+      expect(await stepToDrop(bot, drop)).toBe(false)
+      expect(controls.forward).toBeUndefined()
+    } finally { stop() }
+  })
+
+  it('leaves a drop farther off to the walk', async () => {
+    const drop = dropEntity(9, 'coal', 4.0, 71, 0.5)
+    const { bot, controls, stop } = stepBot(drop)
+    try {
+      expect(await stepToDrop(bot, drop)).toBe(false)
+      expect(controls.forward).toBeUndefined()
+    } finally { stop() }
+  })
+
+  it('never takes the controls from a reflex', async () => {
+    const drop = dropEntity(9, 'coal', 2.7, 71, 0.5)
+    const { bot, controls, stop } = stepBot(drop)
+    bot._seiReflexActive = true
+    try {
+      expect(await stepToDrop(bot, drop)).toBe(false)
+      expect(controls.forward).toBeUndefined()
+    } finally { stop() }
   })
 })

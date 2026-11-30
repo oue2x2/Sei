@@ -22,7 +22,7 @@ import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig 
 import { goTo as realGoTo, dropWalkOpts, VERTICAL_HINT_RE } from './pathfind.js'
 import { noteUnreachable, isUnreachableResult, unreachableDetail, knownUnreachableLine } from './unreachable.js'
 import { whereFromYou } from '../observers/whereFromYou.js'
-import { inventoryCounts } from './pickup.js'
+import { inventoryCounts, stepToDrop as realStepToDrop } from './pickup.js'
 import { dropItemsFor } from './mineVein.js'
 import { droppedItemName } from '../observers/entities.js'
 import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
@@ -194,12 +194,13 @@ function haveOf(bot, items) {
  * @param {object} args  DigSchema args
  * @param {import('mineflayer').Bot} bot
  * @param {{ signal?: AbortSignal, pathfinder_timeout_ms?: number }} [config]
- * @param {{ goTo?: Function, digAction?: Function, sleep?: (ms:number)=>Promise<void> }} [_deps]
+ * @param {{ goTo?: Function, digAction?: Function, sleep?: (ms:number)=>Promise<void>, stepToDrop?: Function }} [_deps]
  */
 export async function digToolAction(args, bot, config, _deps) {
   const goTo = _deps?.goTo ?? realGoTo
   const digAction = _deps?.digAction ?? realDigAction
   const sleep = _deps?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+  const stepToDrop = _deps?.stepToDrop ?? realStepToDrop
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
   if (args?.to != null) return digAction(args, bot, config)
@@ -287,6 +288,11 @@ export async function digToolAction(args, bot, config, _deps) {
   if (got === 0 && lying.length && !signal?.aborted) {
     const ep = lying[0].position
     await goTo(bot, Math.floor(ep.x), Math.floor(ep.y), Math.floor(ep.z), 1, DROP_WALK_MS, signal, dropWalkOpts(name))
+    if (signal?.aborted) return 'aborted'
+    // 261130 (pass 70): that walk ends anywhere within a block of it, which
+    // can be just outside the pickup box (and a drop in a 1-high cell under
+    // the ore above has no cell to stand in). The last step goes straight at it.
+    if (gainOf(before, bot, items) === 0) await stepToDrop(bot, lying[0], signal)
     if (signal?.aborted) return 'aborted'
     const until = Date.now() + DROP_WAIT_MS / 2
     got = gainOf(before, bot, items)
