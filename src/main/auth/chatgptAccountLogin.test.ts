@@ -59,6 +59,7 @@ function harness(opts: {
   const regSaves: LoginRegistration[] = [];
   let regCleared = 0;
   let cancelSignIns = 0;
+  const failures: Array<{ flow: string; failure: unknown }> = [];
   let nonceN = 0;
   const signIns = [...(opts.signIns ?? [{ ok: true as const, pending: pending() }])];
   const routes: Record<string, Route> = {
@@ -126,11 +127,13 @@ function harness(opts: {
       },
     },
     timeoutMs: 2000,
+    onSignInFailure: (flow, failure) => failures.push({ flow, failure }),
   };
   const login = createChatgptAccountLogin(deps);
   return {
     login,
     calls,
+    failures,
     signInCalls,
     plainSignIns,
     get regionChecks() {
@@ -523,13 +526,16 @@ describe('chatgptAccountLogin.connectPlan (plan sign-in that also links)', () =>
       reason: 'exchange_failed',
       message: 'invalid_grant',
       retriedIssuedClient: true,
+      via: 'account_link',
     });
     expect(h.plainSignIns).toHaveLength(0);
+    // Counted by the chatgpt:sign-in handler, not the login hook.
+    expect(h.failures).toHaveLength(0);
   });
 
   it('a browser failure is reported as is, with no second browser trip', async () => {
     const h = harness({ current: ME, signIns: [{ ok: false, reason: 'denied' }] });
-    expect(await h.login.connectPlan()).toEqual({ ok: false, reason: 'denied' });
+    expect(await h.login.connectPlan()).toEqual({ ok: false, reason: 'denied', via: 'account_link' });
     expect(h.plainSignIns).toHaveLength(0);
     expect(h.calls.map((c) => c.path)).toEqual(['/auth/chatgpt/nonce']);
   });
@@ -545,7 +551,7 @@ describe('chatgptAccountLogin.connectPlan (plan sign-in that also links)', () =>
     });
 
     const other = harness({ current: ME, vault, signIns: [{ ok: true, pending: pending(2, { subject: 'someone-else' }) }] });
-    expect(await other.login.connectPlan({ accountId: 'acc1' })).toEqual({ ok: false, reason: 'account_mismatch' });
+    expect(await other.login.connectPlan({ accountId: 'acc1' })).toEqual({ ok: false, reason: 'account_mismatch', via: 'account_link' });
     expect(other.adopted).toHaveLength(0);
     expect(other.discarded).toHaveLength(1);
     expect(other.calls.some((c) => c.path === '/auth/chatgpt/link')).toBe(false);
@@ -563,6 +569,66 @@ describe('chatgptAccountLogin.connectPlan (plan sign-in that also links)', () =>
     expect(await h.login.connectPlan()).toMatchObject({ ok: false, reason: 'keychain_unavailable' });
     expect(h.discarded).toHaveLength(1);
     expect(h.regSaves).toHaveLength(0);
+  });
+});
+
+describe('261130 (T588): sign-in failure telemetry and the connect path', () => {
+  const ME = { accessToken: 'sei-jwt', userId: 'user-1' };
+  const refused = {
+    ok: false as const,
+    reason: 'exchange_failed' as const,
+    message: 'invalid_grant',
+    retriedIssuedClient: true as const,
+    grantHint: 'expired',
+    firstGrantHint: 'used',
+  };
+
+  it("an account login's refused code reaches the failure hook whole (it used to be invisible)", async () => {
+    const h = harness({ signIns: [refused] });
+    const r = await h.login.login();
+    expect(r).toMatchObject({ ok: false, reason: 'sign_in_failed' });
+    expect(h.failures).toEqual([{ flow: 'login', failure: refused }]);
+  });
+
+  it('a cancelled login is not a failure', async () => {
+    const h = harness({ signIns: [{ ok: false, reason: 'cancelled' }] });
+    await h.login.login();
+    expect(h.failures).toHaveLength(0);
+  });
+
+  it('a nonce failure before any browser trip is not a browser failure', async () => {
+    const h = harness({ routes: { '/auth/chatgpt/nonce': () => ({ status: 503, body: {} }) } });
+    await h.login.login();
+    expect(h.failures).toHaveLength(0);
+  });
+
+  it('Settings link reports with flow link', async () => {
+    const h = harness({ current: ME, signIns: [{ ok: false, reason: 'timeout' }] });
+    await h.login.link();
+    expect(h.failures).toEqual([{ flow: 'link', failure: { ok: false, reason: 'timeout' } }]);
+  });
+
+  it('connectPlan says which path ran: plain without a Sei session, account_link with one', async () => {
+    const plain = harness({ current: null });
+    expect(await plain.login.connectPlan()).toMatchObject({ ok: true, via: 'plain' });
+    const linked = harness({ current: ME, routes: { '/auth/chatgpt/link': () => ({ status: 200, body: { status: 'linked' } }) } });
+    expect(await linked.login.connectPlan()).toMatchObject({ ok: true, via: 'account_link' });
+    const noProxy = harness({ current: ME, routes: { '/auth/chatgpt/nonce': () => ({ status: 503, body: {} }) } });
+    expect(await noProxy.login.connectPlan()).toMatchObject({ ok: true, via: 'plain' });
+  });
+
+  it('a stale saved registration, then no nonce for the fresh one: the plain sign-in runs instead of a bare exchange_failed', async () => {
+    let nonces = 0;
+    const h = harness({
+      current: ME,
+      registration: { client_id: 'app_old', subject: 's', email: null, id_token: null, user_id: 'user-1' },
+      signIns: [{ ok: false, reason: 'exchange_failed', message: 'invalid_grant' }],
+      routes: { '/auth/chatgpt/nonce': () => (++nonces === 1 ? { status: 200, body: { nonce: 'n1' } } : { status: 503, body: {} }) },
+    });
+    const r = await h.login.connectPlan();
+    expect(r).toMatchObject({ ok: true, via: 'plain' });
+    expect(h.regCleared).toBe(1);
+    expect(h.plainSignIns).toHaveLength(1);
   });
 });
 
