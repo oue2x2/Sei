@@ -62,7 +62,7 @@ vi.mock('../llm/webSearchSettings', () => ({
 
 import type { ChatDeps } from './chatService';
 import { chatRowHidden, type LanHost, type SpokenLineContext } from '../../shared/ipc';
-import { sendChatMessage, sendLaunchFailedTurn, sendVoiceIdleTurn, sendCompanionVoiceTurn, sendVoiceGreetingTurn, cancelInflightTurn, CHAT_ABORTED } from './chatService';
+import { sendChatMessage, launchMatchesPrompt, sendLaunchFailedTurn, sendVoiceIdleTurn, sendCompanionVoiceTurn, sendVoiceGreetingTurn, cancelInflightTurn, CHAT_ABORTED } from './chatService';
 import { setCallActive } from '../voice/callState';
 import { readAll as chatStoreRead, appendMessage } from './chatStore';
 import { consumeGoodbye, _resetGoodbyeNotes } from '../sessionGoodbye';
@@ -1167,6 +1167,96 @@ describe('one player message gets one reply round (261020)', () => {
     expect(createSpy).toHaveBeenCalledTimes(2);
     expect(pushed).toEqual(['lemme check']);
     expect(result.replies.map((r) => r.text)).toEqual(['smithing table, diamond gear plus an ingot']);
+  });
+});
+
+// 261130 (T595): beta.8 call, "come play minecraft" with no world open. Hop 0
+// spoke the open-to-LAN steps beside launch(); the hop loop then re-called the
+// model with the waiting note ("explain this to them") and it said the steps
+// again in new words ~2s later. A launch() that goes ahead into the world state
+// the prompt already described ends the turn once the hop has answered.
+describe('launch() beside an answer gets no second round (261130)', () => {
+  function streamedResponse(text: string, toolUses: Array<{ id: string; name: string; input: unknown }> = []) {
+    const content = [
+      ...(text ? [{ type: 'text', text }] : []),
+      ...toolUses.map((t) => ({ type: 'tool_use', ...t })),
+    ];
+    return {
+      async *[Symbol.asyncIterator]() {
+        if (text) yield { type: 'content_block_delta', delta: { type: 'text_delta', text } };
+      },
+      finalMessage: async () => ({ content, usage: {}, stop_reason: toolUses.length ? 'tool_use' : 'end_turn' }),
+    };
+  }
+  const launchUse = { id: 'tu_l', name: 'launch', input: { game: 'minecraft' } };
+  const openLan = (host?: LanHost): ChatDeps['getLanState'] => () => ({
+    kind: 'open',
+    port: 55555,
+    motd: 'World',
+    lastSeenAt: Date.now(),
+    ...(host ? { host } : {}),
+  });
+
+  it('on a call with no world open, the open-to-LAN steps are spoken once and the summon still waits', async () => {
+    setCallActive(CHAR, true);
+    streamSpy
+      .mockReturnValueOnce(
+        streamedResponse("Yes, let's go! Pause with Esc, click Open to LAN, then Start LAN World. I'm hopping in as soon as it's open.", [launchUse]),
+      )
+      .mockReturnValueOnce(streamedResponse("Ok I'm on standby. Pause with Esc, hit Open to LAN, then Start LAN World."));
+    const emitReply = vi.fn();
+    const d = { ...deps(), emitReply };
+
+    const result = await sendChatMessage({ characterId: CHAR, text: 'come play minecraft with me', voiceCall: true }, d);
+
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(emitReply.mock.calls.map(([, msg]) => msg.text).join(' ')).not.toContain('standby');
+    expect(result.launch).toEqual({ game: 'minecraft', status: 'waiting' });
+    await vi.waitFor(() => expect(d.summon).toHaveBeenCalledTimes(1));
+  });
+
+  it('typed chat with the world open keeps the "hopping in" line written beside launch()', async () => {
+    createSpy
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: 'hopping in now' }, { type: 'tool_use', ...launchUse }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: 'on my way in!' }] });
+    const d = { ...deps(), getLanState: openLan() };
+
+    const result = await sendChatMessage({ characterId: CHAR, text: 'join me' }, d);
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(result.replies.map((r) => r.text)).toEqual(['hopping in now']);
+    expect(result.launch).toEqual({ game: 'minecraft', status: 'summoning' });
+    await vi.waitFor(() => expect(d.summon).toHaveBeenCalledTimes(1));
+  });
+
+  it('a refused launch() still gets the hop that relays the reason', async () => {
+    createSpy
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: 'hopping in now' }, { type: 'tool_use', ...launchUse }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: 'oh wait, your world runs NeoForge, I cannot join that one' }] });
+    const d = { ...deps(), getLanState: openLan({ client: 'neoforge', forgeModCount: null, forgeLaunchTarget: true } as LanHost) };
+
+    const result = await sendChatMessage({ characterId: CHAR, text: 'join me' }, d);
+
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    expect(result.launch).toEqual({ game: 'minecraft', status: 'lan-not-open' });
+    expect(d.summon).not.toHaveBeenCalled();
+  });
+
+  it('launchMatchesPrompt: only a launch that went ahead into the state the prompt described', () => {
+    const closed = { openWorldDetected: false };
+    const open = { openWorldDetected: true };
+    const waiting = { summon: true, launch: { status: 'waiting' }, game: 'minecraft' };
+    const summoning = { summon: true, launch: { status: 'summoning' }, game: 'minecraft' };
+    expect(launchMatchesPrompt(waiting, closed)).toBe(true);
+    expect(launchMatchesPrompt(summoning, open)).toBe(true);
+    // The world changed between the prompt and the launch: that is news.
+    expect(launchMatchesPrompt(waiting, open)).toBe(false);
+    expect(launchMatchesPrompt(summoning, closed)).toBe(false);
+    expect(launchMatchesPrompt({ summon: false, launch: { status: 'lan-not-open' }, game: 'minecraft' }, closed)).toBe(false);
+    // Other games read their own world line.
+    const stardew = { summon: true, launch: { status: 'waiting' }, game: 'stardew' };
+    expect(launchMatchesPrompt(stardew, { openWorldDetected: true, otherWorlds: [{ game: 'stardew', name: 'Stardew', open: false }] })).toBe(true);
+    expect(launchMatchesPrompt(stardew, { openWorldDetected: false, otherWorlds: [{ game: 'stardew', name: 'Stardew', open: true }] })).toBe(false);
   });
 });
 

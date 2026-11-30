@@ -144,7 +144,7 @@ export interface ChatDeps {
 }
 
 /** What a turn's prompt says about open worlds (prepareChatTurn). */
-interface WorldTruth {
+export interface WorldTruth {
   openWorldDetected: boolean;
   /** Game adapters (M0): status lines for the other self-launchable games. */
   otherWorlds?: { game: string; name: string; open: boolean }[];
@@ -169,6 +169,30 @@ const MAX_HOPS = 6;
  * on purpose: their results change what the reply should say.
  */
 export const NO_FOLLOW_UP_TOOLS: ReadonlySet<string> = new Set(['remember']);
+
+/**
+ * 261130 (T595): did a launch() go ahead into exactly the world state the
+ * turn's prompt already described? The prompt carries the world status line
+ * ("no open world yet, walk them through opening it to LAN" or "a world is
+ * open"), so a reply written beside that launch() already says what the
+ * launch note would ask for. Another hop on it re-explained the open-to-LAN
+ * steps in new words (beta.8 call: two spoken bursts ~2s apart). A refused
+ * launch (Forge host, blocked, unknown game) or one whose world state changed
+ * since the prompt was built returns false: that result is news to the model.
+ */
+export function launchMatchesPrompt(
+  result: { summon: boolean; launch: { status: string }; game: string },
+  world: WorldTruth,
+): boolean {
+  if (!result.summon) return false;
+  const open =
+    result.game === 'minecraft'
+      ? world.openWorldDetected
+      : (world.otherWorlds ?? []).some((w) => w.game === result.game && w.open);
+  if (result.launch.status === 'summoning') return open;
+  if (result.launch.status === 'waiting') return !open;
+  return false;
+}
 
 /**
  * 260917: ONE tool list per surface shape, built here so the four voice turn
@@ -1214,6 +1238,9 @@ async function sendChatMessageImpl(
     // back in") must keep looping for its "hopping back in" line, so the
     // double-goodbye break must NOT fire when a launch rode along.
     let launchCalled = false;
+    // 261130 (T595): the world status the prompt was built with, for the
+    // "answered" guard's launch() case (launchMatchesPrompt).
+    const promptWorld = await world.catch((): WorldTruth => ({ openWorldDetected: false }));
     // 260929: summon_blocked fires once per turn even if the model calls
     // launch() again after the Forge refusal in the same tool loop.
     let blockedReported = false;
@@ -1377,6 +1404,8 @@ async function sendChatMessageImpl(
       const answeredBeforeTools = isStreaming
         ? streamedReplies.length > streamedBeforeHop
         : Boolean(text.trim()) && Boolean(replyText.trim());
+      /** 261130 (T595): every launch() this hop went ahead as the prompt already described. */
+      let launchAsPrompted = true;
       /** 261105: every decorate() this hop applied all it asked for. */
       let decorateClean = true;
       /** 261105: room changes this hop's decorate() calls made (or offered). */
@@ -1426,6 +1455,7 @@ async function sendChatMessageImpl(
           const game = String((toolUse.input as { game?: string })?.game ?? 'minecraft');
           const result = resolveLaunch(game, args.characterId, deps);
           launch = result.launch;
+          if (!launchMatchesPrompt(result, promptWorld)) launchAsPrompted = false;
           // 260929: a Forge-host refusal never reaches the supervisor, so this
           // is the one place the attempt is counted (not also summon_failed).
           if (result.forgeHost && !blockedReported) {
@@ -1547,7 +1577,14 @@ async function sendChatMessageImpl(
       const answeredThisHop = isStreaming
         ? streamedReplies.length > streamedBeforeHop
         : Boolean(text.trim()) && Boolean(replyText.trim());
-      if (answeredThisHop && toolUses.every((b) => NO_FOLLOW_UP_TOOLS.has(b.name))) break;
+      // 261130 (T595): a launch() that went ahead into the world state the
+      // prompt described counts as no-follow-up too: the line beside it was
+      // written knowing that ("open your world to LAN, I'll hop in once it's
+      // open"), and the second hop only said it again (beta.8 call).
+      if (
+        answeredThisHop &&
+        toolUses.every((b) => NO_FOLLOW_UP_TOOLS.has(b.name) || (b.name === 'launch' && launchAsPrompted))
+      ) break;
       // 261105 (T336): "sure, navy it is" + ONE change that applied: the line already answered,
       // so no second round (it would only repeat it). Several changes get a hop, so she says
       // what she did after seeing what landed (probe: "my turn, ok" + five silent changes);
