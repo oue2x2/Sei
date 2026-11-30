@@ -39,8 +39,9 @@ import { resolveTerm } from '../loose-terms.js'
 import { goTo as realGoTo, waitForReflexClear, dropWalkOpts } from './pathfind.js'
 import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig, AIR_STOP_PREFIX } from './dig.js'
 import { lowOnAir, surfaceForAir, isUnderwaterBlock } from './air.js'
-import { isUnreachable, noteUnreachable } from './unreachable.js'
-import { inventoryCounts, gained } from './pickup.js'
+import { noteUnreachable } from './unreachable.js'
+import { pickBlock } from './blockPick.js'
+import { inventoryCounts, gained, stepToDrop as realStepToDrop } from './pickup.js'
 import { droppedItemName } from '../observers/entities.js'
 import { givenDropFor } from '../observers/givenDrops.js'
 
@@ -62,6 +63,9 @@ const SWEEP_MAX = 8
 const SWEEP_WALK_MS = 4000
 const SWEEP_SETTLE_MS = 250
 const SWEEP_BUDGET_MS = 30000
+// A drop more than this far below her feet is not one of hers (hers lie in
+// the hole a dig left, a block or two down).
+const SWEEP_MAX_BELOW = 3
 // 261012: when drops are lost (buried, knocked out of reach), the batch keeps
 // mining to make up the count, up to this many extra digs.
 const extraDigs = (want) => Math.max(4, Math.ceil(want / 2))
@@ -71,6 +75,14 @@ const MAX_CYCLES = 3
 // 261108 (quality pass 47): a gather stops after swimming up for air this
 // many times (the rest of what is near is under water).
 export const MAX_AIR_BREAKS = 2
+// The anchor pick scores this many nearest hits (swept ones are skipped).
+const ANCHOR_CANDIDATES = 64
+// An under-water block scores as this much farther: in practice dry first.
+const UNDERWATER_PENALTY_M = 1000
+// A make-up round (drops lost) takes blocks at most this far below her feet
+// and this far off on the flat.
+const MAKEUP_MAX_DOWN = 2
+const MAKEUP_MAX_M = 12
 
 function isItemEntity(e) {
   // No objectType: the getter is deprecated in prismarine-entity and prints a
@@ -94,7 +106,7 @@ function isItemEntity(e) {
  * Whether a drop was collected is read from the world (the entity is gone),
  * not from the walk's result.
  */
-async function sweepDrops(bot, goTo, signal, sleep = (ms) => new Promise(r => setTimeout(r, ms)), blockName) {
+async function sweepDrops(bot, goTo, signal, sleep = (ms) => new Promise(r => setTimeout(r, ms)), blockName, stepToDrop = realStepToDrop) {
   const attempted = new Set()
   const deadline = Date.now() + SWEEP_BUDGET_MS
   const gone = (e) => e.isValid === false || (bot.entities && e.id != null && bot.entities[e.id] !== e)
@@ -109,6 +121,11 @@ async function sweepDrops(bot, goTo, signal, sleep = (ms) => new Promise(r => se
       if (!isItemEntity(e) || !e.position || e.isValid === false) continue
       if (attempted.has(e.id ?? e)) continue
       if (e.position.y > here.y + 2) continue // canopy drop — never climb for one item
+      // 261130 (quality pass 70): nor dig down for one. The sweep takes any
+      // item near her (leaf drops are not the block's own), and in the pass
+      // 70 repro that was a stick lying in a cave 5 below the arena: with the
+      // coal all in her bag she dug a shaft after it.
+      if (e.position.y < here.y - SWEEP_MAX_BELOW) continue
       if (givenDropFor(bot, e)) continue // 261017: tossed to the player, theirs
       const d = e.position.distanceTo(here)
       if (d <= SWEEP_RADIUS && d < bestD) { bestD = d; best = e }
@@ -126,6 +143,11 @@ async function sweepDrops(bot, goTo, signal, sleep = (ms) => new Promise(r => se
       // walk just absorbed doesn't get re-picked as the next target.
       await sleep(SWEEP_SETTLE_MS)
       if (gone(best)) break
+      // 261130 (pass 70): next to it but outside the pickup box (a drop in a
+      // 1-high cell under the ore above has no cell to stand in): walk
+      // straight at it before a walk into its own cell, which may dig.
+      if (range === 1 && await stepToDrop(bot, best, signal)) break
+      if (signal?.aborted) return
     }
   }
 }
@@ -236,37 +258,56 @@ export async function gatherAction(args, bot, config, _deps) {
   const key = (x, y, z) => `${x},${y},${z}`
   let skippedUnreachable = 0
 
-  // Resolve the next anchor: nearest matching block whose component we have
-  // not already swept. findBlocks returns closest-first, so the first
-  // unvisited hit is the nearest fresh component.
-  function nextAnchor() {
+  // Resolve the next anchor: the block find would answer (blockPick.js)
+  // among those whose component we have not already swept.
+  //
+  // 261130 (quality pass 70): this was the plain nearest unvisited block, so
+  // a buried ore under her beat the open one she was told about (11-29
+  // compare errands-02-A: "gather coal_ore" from the start dug down to a
+  // seed coal at y=56 with the surface coal 24m off, and the give from the
+  // pit timed out). The pick now scores exposed over buried and charges
+  // depth below her, like find and dig by name. Logs on the ground and the
+  // stone right under her feet (exposed, or one grass layer down) come out
+  // the same as before.
+  function nextAnchor({ makeUp = false } = {}) {
     const origin = bot.entity?.position
     const point = origin && Number.isFinite(origin.x) ? origin : undefined
     // 261011: count was 8. Blocks a round gave up on (an unreachable top
     // log) stay solid and stay `visited`, so a few failed trees filled all 8
     // slots and the next tree over was never seen: "no more oak_log
     // reachable nearby" with logs in plain sight.
-    const hits = bot.findBlocks({
-      matching,
-      maxDistance: args.maxDistance ?? 32,
-      count: 64,
-      point,
-    })
-    // 261108 (quality pass 47): the nearest block NOT under water first. A
-    // river bed is often the nearest stone, and digging it means floating in
-    // the water at a fraction of the speed until the air runs out (02-B
-    // drowned that way). Under-water blocks only when nothing dry is in range.
-    let wet = null
-    for (const h of hits ?? []) {
-      if (visited.has(key(h.x, h.y, h.z))) continue
-      // 261015: blocks an earlier walk or dig could not reach (this call or
-      // a recent one) are not worth a 6s walk again; take the next one.
-      if (isUnreachable(bot, h)) { skippedUnreachable++; visited.add(key(h.x, h.y, h.z)); continue }
-      if (isUnderwaterBlock(bot, h)) { wet ??= h; continue }
-      return new Vec3(h.x, h.y, h.z)
+    let pick
+    try {
+      pick = pickBlock(bot, {
+        matching,
+        maxDistance: args.maxDistance ?? 32,
+        count: ANCHOR_CANDIDATES,
+        point,
+        skip: (h) => visited.has(key(h.x, h.y, h.z)) || (makeUp && point && !makeUpOk(point, h)),
+        // 261108 (quality pass 47): a block NOT under water first. A river
+        // bed is often the nearest stone, and digging it means floating in
+        // the water at a fraction of the speed until the air runs out (02-B
+        // drowned that way). Under-water blocks only when nothing dry is in
+        // range.
+        penalty: (h) => (isUnderwaterBlock(bot, h) ? UNDERWATER_PENALTY_M : 0),
+      })
+    } catch { pick = { none: 'empty' } }
+    // 261015: blocks an earlier walk or dig could not reach (this call or a
+    // recent one) are not worth a 6s walk again; count them once and never
+    // look at them again this call.
+    for (const h of pick.unreachable ?? []) {
+      skippedUnreachable++
+      visited.add(key(h.x, h.y, h.z))
     }
-    return wet ? new Vec3(wet.x, wet.y, wet.z) : null
+    return pick.pos ? new Vec3(pick.pos.x, pick.pos.y, pick.pos.z) : null
   }
+  // 261130 (quality pass 70): a round that only makes up for drops that did
+  // not arrive takes a block near her and not below her feet. In the pass 70
+  // repro one coal drop stayed on the ground, the make-up round's best block
+  // left was a seed coal 14 below, and she dug a shaft after it with the
+  // count already nearly met. The result says where the missing drop is.
+  const makeUpOk = (from, h) => h.y >= Math.floor(from.y) - MAKEUP_MAX_DOWN &&
+    Math.hypot(h.x + 0.5 - from.x, h.z + 0.5 - from.z) <= MAKEUP_MAX_M
 
   // Flood-fill the same-name component from `anchor`, up to `limit` blocks.
   // Marks everything it sweeps in `visited`.
@@ -501,6 +542,8 @@ export async function gatherAction(args, bot, config, _deps) {
   // still guarantees termination: every round sweeps at least one new block.
   let attempted = 0
   let exhausted = false
+  // A make-up round found nothing near enough (see makeUpOk).
+  let makeUpDone = false
   let firstRound = true
   for (let cycle = 0; cycle < MAX_CYCLES; cycle++) {
     // The first pass digs at most `want` blocks: drops still falling or not
@@ -517,8 +560,14 @@ export async function gatherAction(args, bot, config, _deps) {
         // Explicit x,y,z means "this vein here" — never wander to another one.
         break
       } else {
-        roundAnchor = nextAnchor()
-        if (!roundAnchor) { exhausted = true; break }
+        roundAnchor = nextAnchor({ makeUp: cycle > 0 })
+        if (!roundAnchor) {
+          // Nothing near enough to make up with, but more farther off: stop
+          // without saying there is no more.
+          if (cycle > 0 && nextAnchor()) makeUpDone = true
+          else exhausted = true
+          break
+        }
         const blk = bot.blockAt(roundAnchor)
         if (!blk || blk.name !== blockName) {
           // Different matching block (e.g. loose term spans oak_log + birch_log):
@@ -545,12 +594,12 @@ export async function gatherAction(args, bot, config, _deps) {
     // nothing was dug — no drops of ours to chase, and a failed gather should
     // not stall).
     if (progress.dug > 0 && !progress.noHarvest) {
-      await sweepDrops(bot, goTo, signal, _deps?.sleep, blockName)
+      await sweepDrops(bot, goTo, signal, _deps?.sleep, blockName, _deps?.stepToDrop)
       if (signal?.aborted) return abortedMsg()
     }
     // Still short after the sweep: lost drops. Mine more if there is more to
     // mine and dig budget left; otherwise report what actually arrived.
-    if (got() >= want || exhausted || coordMode || progress.noHarvest || progress.dug >= digCap || progress.airBreaks >= MAX_AIR_BREAKS) break
+    if (got() >= want || exhausted || makeUpDone || coordMode || progress.noHarvest || progress.dug >= digCap || progress.airBreaks >= MAX_AIR_BREAKS) break
   }
 
   const have = got()

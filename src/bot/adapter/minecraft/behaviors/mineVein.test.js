@@ -539,6 +539,17 @@ describe('gatherAction — counts what reaches the inventory (261012)', () => {
     expect(approach[7]).toEqual({ reach: 4.2, keepItems: ['cobblestone'] })
   })
 
+  it('does not dig down after an item lying well below her (261130)', async () => {
+    const { bot, blocks, give } = stoneWorld(1)
+    // A stick in a cave 5 below: not one of her drops.
+    bot.entities = { 8: { id: 8, name: 'item', position: new Vec3(2.5, 59, 3.5), isValid: true } }
+    const goTo = vi.fn(async () => 'reached')
+    const digAction = vi.fn(async ({ x, y, z }) => { blocks.delete(`${x},${y},${z}`); give('cobblestone'); return 'dug stone' })
+    const r = await gatherAction({ name: 'stone', count: 1 }, bot, {}, { goTo, digAction, sleep: noSleep })
+    expect(goTo.mock.calls.filter((c) => c[2] === 59)).toEqual([])
+    expect(r).toBe('gathered 1/1 cobblestone (mined from stone)')
+  })
+
   it('tries a drop a second time, ending in its own cell, when the first walk did not collect it', async () => {
     const { bot, blocks, give } = stoneWorld(1)
     const drop = { id: 7, name: 'item', position: new Vec3(3.4, 63, 0.6), isValid: true }
@@ -554,5 +565,118 @@ describe('gatherAction — counts what reaches the inventory (261012)', () => {
     const r = await gatherAction({ name: 'stone', count: 1 }, bot, {}, { goTo, digAction, sleep: noSleep })
     expect(walks).toEqual([[3, 63, 0, 1], [3, 63, 0, 0]])
     expect(r).toBe('gathered 1/1 cobblestone (mined from stone)')
+  })
+})
+
+// 261130 (quality pass 70): the anchor is the block find would answer
+// (blockPick.js), not the plain nearest one. 11-29 compare errands-02-A:
+// gather coal_ore went for a buried seed coal under her with the surface
+// coal 24m off, and she ended up in a pit she could not hand it over from.
+describe('gatherAction — anchor picks like find (261130)', () => {
+  const mcData = createRequire(import.meta.url)('minecraft-data')('1.21.1')
+  // Solid stone from y=60 to y=70 in a 9x9 column under her, ores set in it.
+  function rockWorld(ores, { water = [] } = {}) {
+    const blocks = new Map()
+    for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) for (let y = 60; y <= 70; y++) blocks.set(`${x},${y},${z}`, 'stone')
+    for (const [x, y, z, name] of ores) blocks.set(`${x},${y},${z}`, name)
+    for (const [x, y, z] of water) blocks.set(`${x},${y},${z}`, 'water')
+    const bot = {
+      version: '1.21.1',
+      entity: { position: new Vec3(0.5, 71, 0.5), eyeHeight: 1.62 },
+      blockAt(p) {
+        const name = blocks.get(`${p.x},${p.y},${p.z}`) ?? 'air'
+        return { name, position: p, boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block' }
+      },
+      findBlocks({ matching, count, useExtraInfo }) {
+        const hits = []
+        for (const [k, name] of blocks) {
+          const id = mcData.blocksByName[name]?.id
+          if (!(Array.isArray(matching) ? matching.includes(id) : matching({ name }))) continue
+          const [x, y, z] = k.split(',').map(Number)
+          const v = new Vec3(x, y, z)
+          if (typeof useExtraInfo === 'function' && !useExtraInfo({ position: v })) continue
+          hits.push(v)
+        }
+        hits.sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
+        return hits.slice(0, count ?? 1)
+      },
+    }
+    const dug = []
+    const deps = {
+      goTo: vi.fn(async () => 'reached'),
+      digAction: vi.fn(async ({ x, y, z }) => {
+        const k = `${x},${y},${z}`
+        const name = blocks.get(k)
+        if (!name || name === 'air') return 'no block'
+        blocks.set(k, 'air')
+        dug.push(k)
+        return `dug ${name}`
+      }),
+      sleep: async () => {},
+    }
+    return { bot, blocks, deps, dug }
+  }
+
+  it('mines the open coal 20 blocks off, not the buried vein under her', async () => {
+    const { deps, bot, dug } = rockWorld([
+      [1, 63, 1, 'coal_ore'], [1, 62, 1, 'coal_ore'], [2, 62, 1, 'coal_ore'],
+      [20, 71, 0, 'coal_ore'], [20, 72, 0, 'coal_ore'],
+    ])
+    const r = await gatherAction({ name: 'coal_ore', count: 2, maxDistance: 48 }, bot, {}, deps)
+    expect(r).toBe('gathered 2/2 coal_ore')
+    expect(dug.sort()).toEqual(['20,71,0', '20,72,0'])
+  })
+
+  it('still takes a buried ore when it is the only one', async () => {
+    const { deps, bot, dug } = rockWorld([[1, 63, 1, 'coal_ore']])
+    const r = await gatherAction({ name: 'coal_ore', count: 1 }, bot, {}, deps)
+    expect(r).toBe('gathered 1/1 coal_ore')
+    expect(dug).toEqual(['1,63,1'])
+  })
+
+  it('still digs the stone right under her feet', async () => {
+    const { deps, bot, dug } = rockWorld([])
+    const r = await gatherAction({ name: 'stone', count: 1 }, bot, {}, deps)
+    expect(r).toBe('gathered 1/1 stone')
+    expect(dug).toEqual(['0,70,0'])
+  })
+
+  it('the next round re-picks the same way (open ore after the first vein)', async () => {
+    const { deps, bot, dug } = rockWorld([
+      [1, 62, 1, 'coal_ore'],
+      [12, 71, 0, 'coal_ore'],
+      [-14, 71, 0, 'coal_ore'],
+    ])
+    const r = await gatherAction({ name: 'coal_ore', count: 2, maxDistance: 48 }, bot, {}, deps)
+    expect(r).toBe('gathered 2/2 coal_ore')
+    expect(dug).toEqual(['12,71,0', '-14,71,0'])
+  })
+
+  it('a round that makes up for a lost drop does not dig down after a deep block', async () => {
+    const { deps, bot, dug } = rockWorld([
+      [20, 71, 0, 'coal_ore'], [20, 72, 0, 'coal_ore'],
+      [1, 61, 1, 'coal_ore'],
+    ])
+    bot.entity.position = new Vec3(19.5, 71, 1.5)
+    const inv = []
+    bot.inventory = { items: () => inv }
+    bot.entities = {}
+    let n = 0
+    const dig = deps.digAction
+    deps.digAction = vi.fn(async (a) => {
+      const r = await dig(a)
+      // Only the first drop arrives.
+      if (r.startsWith('dug ') && n++ === 0) inv.push({ name: 'coal', count: 1 })
+      return r
+    })
+    const r = await gatherAction({ name: 'coal_ore', count: 2, maxDistance: 48 }, bot, {}, deps)
+    expect(dug.sort()).toEqual(['20,71,0', '20,72,0'])
+    expect(r).toBe('gathered 1/2 coal (mined from coal_ore) (broke 2 coal_ore, but only 1 reached your inventory)')
+  })
+
+  it('a dry ore still beats a nearer one under water', async () => {
+    const { deps, bot, dug } = rockWorld([[1, 71, 0, 'coal_ore'], [6, 71, 0, 'coal_ore']], { water: [[1, 72, 0]] })
+    await gatherAction({ name: 'coal_ore', count: 1 }, bot, {}, deps)
+    expect(dug).toEqual(['6,71,0'])
   })
 })

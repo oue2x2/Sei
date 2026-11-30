@@ -169,6 +169,39 @@ player is ("almost there" while 16 blocks off and 10 down). Direct repros in
 buried_coal_give): 0/2 each on dev, 2/2 each after. gather() still anchors
 on the plain nearest block (not changed: it matters less for stone and logs).
 
+**gather picks like find, and the last step onto a drop (261130, pass 70).**
+(1) gather({name}) anchored each round on the plain nearest unvisited block,
+the trap pass 69 fixed for dig by name: in the 11-29 compare errands-02-A
+"gather coal_ore" from the start went for a buried seed coal and dug down to
+y=56 with the surface coal 24m off. Its anchor now comes from `pickBlock`
+(`behaviors/blockPick.js`), which takes `count` (64, swept blocks fill
+slots), `skip` (blocks a round already swept) and `penalty` (under water
+scores 1000m farther, so dry first as before). The vein loop, batching and
+closest-first order inside a vein are unchanged. Stone under her feet is
+exposed or one grass layer down and still wins over a boulder farther than
+12m. (2) A walk "near" a drop ends anywhere in its goal cell, up to ~1.3
+blocks from the item, which is outside the pickup box (1 block past the body
+sideways). The errands coal cube's bottom-block drop lies in a 1-high cell
+under the ore above where no walk can stand, so dig said "the coal it
+dropped is still on the ground at 198,71,10" (11-29 errands-04-B) and a
+pickup then dug the ore above to stand there. `stepToDrop` (pickup.js)
+walks straight at a drop that is level with her feet and within 2.2m until
+it is collected (gaze held, never against a reflex); the dig tool uses it
+after its short drop walk and the gather sweep before its walk into the
+drop's own cell. (3) Two more ways a gather still dug a shaft: the end
+sweep walked to any item within 12m, and a stick lying in a cave 5 below the
+arena got it (drops more than 3 below her feet are skipped now); and a round
+that only makes up for lost drops took the best block left, a seed coal 14
+down (make-up rounds take blocks within 12m flat and at most 2 below her
+feet, and stop without the "no more nearby" note when farther ones exist).
+(4) give() aimed the toss at the chest: a level toss flies about 3 blocks
+and can only be picked up 2s after it lands, so from the 1.5-2 blocks a walk
+ends at it lay past the player, out of reach, while the result said
+"tossed at their feet" (give_far 2/4). It aims at the feet now
+(`TOSS_AIM_Y`). Repros in `pathing-repro.mjs` (gather_coal_buried,
+gather_coal_give, give_far, dig_coal_cube, gather_coal_cube,
+gather_stone_outcrop); micro bench `gather_coal`.
+
 **Event-sourced FSM.** `src/bot/brain/fsm.js` is a priority queue with a
 single-flight dispatcher and one `AbortController`:
 

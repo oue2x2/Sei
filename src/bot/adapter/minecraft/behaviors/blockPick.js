@@ -11,6 +11,12 @@
 // walk dug a hole after it, and she spent the rest of the errand 10 blocks
 // down failing to hand the coal over. A player who says "that ore over there"
 // means the one she can see, so both now use this pick.
+//
+// 261130 (quality pass 70): gather({name}) too. Its anchor was the plain
+// nearest block, so in the 11-29 compare (errands-02-A) "gather coal_ore"
+// went for a buried seed coal under her, dug down to y=56, and the give from
+// there timed out. gather passes `skip` (blocks a round already swept),
+// `penalty` (under water last) and a bigger `count`.
 
 import { Vec3 } from 'vec3'
 import { isPassable } from './climbOut.js'
@@ -49,19 +55,26 @@ export function isExposed(bot, p) {
  * Pick the block a name lookup means.
  *
  * @param {object} bot
- * @param {{ matching: any, maxDistance: number, point?: any }} q
+ * @param {{ matching: any, maxDistance: number, point?: any, count?: number,
+ *   skip?: (h: Vec3) => boolean, penalty?: (h: Vec3) => number }} q
  *   `matching` as mineflayer findBlocks takes it; `point` the origin (her
- *   position), undefined to let mineflayer use the bot's own.
- * @returns {{ pos: Vec3, skipped: number, near: {d:number}|null, dist: number }
+ *   position), undefined to let mineflayer use the bot's own. `count` how
+ *   many nearest hits to score (default PICK_CANDIDATES). `skip` drops a hit
+ *   as if it were not there (gather: already swept); `penalty` adds metres
+ *   to a hit's score (gather: under water).
+ * @returns {{ pos: Vec3, skipped: number, unreachable: Vec3[], near: {d:number}|null, dist: number }
  *   | { none: 'empty' }
- *   | { none: 'unreachable', skipped: number }}
+ *   | { none: 'unreachable', skipped: number, unreachable: Vec3[] }}
  */
-export function pickBlock(bot, { matching, maxDistance, point }) {
-  const hits = bot.findBlocks({ matching, maxDistance, count: PICK_CANDIDATES, point }) ?? []
+export function pickBlock(bot, { matching, maxDistance, point, count = PICK_CANDIDATES, skip, penalty }) {
+  const found = bot.findBlocks({ matching, maxDistance, count, point }) ?? []
+  const hits = skip ? found.filter((h) => !skip(h)) : found
   if (!hits.length) return { none: 'empty' }
-  const fresh = hits.filter((h) => !isUnreachable(bot, h))
-  const skipped = hits.length - fresh.length
-  if (!fresh.length) return { none: 'unreachable', skipped }
+  const fresh = []
+  const unreachable = []
+  for (const h of hits) (isUnreachable(bot, h) ? unreachable : fresh).push(h)
+  const skipped = unreachable.length
+  if (!fresh.length) return { none: 'unreachable', skipped, unreachable }
   const distOf = (h) => (point && typeof h.distanceTo === 'function' ? h.distanceTo(point) : 0)
   // Depth below her counts extra: the walk down is a shaft she has to
   // come back up. An "exposed" ore 17 blocks down is usually on a cave
@@ -74,7 +87,7 @@ export function pickBlock(bot, { matching, maxDistance, point }) {
   // same river; the walk failed the same way).
   const nearFailed = (c) => nearestUnreachable(bot, c, NEAR_FAILED_M)
   const scoreOf = (c) => distOf(c) + (isExposed(bot, c) ? 0 : BURIED_PENALTY_M) + DEPTH_PENALTY_PER_M * depthOf(c) +
-    (nearFailed(c) ? NEAR_FAILED_PENALTY_M : 0)
+    (nearFailed(c) ? NEAR_FAILED_PENALTY_M : 0) + (penalty ? penalty(c) : 0)
   let h = fresh[0]
   let best = Infinity
   for (const c of fresh) {
@@ -99,10 +112,10 @@ export function pickBlock(bot, { matching, maxDistance, point }) {
       open = bot.findBlocks({ matching, maxDistance: reach, count: PICK_EXPOSED, point, useExtraInfo: (b) => !!b?.position && isExposed(bot, b.position) }) ?? []
     } catch {}
     for (const c of open) {
-      if (isUnreachable(bot, c)) continue
+      if ((skip && skip(c)) || isUnreachable(bot, c)) continue
       const score = scoreOf(c)
       if (score < best) { best = score; h = c }
     }
   }
-  return { pos: h, skipped, near: nearFailed(h), dist: distOf(h) }
+  return { pos: h, skipped, unreachable, near: nearFailed(h), dist: distOf(h) }
 }

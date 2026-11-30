@@ -67,6 +67,16 @@ describe('digToolAction (261025)', () => {
     expect(r).toBe('dug stone; 1 cobblestone reached your inventory (you have 1 now)')
   })
 
+  it('steps straight at a drop the short walk stopped a cell short of (261130)', async () => {
+    const bot = makeBot({ blocks: { '2,65,0': 'stone' } })
+    const digAction = vi.fn(async () => { bot.entities[7] = { id: 7, name: 'item', position: new Vec3(2.5, 65, 0.5), metadata: [] }; return 'dug stone' })
+    const goTo = vi.fn(async () => 'reached')
+    const stepToDrop = vi.fn(async (b, e) => { expect(e.id).toBe(7); delete bot.entities[7]; bot._give('cobblestone', 1); return true })
+    const r = await digToolAction({ x: 2, y: 65, z: 0 }, bot, {}, { goTo, digAction, sleep: noSleep, stepToDrop })
+    expect(stepToDrop).toHaveBeenCalledTimes(1)
+    expect(r).toBe('dug stone; 1 cobblestone reached your inventory (you have 1 now)')
+  })
+
   it('leaves the no-drop note alone', async () => {
     const bot = makeBot({ blocks: { '2,65,0': 'stone' } })
     const msg = 'dug stone (no drop, you have no tool that can harvest stone; craft the right pickaxe first)'
