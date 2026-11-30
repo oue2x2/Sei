@@ -2101,6 +2101,9 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
               nextStepPlan: nextStepPlan === undefined ? undefined : (nextStepPlan?.text ?? null),
               // 261020: true = that plan is not tied to this game (talk, not a task).
               ...(nextStepPlan?.notForGame ? { nextStepPlanNotForGame: true } : {}),
+              // 261130 (T595): this summon rejoins a session whose world closed
+              // and reopened, so the bot skips the first-join greeting.
+              ...(ctl.trigger === 'world_closed' ? { rejoin: 'world_reopened' } : {}),
               // 260909: { provider, api_key } for the brain's search / visit
               // tools. The bot maps it onto config.web in bootstrapWithInit.
               webSearch,

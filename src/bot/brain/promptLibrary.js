@@ -971,6 +971,15 @@ export const FIRST_CONTACT = ({ gameName, known, plan, planNotForGame = false })
   return `FIRST CONTACT: you just spawned into the player's world, and this is the first time you two have played together, so you have no memories of them yet. This greeting is the first thing they will see from you. Before anything else, open with exactly ONE short in-character greeting via the say() tool, the way you would greet someone you are meeting for the first time (a hello, a tease, a boast, whatever fits your voice). Do NOT stay silent on this first tick and do NOT narrate the scene or your inventory. Since you have not played together before, do not talk as if you are coming back. After the greeting, carry on the way your persona would.`
 }
 
+// 261130 (T595): the spawn tick of a rejoin inside the same session
+// (brain/rejoin.js), in place of FIRST CONTACT. A kick with the world still
+// open is a blip the player may not even have noticed, so no line about it;
+// a world that closed and reopened gets at most one short line.
+export const REJOIN_NOTE = (kind) =>
+  kind === 'world_reopened'
+    ? "REJOIN: the player's world closed a little while ago and they just opened it again, so you joined back in. This is the same session and you already greeted them, so do not greet them again or act like you just arrived. If you say anything, keep it to one short natural line that picks up where you left off."
+    : 'REJOIN: your connection dropped for a few seconds and you just joined back in. The player never left and this is the same session, so do not greet them, do not say you or they are back, and do not bring up the drop unless they ask. Carry on with what you were doing.'
+
 // 261011: the same hook when the PLAYER ends the session (Stop, closing the
 // world, hanging up), which is most sessions. There is no goodbye turn then,
 // so main runs one small call after teardown (src/main/playerEndNextStep.ts)
