@@ -80,7 +80,7 @@ describe('initialBackdropPosition (261130 T595)', () => {
 
   it('keeps the 18% framing where it crops little, and with nothing to pan', () => {
     // A near-portrait pane: 18% of a small overflow is under the cap.
-    expect(initialBackdropPosition(TALL, { w: 560, h: 900 })).toBe(DEFAULT_BACKDROP_POS);
+    expect(initialBackdropPosition(TALL, { w: 575, h: 980 })).toBe(DEFAULT_BACKDROP_POS);
     // Narrow split column: height-driven, no vertical overflow.
     expect(initialBackdropPosition(PORTRAIT, { w: 400, h: 900 })).toBe(DEFAULT_BACKDROP_POS);
   });
