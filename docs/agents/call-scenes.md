@@ -69,7 +69,11 @@ onboarding grass field); everyone else's backdrop is their own art.
   width-driven and overflows vertically (the "fit to width, drag up and down"
   case), and in a narrow split column it flips to height-driven and simply
   fills instead of letterboxing. Drag maps px→`background-position-y` % through
-  the real overflow so the art tracks the cursor 1:1. Characters with no
+  the real overflow so the art tracks the cursor 1:1. The starting position
+  is `initialBackdropPosition` (261130): the tiles' 18% where it crops
+  little, capped so at most 1% of the art's height goes off the top
+  (a fixed 18% on a wide window cut a tall portrait through the forehead);
+  it re-frames on resize until the player drags. Characters with no
   uploaded art fall back to their procedural portrait as pixelated wallpaper.
 - **Group calls never get a scene** (a scene stages ONE actor): they always get
   split art, one equal column per participant, with the non-speaker dimmed
