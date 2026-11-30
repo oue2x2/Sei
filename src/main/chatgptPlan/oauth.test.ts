@@ -21,7 +21,9 @@ import {
   createPkce,
   discoverEndpoints,
   exchangeCode,
+  grantHintOf,
   isTerminalRefreshError,
+  isTransientTokenError,
   redactAuthorizeUrl,
   refreshTokens,
   revokeRefreshToken,
@@ -214,6 +216,52 @@ describe('token endpoint', () => {
     const { code, clientId, pkce } = await codeFor(srv);
     const t = await exchangeCode(srv.fetchImpl, { clientId, code, verifier: pkce.verifier, redirectUri: callbackUri(1455) });
     expect(t.earliest_refresh_at).toBe(1_900_000_000_000);
+  });
+});
+
+describe('token errors: grant hint + transient (261130, T588)', () => {
+  const answer = (status: number, body: unknown): typeof fetch =>
+    vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'x-request-id': 'req_1' } })) as unknown as typeof fetch;
+  const ex = (f: typeof fetch) => exchangeCode(f, { clientId: 'c', code: 'ac_secret', verifier: 'v', redirectUri: callbackUri(1455) }).catch((e) => e);
+
+  it('classifies the description into a fixed keyword set, never keeping the text', () => {
+    expect(grantHintOf('Authorization code has expired')).toBe('expired');
+    expect(grantHintOf('The authorization code was already redeemed')).toBe('used');
+    expect(grantHintOf('Code has been used')).toBe('used');
+    expect(grantHintOf('Invalid code_verifier')).toBe('pkce');
+    expect(grantHintOf('PKCE verification failed')).toBe('pkce');
+    expect(grantHintOf('redirect_uri does not match')).toBe('redirect_uri');
+    expect(grantHintOf('client_id mismatch')).toBe('client');
+    expect(grantHintOf('Invalid resource')).toBe('resource');
+    expect(grantHintOf('Invalid authorization code')).toBe('invalid_code');
+    expect(grantHintOf('Something about user@example.com')).toBe('other');
+    expect(grantHintOf('')).toBeNull();
+    expect(grantHintOf(undefined)).toBeNull();
+    expect(grantHintOf({ nested: true })).toBeNull();
+  });
+
+  it('an invalid_grant carries the hint (string or nested error shape); the message has no description text', async () => {
+    const flat = await ex(answer(400, { error: 'invalid_grant', error_description: 'Code expired for user@example.com' }));
+    expect(flat).toBeInstanceOf(OAuthError);
+    expect(flat.oauthError).toBe('invalid_grant');
+    expect(flat.grantHint).toBe('expired');
+    expect(flat.message).not.toContain('example.com');
+    expect(flat.message).not.toContain('ac_secret');
+    const nested = await ex(answer(400, { error: { code: 'invalid_grant', message: 'redirect_uri mismatch' } }));
+    expect(nested.oauthError).toBe('invalid_grant');
+    expect(nested.grantHint).toBe('redirect_uri');
+    const bare = await ex(answer(400, { error: 'invalid_grant' }));
+    expect(bare.grantHint).toBeNull();
+  });
+
+  it('transient = no answer, a 5xx or a 429; a 4xx refusal and other errors are not', async () => {
+    expect(isTransientTokenError(await ex(vi.fn(async () => { throw new TypeError('reset'); }) as unknown as typeof fetch))).toBe(true);
+    expect(isTransientTokenError(await ex(answer(503, {})))).toBe(true);
+    expect(isTransientTokenError(await ex(answer(502, '<html>')))).toBe(true);
+    expect(isTransientTokenError(await ex(answer(429, { error: 'rate_limited' })))).toBe(true);
+    expect(isTransientTokenError(await ex(answer(400, { error: 'invalid_grant' })))).toBe(false);
+    expect(isTransientTokenError(await ex(answer(403, { error: 'unsupported_country_region_territory' })))).toBe(false);
+    expect(isTransientTokenError(new Error('x'))).toBe(false);
   });
 });
 

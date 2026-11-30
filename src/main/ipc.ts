@@ -3605,6 +3605,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       enable_plan: args.enablePlan === true,
       prior_failures: Math.min(chatgptConnectFailures, 5),
       retried_issued_client: r.retriedIssuedClient === true,
+      // 261130 (T588): the account-link path (signed in to Sei) or the plain one.
+      via: r.via ?? 'plain',
     };
     // A new account brings a new model catalog (default model + vision).
     if (r.ok) {
@@ -3614,16 +3616,14 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     } else if (r.reason !== 'cancelled') {
       // 261107 (T363): failures after the browser step were invisible (the
       // renderer shows one generic line, nothing was logged or counted).
-      const { signInFailureClass, signInFailureDetail } = await import('./chatgptPlan/session');
-      const detail = signInFailureDetail(r.message);
-      console.warn(`[chatgpt] plan sign-in failed: ${r.reason}${detail ? ` (${detail})` : ''}`);
+      const { signInFailureProps } = await import('./chatgptPlan/session');
+      const props = signInFailureProps(r);
+      console.warn(
+        `[chatgpt] plan sign-in failed: ${r.reason}${props.detail !== 'none' ? ` (${props.detail})` : ''}` +
+          `${props.grant_hint !== 'none' ? ` [${props.grant_hint}]` : ''} via ${funnel.via}`,
+      );
       chatgptConnectFailures += 1;
-      trackAnalytics('chatgpt_plan_sign_in_failed', {
-        reason: r.reason,
-        detail: detail ?? 'none',
-        failure_class: signInFailureClass(r.reason, detail),
-        ...funnel,
-      });
+      trackAnalytics('chatgpt_plan_sign_in_failed', { ...funnel, ...props });
     }
     return r;
   });

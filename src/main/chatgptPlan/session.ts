@@ -54,6 +54,7 @@ import {
   discoverEndpoints,
   exchangeCode,
   isTerminalRefreshError,
+  isTransientTokenError,
   randomToken,
   redactAuthorizeUrl,
   refreshTokens,
@@ -207,6 +208,26 @@ export function signInFailureClass(reason: ChatgptSignInFailure, detail: string 
   }
 }
 
+const HINT_RE = /^[a-z_]{1,24}$/;
+
+/**
+ * 261130 (T588): the shape-only analytics props of a failed browser sign-in,
+ * shared by the plan connect (`chatgpt_plan_sign_in_failed`) and the account
+ * login (`chatgpt_account_login_failed`) so both read the same way.
+ */
+export function signInFailureProps(r: ChatgptSignInFailed): Record<string, string | boolean> {
+  const detail = signInFailureDetail(r.message);
+  const hint = (v: string | undefined): string => (v && HINT_RE.test(v) ? v : 'none');
+  return {
+    reason: r.reason,
+    detail: detail ?? 'none',
+    failure_class: signInFailureClass(r.reason, detail),
+    grant_hint: hint(r.grantHint),
+    first_grant_hint: hint(r.firstGrantHint),
+    retried_issued_client: r.retriedIssuedClient === true,
+  };
+}
+
 export function accountIdOf(clientId: string, subject: string): string {
   return `${clientId}:${subject}`;
 }
@@ -259,6 +280,8 @@ export interface ChatgptSessionDeps {
   discover?: () => Promise<OidcEndpoints>;
   signInTimeoutMs?: number;
   revokeBackoffMs?: number;
+  /** Pause before the one retry of a transient token-exchange failure (tests: 0). */
+  exchangeRetryMs?: number;
 }
 
 /** How long sign-out waits for a refresh already on the wire. */
@@ -346,6 +369,7 @@ export function createChatgptSession(deps: ChatgptSessionDeps): ChatgptSession {
   const jwks = deps.jwks ?? createJwksSource(deps.fetchImpl);
   const discover = deps.discover ?? (() => discoverEndpoints(deps.fetchImpl));
   const signInTimeoutMs = deps.signInTimeoutMs ?? 5 * 60_000;
+  const exchangeRetryMs = deps.exchangeRetryMs ?? 1_000;
 
   let cache: { key: string; data: VaultData } | null = null;
   let writeChain: Promise<void> = Promise.resolve();
@@ -474,6 +498,21 @@ export function createChatgptSession(deps: ChatgptSessionDeps): ChatgptSession {
     return { ok: false, reason, ...(message ? { message } : {}) };
   }
 
+  /** Wait `ms`; false when the sign-in was cancelled meanwhile. */
+  function pause(ms: number, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (ok: boolean): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        resolve(ok);
+      };
+      const onAbort = (): void => done(false);
+      const timer = setTimeout(() => done(true), ms);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   interface AuthorizeTarget {
     client_id: string;
     id_token: string | null;
@@ -533,7 +572,11 @@ export function createChatgptSession(deps: ChatgptSessionDeps): ChatgptSession {
       { ...p, target: { client_id: first.issuedClientId, id_token: null, email: null } },
       track,
     );
-    return second.ok ? { ...second, retried: true } : { ok: false, result: second.result, retried: true };
+    if (second.ok) return { ...second, retried: true };
+    // Analytics: the second round's failure is the one reported; keep what
+    // the token endpoint said about the first refusal next to it.
+    const firstHint = first.result.grantHint;
+    return { ok: false, result: { ...second.result, ...(firstHint ? { firstGrantHint: firstHint } : {}) }, retried: true };
   }
 
   /**
@@ -597,16 +640,30 @@ export function createChatgptSession(deps: ChatgptSessionDeps): ChatgptSession {
       return no(outcome.error === 'access_denied' ? 'denied' : 'exchange_failed', outcome.error);
     }
 
-    let tokens: TokenResponse;
-    try {
-      tokens = await exchangeCode(deps.fetchImpl, {
+    const exchange = (): Promise<TokenResponse> =>
+      exchangeCode(deps.fetchImpl, {
         tokenEndpoint: endpoints.token_endpoint,
         clientId: outcome.clientId,
         code: outcome.code,
         verifier: pending.verifier,
         redirectUri: pending.redirectUri,
       });
+    let tokens: TokenResponse;
+    try {
+      try {
+        tokens = await exchange();
+      } catch (err) {
+        // 261130 (T588): one more try with the same code when the first got
+        // no answer or a server error. If the first did redeem it, the retry
+        // says invalid_grant and the issued-client recovery below runs.
+        if (!isTransientTokenError(err) || ctrl.signal.aborted) throw err;
+        log(`[chatgpt] ${p.label}: token exchange failed (${(err as Error).message}); retrying once`);
+        if (!(await pause(exchangeRetryMs, ctrl.signal))) return no('cancelled');
+        tokens = await exchange();
+      }
     } catch (err) {
+      // The request id is for a support ticket with OpenAI; local log only.
+      log(`[chatgpt] ${p.label}: token exchange failed: ${(err as Error).message}${err instanceof OAuthError && err.grantHint ? ` [${err.grantHint}]` : ''}`);
       if (err instanceof OAuthError && err.network) return no('network');
       // 261103 (T303): OpenAI refuses the token exchange from an unsupported
       // region (403 unsupported_country_region_territory).
@@ -619,6 +676,7 @@ export function createChatgptSession(deps: ChatgptSessionDeps): ChatgptSession {
         'exchange_failed',
         err instanceof OAuthError ? (err.oauthError ?? (err.httpStatus ? `http_${err.httpStatus}` : undefined)) : undefined,
       );
+      if (err instanceof OAuthError && err.grantHint) result.grantHint = err.grantHint;
       const newRegistration = !pending.issuedClientId;
       if (newRegistration && err instanceof OAuthError && err.oauthError === 'invalid_grant') {
         return { ok: false, result, issuedClientId: outcome.clientId };

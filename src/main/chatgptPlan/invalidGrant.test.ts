@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CHATGPT_DYNAMIC_CLIENT_ID, CHATGPT_ISSUER, CHATGPT_SCOPES } from '../../shared/chatgptPlan';
 import { makeSigner, memoryVault } from './__fixtures__/mockAuthServer';
 import { startCallbackListener, type CallbackListener } from './loopback';
-import { createChatgptSession, signInFailureClass, signInFailureDetail } from './session';
+import { createChatgptSession, signInFailureClass, signInFailureDetail, signInFailureProps } from './session';
 
 const HOST = 'urn:uuid:11111111-2222-4333-8444-555555555555';
 const b64url = (b: Buffer): string => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -35,7 +35,20 @@ interface Code {
   nonce: string;
 }
 
-async function fakeOpenAi(opts: { refuse: 'none' | 'new_registration' | 'all'; prefetch?: boolean }) {
+/**
+ * 261130 (T588): one fault per token POST, in order. 'drop' = the socket dies
+ * before an answer (the code is untouched); '503' = a server error before the
+ * code is looked at; 'redeem_then_503' = the server spent the code but the
+ * answer was lost, so the same code is refused next time.
+ */
+type TokenFault = 'drop' | '503' | 'redeem_then_503' | null;
+
+async function fakeOpenAi(opts: {
+  refuse: 'none' | 'new_registration' | 'all';
+  prefetch?: boolean;
+  faults?: TokenFault[];
+  description?: string;
+}) {
   const signer = makeSigner();
   const codes = new Map<string, Code>();
   const redeemed = new Map<string, number>();
@@ -55,6 +68,13 @@ async function fakeOpenAi(opts: { refuse: 'none' | 'new_registration' | 'all'; p
       if (req.method !== 'POST' || req.url !== '/oauth/token') return send(404, {});
       const f = Object.fromEntries(new URLSearchParams(body));
       tokenPosts.push(f);
+      const fault = opts.faults?.shift() ?? null;
+      if (fault === 'drop') return void req.socket.destroy();
+      if (fault === '503') return send(503, { error: 'temporarily_unavailable' });
+      if (fault === 'redeem_then_503') {
+        codes.delete(f.code);
+        return send(503, {});
+      }
       redeemed.set(f.code, (redeemed.get(f.code) ?? 0) + 1);
       const rec = codes.get(f.code);
       if (!rec) return send(400, { error: 'invalid_grant' });
@@ -62,7 +82,7 @@ async function fakeOpenAi(opts: { refuse: 'none' | 'new_registration' | 'all'; p
       const pkceOk = b64url(createHash('sha256').update(f.code_verifier ?? '').digest()) === rec.challenge;
       if (!pkceOk || f.redirect_uri !== rec.redirectUri || f.client_id !== rec.clientId) return send(400, { error: 'invalid_grant' });
       if (opts.refuse === 'all' || (opts.refuse === 'new_registration' && rec.newRegistration)) {
-        return send(400, { error: 'invalid_grant', error_description: 'refused' });
+        return send(400, { error: 'invalid_grant', error_description: opts.description ?? 'refused' });
       }
       const now = Math.floor(Date.now() / 1000);
       send(200, {
@@ -161,6 +181,7 @@ async function setup(opts: Parameters<typeof fakeOpenAi>[0]) {
     jwks: { get: async () => [fake.signer.jwk] },
     log: (l) => logs.push(l),
     signInTimeoutMs: 10_000,
+    exchangeRetryMs: 0,
   });
   return { fake, mem, session, logs };
 }
@@ -192,7 +213,15 @@ describe('ChatGPT sign-in vs a refused code (invalid_grant), real loopback + fak
   it('before the fix every retry registered again: a second refusal ends with a clear failure, no third trip', async () => {
     const { fake, mem, session } = await setup({ refuse: 'all' });
     const r = await session.signIn();
-    expect(r).toEqual({ ok: false, reason: 'exchange_failed', message: 'invalid_grant', retriedIssuedClient: true });
+    // 261130 (T588): both rounds' description classes ride along (fake says 'refused').
+    expect(r).toEqual({
+      ok: false,
+      reason: 'exchange_failed',
+      message: 'invalid_grant',
+      retriedIssuedClient: true,
+      grantHint: 'other',
+      firstGrantHint: 'other',
+    });
     expect(fake.authorizes.map((a) => a.client_id)).toEqual([CHATGPT_DYNAMIC_CLIENT_ID, 'oaiapp_issued_1']);
     expect(mem.saves).toHaveLength(0);
     expect(signInFailureClass('exchange_failed', signInFailureDetail(r.ok ? undefined : r.message))).toBe('code_refused');
@@ -217,7 +246,7 @@ describe('ChatGPT sign-in vs a refused code (invalid_grant), real loopback + fak
       signInTimeoutMs: 10_000,
     });
     const r = await s2.signIn({ accountId: acc.id });
-    expect(r).toEqual({ ok: false, reason: 'exchange_failed', message: 'invalid_grant' });
+    expect(r).toEqual({ ok: false, reason: 'exchange_failed', message: 'invalid_grant', grantHint: 'other' });
     expect(refusing.fake.authorizes).toHaveLength(1);
     await fake.close();
   });
@@ -252,7 +281,7 @@ describe('ChatGPT sign-in vs a refused code (invalid_grant), real loopback + fak
     const p = s.signIn();
     await expect.poll(() => opened).toBe(2);
     s.cancelSignIn();
-    expect(await p).toEqual({ ok: false, reason: 'cancelled', retriedIssuedClient: true });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', retriedIssuedClient: true, firstGrantHint: 'other' });
     expect(mem.saves).toHaveLength(0);
     expect(fake.listeners.every((l) => l.closed)).toBe(true);
   });
@@ -281,5 +310,104 @@ describe('ChatGPT sign-in vs a refused code (invalid_grant), real loopback + fak
       l2.close();
     }
     expect(fake.tokenPosts).toHaveLength(2);
+  });
+});
+
+describe('261130 (T588): transient token-exchange failures and the failure props', () => {
+  it('a 503 on the exchange is retried once with the SAME code and connects (no second browser trip)', async () => {
+    const { fake, session, logs } = await setup({ refuse: 'none', faults: ['503'] });
+    const r = await session.signIn();
+    expect(r).toMatchObject({ ok: true });
+    expect(r.ok && r.retriedIssuedClient).toBeFalsy();
+    expect(fake.authorizes).toHaveLength(1);
+    expect(fake.tokenPosts).toHaveLength(2);
+    expect(fake.tokenPosts[1].code).toBe(fake.tokenPosts[0].code);
+    expect(fake.tokenPosts[1].code_verifier).toBe(fake.tokenPosts[0].code_verifier);
+    expect(logs.some((l) => /retrying once/.test(l))).toBe(true);
+  });
+
+  it('a dropped connection is retried once too', async () => {
+    const { fake, session } = await setup({ refuse: 'none', faults: ['drop'] });
+    expect((await session.signIn()).ok).toBe(true);
+    expect(fake.tokenPosts).toHaveLength(2);
+  });
+
+  it('the server spent the code but the answer was lost: the retry is refused and the issued-client round recovers', async () => {
+    const { fake, mem, session } = await setup({ refuse: 'none', faults: ['redeem_then_503'] });
+    const r = await session.signIn();
+    expect(r).toMatchObject({ ok: true, retriedIssuedClient: true });
+    expect(fake.authorizes.map((a) => a.client_id)).toEqual([CHATGPT_DYNAMIC_CLIENT_ID, 'oaiapp_issued_1']);
+    expect(mem.read().accounts.map((a) => a.client_id)).toEqual(['oaiapp_issued_1']);
+  });
+
+  it('two transient failures in a row end as network / http_503, never a third POST', async () => {
+    const net = await setup({ refuse: 'none', faults: ['drop', 'drop'] });
+    expect(await net.session.signIn()).toEqual({ ok: false, reason: 'network' });
+    expect(net.fake.tokenPosts).toHaveLength(2);
+    await net.fake.close();
+    const srv = await setup({ refuse: 'none', faults: ['503', '503'] });
+    const r = await srv.session.signIn();
+    expect(r).toMatchObject({ ok: false, reason: 'exchange_failed', message: 'temporarily_unavailable' });
+    expect(srv.fake.tokenPosts).toHaveLength(2);
+  });
+
+  it('cancelling during the retry pause ends as cancelled with no second POST', async () => {
+    const { fake, mem } = await setup({ refuse: 'none', faults: ['503'] });
+    const lines: string[] = [];
+    const s = createChatgptSession({
+      vault: mem.vault,
+      hostId: async () => HOST,
+      fetchImpl: fake.fetchImpl,
+      openExternal: fake.openExternal,
+      startListener: fake.startListener,
+      discover: async () => fake.endpoints,
+      jwks: { get: async () => [fake.signer.jwk] },
+      signInTimeoutMs: 10_000,
+      exchangeRetryMs: 60_000,
+      log: (l) => lines.push(l),
+    });
+    const p = s.signIn();
+    await expect.poll(() => lines.some((l) => /retrying once/.test(l))).toBe(true);
+    s.cancelSignIn();
+    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(fake.tokenPosts).toHaveLength(1);
+    expect(mem.saves).toHaveLength(0);
+  });
+
+  it('a refusal is never retried with the same code (SIWC: discard it)', async () => {
+    const { fake, session } = await setup({ refuse: 'all' });
+    await session.signIn();
+    const codes = fake.tokenPosts.map((p) => p.code);
+    expect(new Set(codes).size).toBe(codes.length);
+  });
+
+  it('the event props are shape only: description class, never its text', async () => {
+    const { session, logs } = await setup({ refuse: 'all', description: 'Authorization code expired for p@example.com' });
+    const r = await session.signIn();
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(signInFailureProps(r)).toEqual({
+      reason: 'exchange_failed',
+      detail: 'invalid_grant',
+      failure_class: 'code_refused',
+      grant_hint: 'expired',
+      first_grant_hint: 'expired',
+      retried_issued_client: true,
+    });
+    expect(JSON.stringify(r)).not.toContain('example.com');
+    expect(logs.join('\n')).not.toContain('example.com');
+    expect(logs.some((l) => /token exchange failed: CHATGPT_OAUTH_ERROR: invalid_grant \(HTTP 400\) \[expired\]/.test(l))).toBe(true);
+  });
+
+  it('props default to none and drop a hint that is not a plain class name', () => {
+    expect(signInFailureProps({ ok: false, reason: 'timeout' })).toEqual({
+      reason: 'timeout',
+      detail: 'none',
+      failure_class: 'user',
+      grant_hint: 'none',
+      first_grant_hint: 'none',
+      retried_issued_client: false,
+    });
+    expect(signInFailureProps({ ok: false, reason: 'exchange_failed', message: 'invalid_grant', grantHint: 'Some Text!' }).grant_hint).toBe('none');
   });
 });

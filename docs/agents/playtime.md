@@ -35,6 +35,14 @@ stays in Settings > Account because it is an account setting).
   user to finish in the newest tab or sign out of ChatGPT in the browser
   (`signInFailureText` with `signInErrorDetail`). Tests: `invalidGrant.test.ts`
   (real loopback listener, fake token endpoint on 127.0.0.1, never OpenAI).
+  261130 (T588): in 0.7.0 every `exchange_failed` was `invalid_grant` (31
+  people, 30 on Windows, 26 of the 28 mapped ones signed in to Sei with
+  Google, 1 recovered), and 0.7.0 has no issued-client retry. A transient
+  exchange failure (no answer, 5xx, 429) is now retried once with the same
+  code; a refusal never is. `grant_hint` (`grantHintOf`) classes the token
+  endpoint's `error_description` so the next refusals say why; the text itself
+  is never kept. The onboarding/Settings ChatGPT account login reports its
+  browser-step failures as `chatgpt_account_login_failed`.
 - No percent meter and no reset time for the ChatGPT plan: OpenAI does not
   tell us the plan's remaining usage. The reply count is ours.
 
@@ -139,8 +147,9 @@ All through `sei.track`; `main/analytics.ts` files them under the `credits` surf
 | `playtime_tab_viewed` | `tab`, `is_active_setup` | a tab is shown (once per tab and setup) |
 | `playtime_backend_switch` | `from`, `to`, `result` (`ok` / `failed` / `cancelled`) | a switch finishes or the confirm is cancelled |
 | `chatgpt_usage_link_clicked` | | Manage usage on the ChatGPT tab |
-| `chatgpt_plan_connected` | `renewal`, `enable_plan`, `plan_enabled`, `prior_failures` (0-5, this run), `retried_issued_client` | main: a plan connect (`chatgpt:sign-in`) succeeded |
-| `chatgpt_plan_sign_in_failed` | `reason`, `detail` (shape-only code), `failure_class` (`signInFailureClass`), same funnel props | main: a plan connect failed (not on cancel). Success rate = connected / (connected + failed) |
+| `chatgpt_plan_connected` | `renewal`, `enable_plan`, `plan_enabled`, `prior_failures` (0-5, this run), `retried_issued_client`, `via` (`account_link` / `plain`) | main: a plan connect (`chatgpt:sign-in`) succeeded |
+| `chatgpt_plan_sign_in_failed` | `reason`, `detail` (shape-only code), `failure_class` (`signInFailureClass`), `grant_hint` / `first_grant_hint` (`grantHintOf` class of the token error's description, or `none`), same funnel props | main: a plan connect failed (not on cancel). Success rate = connected / (connected + failed) |
+| `chatgpt_account_login_failed` | `flow` (`login` / `link`), then the same failure props (`signInFailureProps`) | main: the browser step of "Continue with ChatGPT" as a Sei login, or Settings Link, failed (not on cancel or a nonce failure) |
 | `voice_trial_state` | `state` (`shown` + `left_pct`; `used_up` / `fallback` + `reason`) | the free Sei-voices meter is shown; a call falls back to device voices (both only with the flag on) |
 | `spend_alert_toggled` | `enabled`, `limit_usd` | the alert toggle or amount changes |
 | `spend_alert_fired` | `limit_usd`, `provider_kind` | main fires the monthly alert |
