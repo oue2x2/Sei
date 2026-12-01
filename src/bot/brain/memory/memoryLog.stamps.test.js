@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { appendMemory, readMemoryForSeed, humanizeMemoryStamps, forgetMemory, memoryEntryTimes, memoryEntries } from './memoryLog.js'
+import { appendMemory, readMemoryForSeed, humanizeMemoryStamps, forgetMemory, memoryEntryTimes, memoryEntries, withoutForgetNote } from './memoryLog.js'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -134,5 +134,29 @@ describe('memoryEntries', () => {
       { at: Date.parse('2026-07-12T10:00:00.000Z'), text: '' },
     ])
     expect(memoryEntries(humanizeMemoryStamps(raw))).toEqual([])
+  })
+})
+
+describe('withoutForgetNote', () => {
+  it('drops the header line that names forget() and keeps every entry', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sei-mem-noforget-'))
+    try {
+      const f = join(dir, 'MEMORY.md')
+      await appendMemory(f, 'they moved to berlin', new Date('2026-07-11T09:23:45.000Z'))
+      const raw = await readFile(f, 'utf8')
+      expect(raw).toContain('forget()')
+      const shown = withoutForgetNote(humanizeMemoryStamps(raw))
+      expect(shown).not.toContain('forget()')
+      expect(shown.startsWith('# Memory\n\n- [')).toBe(true)
+      expect(shown).toContain('they moved to berlin')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves text without the header alone', () => {
+    const tail = '- [2026-07-11T09:23:45.000Z] cat is named Miso\n'
+    expect(withoutForgetNote(tail)).toBe(tail)
+    expect(withoutForgetNote(undefined)).toBe('')
   })
 })

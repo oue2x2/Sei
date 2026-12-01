@@ -94,7 +94,7 @@ import { readKnowledgeForPrompt } from '../knowledge/knowledgeStore';
 import { splitReply } from '../chat/chatService';
 import { plainLine } from '../chat/plainLine';
 import * as chatStore from '../chat/chatStore';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import { type ChatLanguage } from '../../shared/chatLanguage';
 import { companionLanguageFor } from '../companionLanguage';
 import { pickWords } from './wordBank';
@@ -2199,7 +2199,7 @@ async function readMemoryTail(id: string): Promise<string> {
   try {
     const raw = await readFile(path.join(paths.memoryDir(id), 'MEMORY.md'), 'utf8');
     // Mirrors chatService / chessService (260725: 6000 -> 12000).
-    return humanizeMemoryStamps(raw.length <= 12000 ? raw : raw.slice(-12000));
+    return withoutForgetNote(humanizeMemoryStamps(raw.length <= 12000 ? raw : raw.slice(-12000)));
   } catch {
     return '';
   }

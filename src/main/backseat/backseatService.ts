@@ -62,7 +62,7 @@ import { accountSwitchingError, beginSessionStart, trackScopedWrite } from '../p
 import { playSummaryText } from '../chat/playSummary';
 import { readKnowledgeForPrompt } from '../knowledge/knowledgeStore';
 import { companionLanguageFor } from '../companionLanguage';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import * as chatStore from '../chat/chatStore';
 import { classifyUsageLimit, raiseUsageLimitPopup } from '../chat/usageLimit';
 import { reportNextStepNotRun, startPlayerEndNextStep } from '../playerEndNextStep';
@@ -776,8 +776,8 @@ async function harvestClip(s: Session): Promise<string | null> {
 async function readMemoryTail(characterId: string): Promise<string> {
   try {
     const raw = await readFile(path.join(paths.memoryDir(characterId), 'MEMORY.md'), 'utf8');
-    return humanizeMemoryStamps(
-      raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES),
+    return withoutForgetNote(
+      humanizeMemoryStamps(raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES)),
     );
   } catch {
     return '';

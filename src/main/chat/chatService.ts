@@ -35,7 +35,7 @@ import { isWebTool, webToolsFor, splitTextAroundServerSearch, replyTextOf, merge
 import { getChatWebSession, resolveWebSearchSettings } from '../llm/webSearchSettings';
 import type { LlmCallParams, LlmMessage, LlmProvider, LlmResult, LlmToolDef } from '../llm/types';
 import type { UserConfig } from '../../shared/characterSchema';
-import { appendMemory, humanizeMemoryStamps, memoryEntries } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, memoryEntries, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import { isSilenceFiller } from '../../bot/brain/silenceFiller.js';
 import { normalizeNextStep, nextStepMemoryLine, normalizePlayerLine, parsePlanGameField, PLAN_GAMES } from '../../bot/brain/nextStep.js';
 import { callGreetingNote, voiceIdleNote } from '../../bot/brain/promptLibrary.js';
@@ -423,7 +423,8 @@ async function readMemoryTail(characterId: string): Promise<{ text: string; save
     // misread as "a few days ago". See humanizeMemoryStamps. `savedAt` (the raw
     // stamps and the entry text) marks the transcript where a note was saved,
     // quoting it (toMessages).
-    return { text: humanizeMemoryStamps(tail), savedAt: memoryEntries(tail) };
+    // withoutForgetNote: chat offers no forget() (pass 72).
+    return { text: withoutForgetNote(humanizeMemoryStamps(tail)), savedAt: memoryEntries(tail) };
   } catch {
     return { text: '', savedAt: [] };
   }
