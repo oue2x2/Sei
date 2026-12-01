@@ -4,7 +4,7 @@
  * only move in whole steps, counted on absolute transcript positions.
  */
 import { describe, it, expect } from 'vitest';
-import { SAVED_NOTE, toMessages, voiceWindowStart } from './transcript';
+import { SAVED_NOTE, savedNoteMarker, toMessages, voiceWindowStart } from './transcript';
 import type { ChatMessage } from '../../shared/ipc';
 
 /** A transcript of `n` alternating user/companion rows; row text = absolute position. */
@@ -204,6 +204,21 @@ describe('saved-memory marker (pass 71)', () => {
     const before = toMessages(convo.slice(0, 3), { memorySavedAt: [T0 + 7_000] });
     const after = toMessages([...convo, row('companion', 'see ya', 185)], { memorySavedAt: [T0 + 7_000, T0 + 186_000] });
     expect(after.slice(0, 3)).toEqual(before);
+  });
+
+  it('quotes the saved note when the entry text is given (261202)', () => {
+    const out = toMessages(convo, { memorySavedAt: [{ at: T0 + 7_000, text: 'Alex failed a chem quiz.' }] });
+    expect(String(out[2].content).startsWith('[you saved a note to your memory here: "Alex failed a chem quiz."]\n[')).toBe(true);
+    const two = toMessages(convo, { memorySavedAt: [{ at: T0 + 95_500, text: 'a' }, { at: T0 + 96_000, text: 'b' }] });
+    expect(String(two[4].content).startsWith('[you saved notes to your memory here: "a", "b"]\n[')).toBe(true);
+    // An entry with no text falls back to the bare marker.
+    expect(String(toMessages(convo, { memorySavedAt: [{ at: T0 + 7_000, text: '' }] })[2].content).startsWith(`${SAVED_NOTE}\n[`)).toBe(true);
+  });
+
+  it('clips a long note', () => {
+    const m = savedNoteMarker(['x'.repeat(500)]);
+    expect(m.length).toBeLessThan(260);
+    expect(m.endsWith('..."]')).toBe(true);
   });
 
   it('is off without stamps, and a save during a play session stays off the next player row', () => {

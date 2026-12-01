@@ -248,6 +248,10 @@ export interface BuildSystemArgs {
  * "including one from earlier, when they are leaving" kept 5.5 at 33% on
  * plans-before-goodbye, the look-back wording reached 92% (4.5 at 100% both).
  * Static text, so it costs tokens but no cache miss.
+ * 261202: the saved-note sentence. With the pass-71 transcript marker, a fact
+ * told after a save was skipped more often (a correction right after a save,
+ * a baby's name after "became an aunt" was saved); the sentence says the
+ * marker covers only the note it quotes.
  */
 export const CHAT_MEMORY_CHECK =
   'Memory check: when the player shares what is going on in their life, especially something stressful, exciting or annoying, that is exactly what a friend remembers and asks about later. ' +
@@ -255,6 +259,7 @@ export const CHAT_MEMORY_CHECK =
   'a name of someone or a pet, where they live or work, an exam or trip or other event coming up, something they love or hate, a request about how you talk to them or what to avoid, ' +
   'or a plan you two agreed on. ' +
   'When they say goodbye, look back over this conversation: anything above that you would want next time and have not saved yet (a plan for tomorrow, something they told you) goes into remember() now, since this conversation will be gone. ' +
+  'A "[you saved a note to your memory here: ...]" line in the conversation shows a note you already saved, and it holds just what it quotes: a new detail or a change the player tells you after it gets its own remember() call. ' +
   'If there is nothing like that, just reply.';
 
 /**

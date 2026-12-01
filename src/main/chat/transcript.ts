@@ -50,6 +50,36 @@ export function voiceWindowStart(history: readonly ChatMessage[], base: number, 
 /** The user-side marker toMessages puts where a memory note was saved. */
 export const SAVED_NOTE = '[you saved a note to your memory here]';
 
+/** A MEMORY.md entry as toMessages takes it: when it was written, and what it says. */
+export type SavedNote = { at: number; text?: string };
+
+const SAVED_NOTE_MAX_CHARS = 200;
+
+/**
+ * The marker for the notes saved in one gap between player messages. 261202
+ * (held-out check of pass 71): the bare marker held re-saves down, but after
+ * one save the model also skipped the NEXT new fact or a correction ("her
+ * name is Miso, not Mochi" right after saving Mochi: saved 7 of 12 turns, 12
+ * of 12 without the marker), as if the bare note meant "memory is handled".
+ * Quoting the note shows what is in memory and, by the same token, what is
+ * not yet; CHAT_MEMORY_CHECK says the marker holds just what it quotes. Six
+ * held-out characters, two runs each: correction 7/12 -> 12/12, exam moved to
+ * Friday 7/12 -> 11/12, re-saves 1 -> 1 of 24 conversations. Quoting alone
+ * (no sentence) fixed the correction but not the exam update (4/6).
+ * Editing or forgetting an entry changes the quote in past rows, so the
+ * cached prefix misses once after such an edit.
+ */
+export function savedNoteMarker(texts: readonly string[]): string {
+  const quoted = texts
+    .map((t) => String(t ?? '').trim())
+    .filter(Boolean)
+    .map((t) => `"${t.length > SAVED_NOTE_MAX_CHARS ? `${t.slice(0, SAVED_NOTE_MAX_CHARS - 3).trimEnd()}...` : t}"`);
+  if (!quoted.length) return SAVED_NOTE;
+  return quoted.length === 1
+    ? `[you saved a note to your memory here: ${quoted[0]}]`
+    : `[you saved notes to your memory here: ${quoted.join(', ')}]`;
+}
+
 /**
  * Map the persisted transcript into an alternating Anthropic messages array.
  * Exported for testing. Every emitted row — play rows included — flows through
@@ -77,7 +107,7 @@ export const SAVED_NOTE = '[you saved a note to your memory here]';
  */
 export function toMessages(
   history: ChatMessage[],
-  opts: { appendOnly?: boolean; memorySavedAt?: readonly number[] } = {},
+  opts: { appendOnly?: boolean; memorySavedAt?: readonly (number | SavedNote)[] } = {},
 ): Array<{ role: 'user' | 'assistant'; content: unknown }> {
   const appendOnly = opts.appendOnly === true;
   // 261201 (pass 71): when a memory note was saved between two player
@@ -89,8 +119,11 @@ export function toMessages(
   // already-saved fact fell from 39 to 3 of 80 replayed turns while a new fact
   // told later was still saved (29 of 30). Stamps come from MEMORY.md
   // (memoryEntryTimes), so past rows render the same on every turn and the
-  // cached prefix holds.
-  const savedAt = (opts.memorySavedAt ?? []).filter((t) => Number.isFinite(t));
+  // cached prefix holds. 261202: entries given with their text are quoted in
+  // the marker (savedNoteMarker).
+  const savedAt = (opts.memorySavedAt ?? [])
+    .map((e): SavedNote => (typeof e === 'number' ? { at: e } : e))
+    .filter((e) => Number.isFinite(e.at));
   let prevUserTs: number | null = null;
   // Adds `text` to a message as a new row: a fresh block in appendOnly mode,
   // a "\n"-joined string otherwise. False when the message cannot take it.
@@ -155,9 +188,11 @@ export function toMessages(
       }
       if (role === 'user' && prevUserTs !== null && savedAt.length) {
         const from = prevUserTs;
-        if (savedAt.some((t) => t > from && t < m.ts)) {
+        const saved = savedAt.filter((e) => e.at > from && e.at < m.ts);
+        if (saved.length) {
+          const marker = savedNoteMarker(saved.map((e) => e.text ?? ''));
           const prev = out[out.length - 1];
-          if (!(prev && prev.role === 'user' && appendRow(prev, SAVED_NOTE))) out.push({ role: 'user', content: SAVED_NOTE });
+          if (!(prev && prev.role === 'user' && appendRow(prev, marker))) out.push({ role: 'user', content: marker });
         }
       }
       // 260703: stamp USER messages with their send time so the model can feel

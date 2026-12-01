@@ -35,7 +35,7 @@ import { isWebTool, webToolsFor, splitTextAroundServerSearch, replyTextOf, merge
 import { getChatWebSession, resolveWebSearchSettings } from '../llm/webSearchSettings';
 import type { LlmCallParams, LlmMessage, LlmProvider, LlmResult, LlmToolDef } from '../llm/types';
 import type { UserConfig } from '../../shared/characterSchema';
-import { appendMemory, humanizeMemoryStamps, memoryEntryTimes } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, memoryEntries } from '../../bot/brain/memory/memoryLog.js';
 import { isSilenceFiller } from '../../bot/brain/silenceFiller.js';
 import { normalizeNextStep, nextStepMemoryLine, normalizePlayerLine, parsePlanGameField, PLAN_GAMES } from '../../bot/brain/nextStep.js';
 import { callGreetingNote, voiceIdleNote } from '../../bot/brain/promptLibrary.js';
@@ -414,15 +414,16 @@ async function appendTurnRow(characterId: string, msg: ChatMessage): Promise<voi
   await chatStore.appendMessage(characterId, msg);
 }
 
-async function readMemoryTail(characterId: string): Promise<{ text: string; savedAt: number[] }> {
+async function readMemoryTail(characterId: string): Promise<{ text: string; savedAt: Array<{ at: number; text: string }> }> {
   try {
     const raw = await readFile(path.join(paths.memoryDir(characterId), 'MEMORY.md'), 'utf8');
     const tail = raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES);
     // Stamps render local-time for the model (the file stays UTC ISO on disk):
     // the prompt clock is local, and ISO-vs-local is how "two weeks ago" got
     // misread as "a few days ago". See humanizeMemoryStamps. `savedAt` (the raw
-    // stamps) marks the transcript where a note was saved (toMessages).
-    return { text: humanizeMemoryStamps(tail), savedAt: memoryEntryTimes(tail) };
+    // stamps and the entry text) marks the transcript where a note was saved,
+    // quoting it (toMessages).
+    return { text: humanizeMemoryStamps(tail), savedAt: memoryEntries(tail) };
   } catch {
     return { text: '', savedAt: [] };
   }

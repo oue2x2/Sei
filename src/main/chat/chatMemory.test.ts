@@ -17,6 +17,7 @@ import {
   VOICE_CALL_TEXT_LINE,
 } from './chatPrompts';
 import { VOICE_CALL_PRIMER, VOICE_CALL_PRIMER_BASE, VOICE_CALL_SAY_FIRST } from '../../bot/brain/promptLibrary.js';
+import { savedNoteMarker } from './transcript';
 
 const WEB = [{ name: 'search' }];
 
@@ -91,6 +92,10 @@ describe('memory check in the status block', () => {
     expect(CHAT_SEARCH_CHECK).not.toMatch(/—/);
     expect(CHAT_MEMORY_CHECK).not.toMatch(/—/);
     expect(CHAT_REMEMBER_TOOL.description).not.toMatch(/—/);
+  });
+
+  it('names the saved-note marker the way the transcript writes it', () => {
+    expect(CHAT_MEMORY_CHECK).toContain(`${savedNoteMarker(['x']).split(': ')[0]}: ...]`);
   });
 });
 
