@@ -35,7 +35,7 @@ import { isWebTool, webToolsFor, splitTextAroundServerSearch, replyTextOf, merge
 import { getChatWebSession, resolveWebSearchSettings } from '../llm/webSearchSettings';
 import type { LlmCallParams, LlmMessage, LlmProvider, LlmResult, LlmToolDef } from '../llm/types';
 import type { UserConfig } from '../../shared/characterSchema';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, memoryEntryTimes } from '../../bot/brain/memory/memoryLog.js';
 import { isSilenceFiller } from '../../bot/brain/silenceFiller.js';
 import { normalizeNextStep, nextStepMemoryLine, normalizePlayerLine, parsePlanGameField, PLAN_GAMES } from '../../bot/brain/nextStep.js';
 import { callGreetingNote, voiceIdleNote } from '../../bot/brain/promptLibrary.js';
@@ -414,15 +414,17 @@ async function appendTurnRow(characterId: string, msg: ChatMessage): Promise<voi
   await chatStore.appendMessage(characterId, msg);
 }
 
-async function readMemoryTail(characterId: string): Promise<string> {
+async function readMemoryTail(characterId: string): Promise<{ text: string; savedAt: number[] }> {
   try {
     const raw = await readFile(path.join(paths.memoryDir(characterId), 'MEMORY.md'), 'utf8');
+    const tail = raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES);
     // Stamps render local-time for the model (the file stays UTC ISO on disk):
     // the prompt clock is local, and ISO-vs-local is how "two weeks ago" got
-    // misread as "a few days ago". See humanizeMemoryStamps.
-    return humanizeMemoryStamps(raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES));
+    // misread as "a few days ago". See humanizeMemoryStamps. `savedAt` (the raw
+    // stamps) marks the transcript where a note was saved (toMessages).
+    return { text: humanizeMemoryStamps(tail), savedAt: memoryEntryTimes(tail) };
   } catch {
-    return '';
+    return { text: '', savedAt: [] };
   }
 }
 
@@ -798,7 +800,7 @@ async function prepareChatTurn(
   // Watermark-based context (260702): every not-yet-summarized message verbatim
   // (50-99 between folds) + the rolling summary. Pure read — the batch fold runs
   // in the background AFTER the reply (see foldIfDue).
-  const [{ summary, history, base }, memory, knowledge] = await Promise.all([
+  const [{ summary, history, base }, { text: memory, savedAt: memorySavedAt }, knowledge] = await Promise.all([
     readChatContext(characterId),
     readMemoryTail(characterId),
     readKnowledgeForPrompt(characterId).catch(() => ''),
@@ -864,7 +866,7 @@ async function prepareChatTurn(
   const windowed = opts.recentCap
     ? history.slice(voiceWindowStart(history, base ?? 0, opts.recentCap, VOICE_WINDOW_STEP))
     : history;
-  const messages = toMessages(windowed);
+  const messages = toMessages(windowed, { memorySavedAt });
   // Voice calls append this after markLastMessageCached (appendUncachedTail).
   const clockNote = opts.voiceCall === true ? clockTailNote() : '';
   return { character, config, system, messages, punctuation, clockNote, facePalette, room };

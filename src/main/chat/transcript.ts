@@ -47,6 +47,9 @@ export function voiceWindowStart(history: readonly ChatMessage[], base: number, 
   return counted[absStart - b];
 }
 
+/** The user-side marker toMessages puts where a memory note was saved. */
+export const SAVED_NOTE = '[you saved a note to your memory here]';
+
 /**
  * Map the persisted transcript into an alternating Anthropic messages array.
  * Exported for testing. Every emitted row — play rows included — flows through
@@ -74,9 +77,21 @@ export function voiceWindowStart(history: readonly ChatMessage[], base: number, 
  */
 export function toMessages(
   history: ChatMessage[],
-  opts: { appendOnly?: boolean } = {},
+  opts: { appendOnly?: boolean; memorySavedAt?: readonly number[] } = {},
 ): Array<{ role: 'user' | 'assistant'; content: unknown }> {
   const appendOnly = opts.appendOnly === true;
+  // 261201 (pass 71): when a memory note was saved between two player
+  // messages, the later one is led by a short user-side note saying so. The
+  // transcript keeps only text, so a remember() call left no trace in it, and
+  // the turns after it saved the same fact again in new words (2-3 of 6 turns
+  // in the voice harness, the goodbye look-back most of all) although the
+  // memory block already held it. With the marker, re-saves of an
+  // already-saved fact fell from 39 to 3 of 80 replayed turns while a new fact
+  // told later was still saved (29 of 30). Stamps come from MEMORY.md
+  // (memoryEntryTimes), so past rows render the same on every turn and the
+  // cached prefix holds.
+  const savedAt = (opts.memorySavedAt ?? []).filter((t) => Number.isFinite(t));
+  let prevUserTs: number | null = null;
   // Adds `text` to a message as a new row: a fresh block in appendOnly mode,
   // a "\n"-joined string otherwise. False when the message cannot take it.
   const appendRow = (msg: { content: unknown }, text: string): boolean => {
@@ -138,11 +153,19 @@ export function toMessages(
         const prev = out[out.length - 1];
         if (!(prev && prev.role === 'user' && appendRow(prev, note))) out.push({ role: 'user', content: note });
       }
+      if (role === 'user' && prevUserTs !== null && savedAt.length) {
+        const from = prevUserTs;
+        if (savedAt.some((t) => t > from && t < m.ts)) {
+          const prev = out[out.length - 1];
+          if (!(prev && prev.role === 'user' && appendRow(prev, SAVED_NOTE))) out.push({ role: 'user', content: SAVED_NOTE });
+        }
+      }
       // 260703: stamp USER messages with their send time so the model can feel
       // gaps (overnight silence vs rapid-fire). Assistant turns stay unstamped —
       // stamping the model's own prior output teaches it to emit timestamps.
       if (role === 'user') content = `[${formatChatTimestamp(m.ts)}] ${content}`;
     }
+    if (role === 'user' && Number.isFinite(m.ts)) prevUserTs = m.ts;
     // Merge consecutive same-role turns. An interrupted turn (#9) leaves a user
     // message with no reply, and play rows arrive as user rows, so the transcript
     // can hold two user turns in a row; Anthropic requires strict alternation, so
