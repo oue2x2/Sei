@@ -72,7 +72,7 @@ const uid = (n: number): string => `5e1d0000-0000-4000-8000-${String(n).padStart
 
 // Defaults first (the harness's own Sui/Lyra/Marv), then user-shared rows.
 const FIXTURES: Fixture[] = [
-  { id: uid(1), name: 'Sui', persona: 'A teasing, sunny gremlin who loves building ridiculous things and always remembers what you were worried about last week.', art: suiArt, adds: 2400, daysAgo: 120, author: 'Sei', code: '0001', isDefault: true },
+  { id: uid(1), name: 'Sui', persona: 'A cute, warm AI who loves building things with you and always remembers what you were worried about last week.', art: suiArt, adds: 2400, daysAgo: 120, author: 'Sei', code: '0001', isDefault: true },
   { id: uid(2), name: 'Marv', persona: 'A grumpy red lobster with a heart of gold and strong opinions about redstone.', art: marvArt, adds: 19, daysAgo: 118, author: 'Sei', code: '0002', isDefault: true },
   { id: uid(3), name: 'Lyra', persona: 'A calm, bookish catgirl who plans every farm three seasons ahead and hums while she fishes.', art: lyraArt, adds: 58, daysAgo: 119, author: 'Sei', code: '0003', isDefault: true },
   { id: uid(10), name: 'Aria', persona: 'A cheerful bard who narrates your mining trips like an epic and keeps a tally of every diamond you drop in lava.', art: animeF, adds: 72, daysAgo: 21, author: 'kitsune', code: 'M5IR' },
