@@ -69,7 +69,7 @@ import {
   NO_FOLLOW_UP_TOOLS,
 } from '../chat/chatService';
 import * as chatStore from '../chat/chatStore';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import { createPriorityQueue, Priority } from '../../bot/brain/fsm.js';
 import { isCallActive } from '../voice/callState';
 import { companionLanguageFor } from '../companionLanguage';
@@ -1970,7 +1970,7 @@ async function readMemoryTail(id: string): Promise<string> {
     // readMemoryTail and the bot's readMemoryForSeed do. buildSystemBlocks now
     // tells the model to date each note against today's local clock, so raw UTC
     // ISO stamps here made table talk misdate shared memories.
-    return humanizeMemoryStamps(raw.length <= 12000 ? raw : raw.slice(-12000));
+    return withoutForgetNote(humanizeMemoryStamps(raw.length <= 12000 ? raw : raw.slice(-12000)));
   } catch {
     return '';
   }

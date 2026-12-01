@@ -73,6 +73,21 @@ export function memoryEntries(text) {
   return out
 }
 
+/**
+ * MEMORY.md as the surfaces WITHOUT forget() show it: the header line that
+ * names forget() is left out. Only the game brain offers forget()
+ * (orchestrator personality tools); typed chat and calls, chess, Draw! and
+ * backseat offer remember() alone. 261202 (pass 72): in chat the model read
+ * "removed via forget()" in its memory block and called forget(), which
+ * chatService answers with "not available", mostly when the player corrected
+ * a fact (6 of 132 correction turns, 7 of 1380 turns in eval chats; 0 of 1200
+ * turns with the line left out). The file on disk keeps the header, so the
+ * game still reads it.
+ */
+export function withoutForgetNote(text) {
+  return String(text ?? '').replace(/^Append-only record\. One line per entry\. Written via remember\(\); removed via forget\(\)\.\n\n?/m, '')
+}
+
 /** memoryEntries, stamps only. */
 export function memoryEntryTimes(text) {
   return memoryEntries(text).map((e) => e.at)
