@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { appendMemory, readMemoryForSeed, humanizeMemoryStamps, forgetMemory, memoryEntryTimes } from './memoryLog.js'
+import { appendMemory, readMemoryForSeed, humanizeMemoryStamps, forgetMemory, memoryEntryTimes, memoryEntries } from './memoryLog.js'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -123,5 +123,16 @@ describe('memoryEntryTimes', () => {
     expect(memoryEntryTimes(raw)).toEqual([Date.parse('2026-07-11T09:23:45.000Z'), Date.parse('2026-07-12T10:00:00.000Z')])
     expect(memoryEntryTimes(humanizeMemoryStamps(raw))).toEqual([])
     expect(memoryEntryTimes('')).toEqual([])
+  })
+})
+
+describe('memoryEntries', () => {
+  it('pairs each stored stamp with its entry text', () => {
+    const raw = '# Memory\n\n- [2026-07-11T09:23:45.000Z] cat is named Miso \n## World 1\n- [not a stamp] b\n- [2026-07-12T10:00:00.000Z]\n'
+    expect(memoryEntries(raw)).toEqual([
+      { at: Date.parse('2026-07-11T09:23:45.000Z'), text: 'cat is named Miso' },
+      { at: Date.parse('2026-07-12T10:00:00.000Z'), text: '' },
+    ])
+    expect(memoryEntries(humanizeMemoryStamps(raw))).toEqual([])
   })
 })

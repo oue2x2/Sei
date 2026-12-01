@@ -58,19 +58,24 @@ export function humanizeMemoryStamps(text) {
 }
 
 /**
- * When each entry in a MEMORY.md body was written, as epoch ms, in file
- * order. Reads the stored UTC ISO stamps (before humanizeMemoryStamps), so
- * call it on the raw text. 261201 (pass 71): the chat transcript uses these
- * to show where in the conversation a note was saved (toMessages
- * `memorySavedAt`).
+ * Each entry in a MEMORY.md body as { at, text }: when it was written (epoch
+ * ms) and what it says, in file order. Reads the stored UTC ISO stamps (before
+ * humanizeMemoryStamps), so call it on the raw text. 261201 (pass 71): the
+ * chat transcript uses these to show where in the conversation a note was
+ * saved (toMessages `memorySavedAt`); 261202 it also quotes the note.
  */
-export function memoryEntryTimes(text) {
+export function memoryEntries(text) {
   const out = []
-  for (const m of String(text ?? '').matchAll(/^- \[(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)\]/gm)) {
+  for (const m of String(text ?? '').matchAll(/^- \[(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)\] ?(.*)$/gm)) {
     const at = Date.parse(m[1])
-    if (Number.isFinite(at)) out.push(at)
+    if (Number.isFinite(at)) out.push({ at, text: m[2].trim() })
   }
   return out
+}
+
+/** memoryEntries, stamps only. */
+export function memoryEntryTimes(text) {
+  return memoryEntries(text).map((e) => e.at)
 }
 
 // 261020: the section for memories written OUTSIDE a game world (texting in
