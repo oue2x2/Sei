@@ -67,12 +67,16 @@ export async function ensureBrief(anthropic, file, { model = BRIEF_MODEL, force 
   }
   const msg = await anthropic.messages.create({
     model,
-    max_tokens: 700,
+    // Haiku 5.5 thinks by default and the thinking can eat the whole budget
+    // (an empty brief); a brief needs none, as in the bot's own calls.
+    max_tokens: 1200,
+    thinking: { type: 'disabled' },
     system: BRIEF_SYSTEM,
     messages: [{ role: 'user', content: briefUserMessage(row) }],
   })
   const text = msg.content.filter((c) => c.type === 'text').map((c) => c.text).join('').trim()
-  if (!text) throw new Error(`empty brief for ${path.basename(file)}`)
+  if (!text) throw new Error(`empty brief for ${path.basename(file)} (stop ${msg.stop_reason})`)
+  if (msg.stop_reason === 'max_tokens') throw new Error(`brief for ${path.basename(file)} was cut off at max_tokens`)
   writePrivate(mdFile, text + '\n')
   writePrivate(metaFile, JSON.stringify({ model, cardHash: hash, usage: msg.usage, written: new Date().toISOString() }, null, 1))
   return { text, cached: false, model, usage: msg.usage || {} }
