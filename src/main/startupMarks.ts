@@ -21,12 +21,26 @@ export type StartupPhase =
   | 'ready'
   /** The updater was initialised (boot.ts, on ready, before the app's own ready handler). */
   | 'updater_started'
+  /**
+   * 261201: the app's ready handler finished its synchronous setup and the
+   * launch's update checks (Velopack self-repair hand-off, then the pending
+   * update apply) started. Up to bootstrap_start is those checks alone.
+   */
+  | 'launch_update_check'
   /** bootstrap() started (after the Windows pending-update check). */
   | 'bootstrap_start'
   /** The data scope is known (stored session read). */
   | 'scope'
+  /** 261201: createMainWindow was called; up to window_created is the BrowserWindow itself. */
+  | 'window_create_start'
   /** The main window was created and its renderer load started. */
   | 'window_created'
+  /**
+   * 261201: main's system-proxy dispatcher is installed (systemProxy.ts). Its
+   * undici import blocks the main thread wherever it lands, so this tells the
+   * field which phase paid for it.
+   */
+  | 'system_proxy'
   /** One-shot migrations and the other pre-window setup finished. */
   | 'migrations'
   /** Every IPC handler is registered (the renderer's calls are answered from here on). */

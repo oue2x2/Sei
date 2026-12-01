@@ -135,6 +135,15 @@ import {
 import { createMcSessionReporter } from './mcActionTelemetry';
 import { createDstLivesReporter } from './games/dontstarve/sessionLives';
 import { IpcChannel, lanHostWarning, forgeHostBlock, FORGE_HOST_BLOCKED, type LanState, type BotStatus, type LogBatch, type WizardProgressEvent, type ExpansionProgressEvent, type GenProgressEvent, type VisionCapability, type ChatMessage, type SpokenLineContext } from '../shared/ipc';
+// bootstrap()'s pre-window steps (261201, launch speed). Static on purpose so
+// bootstrap reaches createMainWindow without yielding to the event loop; see
+// the note at the top of bootstrap(). All but sessionStore (3 KB, electron +
+// fs + paths only) were already in this module's static graph.
+import { noteLaunch, readInstalledAt } from './firstLaunch';
+import { paths as bootPaths } from './paths';
+import { setInstalledAt } from './creditWall';
+import { setStorageAdapter } from './auth/supabaseClient';
+import { createSessionStorageAdapter } from './auth/sessionStore';
 
 // The app name + userData (and the SEI_DEV_USERDATA dev override) are set in
 // boot.ts, before the single-instance lock.
@@ -1151,20 +1160,23 @@ function watchIpcReadyAfterShow(win: BrowserWindow): void {
 async function bootstrap(): Promise<void> {
   bootstrapStarted = true;
   markStartup('bootstrap_start');
+  // 261201 launch speed: everything from here to createMainWindow is
+  // synchronous (no await), so the window is made, and the renderer starts
+  // loading, before main's event loop runs anything else queued at ready.
+  // The big one is the system-proxy install (whenReady below): its undici
+  // package import is ~80 ms of synchronous CJS loading here and much more on
+  // a cold Windows start, and it used to land in the first await of this
+  // block, in front of the window. Keep this block free of awaits.
   // 0-pre. Install marker (260926). MUST be the first thing bootstrap does:
   //        it tells a fresh install from an existing one by probing for Sei
   //        state under userData, which every later step starts creating. The
   //        installer_first_launch event itself fires after analytics init
   //        (step 5b-ii). Never throws. See firstLaunch.ts.
   try {
-    const { noteLaunch } = await import('./firstLaunch');
-    const { paths } = await import('./paths');
-    const kind = noteLaunch(paths.userData(), app.getVersion());
+    const kind = noteLaunch(bootPaths.userData(), app.getVersion());
     if (kind !== 'seen') logger.info(`install marker: ${kind}`);
     // 261005: install age for credit_wall_hit.ms_since_install.
-    const { readInstalledAt } = await import('./firstLaunch');
-    const { setInstalledAt } = await import('./creditWall');
-    setInstalledAt(readInstalledAt(paths.userData()));
+    setInstalledAt(readInstalledAt(bootPaths.userData()));
   } catch (err) {
     logger.warn(`install marker failed: ${(err as Error).message}`);
   }
@@ -1173,11 +1185,7 @@ async function bootstrap(): Promise<void> {
   //    Supabase client BEFORE any auth IPC handler can call getClient().
   //    This is the only legal point in the lifecycle to call setStorageAdapter
   //    (plan 10-01 throws SUPABASE_CLIENT_ALREADY_CREATED if called later).
-  {
-    const { setStorageAdapter } = await import('./auth/supabaseClient');
-    const { createSessionStorageAdapter } = await import('./auth/sessionStore');
-    setStorageAdapter(createSessionStorageAdapter());
-  }
+  setStorageAdapter(createSessionStorageAdapter());
 
   // 261123 launch speed: the window is made here, before the scope, the
   // migrations and the services below, so the renderer bundle loads while
@@ -1241,6 +1249,7 @@ async function bootstrap(): Promise<void> {
   registerSeilinkProtocol();
   // 261120: cap notices outside the window (OS notification, replay).
   installCapNoticeDeps();
+  markStartup('window_create_start');
   mainWindow = createMainWindow({
     preloadPath: preloadPath(),
     indexHtmlUrlOrPath: rendererTarget(),
@@ -2150,8 +2159,10 @@ async function bootstrap(): Promise<void> {
     // does. Needs app ready (session.resolveProxy). See systemProxy.ts.
     // Never allowed to stop startup: a failure leaves fetch direct.
     try {
-      installMainSystemProxy().catch((err: unknown) =>
-        console.warn(`[sei] system proxy not installed, going direct: ${(err as Error)?.message ?? err}`),
+      installMainSystemProxy().then(
+        () => markStartup('system_proxy'),
+        (err: unknown) =>
+          console.warn(`[sei] system proxy not installed, going direct: ${(err as Error)?.message ?? err}`),
       );
     } catch (err) {
       console.warn(`[sei] system proxy not installed, going direct: ${(err as Error)?.message ?? err}`);
@@ -2218,6 +2229,7 @@ async function bootstrap(): Promise<void> {
     // launch the user starts, never as an update screen at login.
     // A Velopack self-repair whose Setup an earlier run downloaded goes first
     // (velopackRepair.ts): it reinstalls Sei and starts it again.
+    markStartup('launch_update_check');
     void (login
       ? Promise.resolve(false)
       : handOffRepairAtLaunch()
