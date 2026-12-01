@@ -29,7 +29,7 @@ export const BRIEF_SYSTEM = [
   'Base everything on the card and the creator\'s description. Where they say nothing about something, give what follows most naturally from the rest.',
   '',
   'Write plain text under these headings, one or two sentences each:',
-  'Register: how they talk in chat (casual or formal, plain or ornate, slang, capitals and punctuation).',
+  'Register: how they talk in chat (casual or formal, plain or ornate, slang, typical words and phrasing).',
   'Energy: how lively they are and how it shows.',
   'Line length: how long their chat lines usually run.',
   'Quirks: the habits, words or sounds the card gives them, and how often they should come up over a session.',
@@ -48,7 +48,8 @@ export function briefUserMessage(row) {
   return L.join('\n')
 }
 
-const cardHash = (row) => crypto.createHash('sha256').update(String(row.persona_expanded ?? '') + '\n' + String(row.persona_source ?? '')).digest('hex').slice(0, 16)
+// A new card or a new brief prompt means a new brief.
+const cardHash = (row) => crypto.createHash('sha256').update([row.persona_expanded, row.persona_source, row.metadata?.description, BRIEF_SYSTEM].map((x) => String(x ?? '')).join('\n')).digest('hex').slice(0, 16)
 
 function keyFile() { return process.env.QE_KEY_FILE || path.join(os.homedir(), '.sei-dev', 'anthropic-test-key') }
 

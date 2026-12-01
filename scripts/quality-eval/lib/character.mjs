@@ -60,8 +60,25 @@ export function loadCharacter(file = defaultCharacterFile()) {
     botName: mcName(row),
     callName: callName(row),
     card: row.persona_expanded || row.persona?.expanded || '',
+    punctuation: row.metadata?.punctuation === 'deliberate' ? 'deliberate' : 'casual',
     brief: readBrief(file),
   }
+}
+
+/**
+ * What the app does to every game-chat line, whoever the character is: the
+ * bot lowercases each line (an all-caps word stays as emphasis; orchestrator
+ * postProcessSay), and the texting setting (character metadata.punctuation)
+ * drops or keeps the period at the end of a sentence. A judge reading the
+ * card alone took a precise, well-punctuated character's lowercase lines as
+ * out of character (smoke 261202).
+ */
+export function chatRenderingNote(ch) {
+  const N = ch.name
+  const end = ch.punctuation === 'deliberate'
+    ? `${N}'s texting setting ends every sentence with a period, on purpose`
+    : `${N}'s texting setting leaves off the period at the end of a sentence`
+  return `In Minecraft chat the app writes every line in lower case (an all-caps word stays as emphasis), and ${end}. So capitals and end-of-sentence periods in game chat come from the app; read ${N}'s register from word choice, rhythm, length and attitude.`
 }
 
 /**
@@ -75,6 +92,7 @@ export function characterBlock(ch) {
   if (ch.brief) {
     L.push(`The brief after the card was written from the card beforehand. It sums up how ${ch.name} should sound in a Minecraft session and in chat; use it as your reading of the card.`)
   }
+  L.push(chatRenderingNote(ch))
   L.push('', `${ch.name}'s card:`, '<persona>', ch.card || '(card unavailable)', '</persona>')
   if (ch.brief) L.push('', `Brief for ${ch.name}:`, '<brief>', ch.brief, '</brief>')
   return L.join('\n')
@@ -88,5 +106,5 @@ export function sessionCharacter(sessDir) {
   let meta = {}
   try { meta = JSON.parse(fs.readFileSync(path.join(sessDir, 'meta.json'), 'utf8')) } catch {}
   const file = meta.characterFile && fs.existsSync(meta.characterFile) ? meta.characterFile : defaultCharacterFile()
-  try { return loadCharacter(file) } catch { return { file, id: null, name: meta.companion || 'the companion', botName: meta.companion || null, callName: null, card: '', brief: null } }
+  try { return loadCharacter(file) } catch { return { file, id: null, name: meta.companion || 'the companion', botName: meta.companion || null, callName: null, card: '', punctuation: 'casual', brief: null } }
 }

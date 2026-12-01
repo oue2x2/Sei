@@ -159,6 +159,11 @@ describe('character + brief', () => {
     const block = characterBlock(ch)
     expect(block).toContain('arr, short lines')
     expect(block).toContain('<brief>\nRegister: gruff\n</brief>')
+    // The app lowercases game chat and the texting setting sets end periods:
+    // the judge must not read those as the character's voice.
+    expect(block).toMatch(/writes every line in lower case/)
+    expect(block).toMatch(/leaves off the period/)
+    expect(characterBlock({ ...ch, punctuation: 'deliberate' })).toMatch(/ends every sentence with a period/)
   })
 })
 
