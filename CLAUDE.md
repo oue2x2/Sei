@@ -403,6 +403,9 @@ range (`A–Z`), never as prose punctuation.
   the renderer listens is lost as before; the LAN/world replay runs again at
   ipc-ready. Keep pre-window steps free of network awaits and heavy imports
   (`@anthropic-ai/sdk` and `jszip` load on first use: `lazyJszip.ts`).
+  Since 261201 they have no `await` at all (a test checks): any yield there
+  let the ready-time system-proxy install load the undici package (~110
+  files, synchronous) in front of the window.
   `startupMarks.ts` stamps each phase; `app_window_shown` and the renderer's
   `app_first_view` carry them as `<phase>_ms` props. The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme

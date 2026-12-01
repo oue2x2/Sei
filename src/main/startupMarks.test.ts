@@ -3,6 +3,8 @@
  * app_first_view props rebuilt in main (shape only).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { firstViewProps, markStartup, resetStartupMarksForTest, startupMark, startupMarkProps } from './startupMarks';
 
 beforeEach(() => {
@@ -74,5 +76,25 @@ describe('ipc_ready watchdog props (261123 review)', () => {
     m.markStartup('ipc_ready');
     expect(m.ipcReadySlowProps(62_000)).toBeNull();
     m.resetStartupMarksForTest();
+  });
+});
+
+describe('bootstrap pre-window path (261201 launch speed)', () => {
+  // bootstrap() must reach createMainWindow without yielding: any await there
+  // lets work queued at ready (the system-proxy undici import, ~80 ms here and
+  // far more on a cold Windows start) run in front of the window.
+  it('has no await between bootstrap_start and createMainWindow', () => {
+    const src = readFileSync(resolve(__dirname, 'index.ts'), 'utf-8');
+    const start = src.indexOf("markStartup('bootstrap_start');");
+    const end = src.indexOf('mainWindow = createMainWindow(', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const code = src
+      .slice(start, end)
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('//'))
+      .join('\n');
+    expect(code).not.toMatch(/\bawait\b/);
+    expect(code).toContain("markStartup('window_create_start');");
   });
 });
