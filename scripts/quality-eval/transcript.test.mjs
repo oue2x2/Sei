@@ -69,8 +69,8 @@ describe('loadSession (261014)', () => {
     ])
     const out = renderConvo(loadSession(d), [])
     const lines = out.split('\n')
-    expect(lines.filter((l) => l.includes('as she spoke')).length).toBe(2)
-    expect(lines[0]).toContain("what Sui's sensors showed her as she spoke: inventory oak_log×4; gather running")
+    expect(lines.filter((l) => l.includes('when Sui spoke')).length).toBe(2)
+    expect(lines[0]).toContain("what Sui's sensors showed when Sui spoke: inventory oak_log×4; gather running")
     expect(lines[1]).toContain('Sui says: got 4')
     expect(out).toContain('inventory oak_log×6; no action running')
   })
@@ -83,6 +83,6 @@ describe('loadSession (261014)', () => {
     ], [
       { kind: 'llm_turn', t: 5_000, calls: [{ name: 'say', input: { text: 'two logs' } }] },
     ], raw)
-    expect(renderConvo(loadSession(d), [])).toContain('as she spoke: inventory oak_log×2; gather running')
+    expect(renderConvo(loadSession(d), [])).toContain('when Sui spoke: inventory oak_log×2; gather running')
   })
 })

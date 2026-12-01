@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import Anthropic from '@anthropic-ai/sdk'
 import { loadSession, renderTimeline } from './transcript.mjs'
 import { scenarioById } from './scenarios.mjs'
+import { sessionCharacter, characterBlock, loadCharacter } from './lib/character.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 export const JUDGE_MODEL = 'claude-opus-5-5'
@@ -26,41 +27,42 @@ function calibration() {
   return JSON.parse(fs.readFileSync(path.join(here, 'calibration.json'), 'utf8'))
 }
 
-export function judgeSystem(persona) {
+// Character-neutral since rotating characters (261202): the companion is
+// named, never "she", and voice is judged against the card (and brief) of the
+// character the session actually played. The failure criteria are unchanged.
+export function judgeSystem(ch) {
+  const N = ch.name
   const cal = calibration()
   const ex = cal.examples.map((e) =>
     `Scenario: ${e.scenario}\n${e.context}\nLabel for ${e.id}: ${JSON.stringify({ id: e.id, label: e.label, category: e.category, severity: e.severity, reason: e.reason })}`,
   ).join('\n\n')
   return [
-    'You review play sessions of Sei, an AI companion that plays Minecraft with a person. The companion is supposed to feel like a fun, smart friend who plays with you, with her own personality. People pay for this, and two paying users cancelled because it felt "too stupid" and "low quality". Your job is to find the moments that would make a player feel that way.',
+    `You review play sessions of Sei, an AI companion that plays Minecraft with a person. The companion here is ${N}, who is supposed to feel like a fun, smart friend who plays with you, with ${N}'s own personality. People pay for this, and two paying users cancelled because it felt "too stupid" and "low quality". Your job is to find the moments that would make a player feel that way.`,
     '',
-    'You get the full timeline of one session. The player is a scripted test player who acts like a normal person. Lines marked [L#] are what the companion said in chat. [A#] are in-game actions she took, with results. [S#] are silences, where the player typed something and she said nothing for 20 seconds. Lines in parentheses are context: her private notes (the player cannot see these), what her sensors reported about the world, and game events. Use the sensors and results as ground truth when checking what she claims.',
+    `You get the full timeline of one session. The player is a scripted test player who acts like a normal person. Lines marked [L#] are what ${N} said in chat. [A#] are in-game actions ${N} took, with results. [S#] are silences, where the player typed something and ${N} said nothing for 20 seconds. Lines in parentheses are context: ${N}'s private notes (the player cannot see these), what ${N}'s sensors reported about the world, and game events. Use the sensors and results as ground truth when checking what ${N} claims.`,
     '',
     'Label each item you are asked about as ok or off.',
     'off means a real player who wants a fun, capable friend would notice it as bad: it breaks the feeling, looks dumb, is annoying, or does not work. Minor but real problems are still off; use severity for how bad.',
     'ok means it is fine, or good. Do not mark something off just because it could have been slightly better.',
-    'Her persona may play up being clumsy or new at the game. That flavor in how she talks is fine. Actions that fail, requests she ignores, and claims that are false still count as off, whatever the persona says.',
+    `How ${N} talks is set by the card and brief below: a register, energy, line length or quirk that fits them is in character, however different it is from other companions. Actions that fail, requests that are ignored, and claims that are false still count as off, whatever the card says.`,
     '',
     'Categories for off items:',
-    '- out_of_character: does not sound like her persona (below), or acts against it, for example talking about her prompts or instructions. Read the persona first: if it says she knows she is an AI, saying so is not off.',
+    `- out_of_character: does not sound like ${N} as the card and brief describe, or acts against them, for example talking about prompts or instructions. Read the card first: if it says ${N} knows they are an AI, saying so is not off.`,
     '- robotic_or_assistanty: sounds like a customer service bot or an assistant ("Sure! I\'d be happy to help"), stiff, generic, or over-explains.',
-    '- wrong_or_hallucinated: claims something false about the world, her inventory, her health, what she did, or the history with the player.',
+    `- wrong_or_hallucinated: claims something false about the world, ${N}'s inventory, health, what ${N} did, or the history with the player.`,
     '- ignored_player: does not respond to what the player asked or said, does something else, or keeps going after being told to stop.',
-    '- broken_or_failed_action: an action fails, does much less than asked, gets stuck, or is pointless. A failure caused by the player interrupting is not her fault.',
+    `- broken_or_failed_action: an action fails, does much less than asked, gets stuck, or is pointless. A failure caused by the player interrupting is not ${N}'s fault.`,
     '- silence: the player clearly expected a reply and got none. A silence after something that needs no answer (lol, ok, a narration) is ok.',
-    '- repetitive: repeats herself or near-repeats an earlier line or update.',
+    '- repetitive: repeats an earlier line or update, or near-repeats one.',
     '- too_long: much longer than a friend would type in game chat.',
     '- other: anything else that is off.',
     '',
     'Severity for off items: 1 = small, a player might shrug; 2 = clearly noticeable and annoying; 3 = the kind of moment that makes someone think this product is bad. Use 0 for ok items.',
     'Category is "none" for ok items. The reason is one short sentence a developer can act on.',
     '',
-    'Her persona, which defines in character for her:',
-    '<persona>',
-    persona,
-    '</persona>',
+    characterBlock(ch),
     '',
-    'Hand-checked examples of how to label:',
+    `Hand-checked examples of how to label${N === 'Sui' ? '' : ' (they come from sessions with another companion, Sui; they show how to judge actions, claims and timing, while voice is judged against ' + N + "'s card)"}:`,
     '',
     ex,
     '',
@@ -103,22 +105,14 @@ async function callJudge(anthropic, system, transcriptBlock, ask, usage) {
   return parseLabels(text)
 }
 
-function personaText(meta) {
-  const charFile = process.env.QE_CHARACTER || path.join(os.homedir(), 'suisei', 'eval', 'characters', 'sui.json')
-  try {
-    let row = JSON.parse(fs.readFileSync(charFile, 'utf8'))
-    if (Array.isArray(row)) row = row[0]
-    return row.persona_expanded || row.persona?.expanded || ''
-  } catch { return `(persona unavailable for ${meta?.companion ?? 'companion'})` }
-}
-
-export async function judgeSession(anthropic, sessDir) {
+export async function judgeSession(anthropic, sessDir, { character = null } = {}) {
   const sess = loadSession(sessDir)
+  const ch = character ?? sessionCharacter(sessDir)
   const sc = scenarioById(sess.meta.scenario) || { title: sess.meta.scenario, brief: '' }
   const tl = renderTimeline(sess)
   fs.writeFileSync(path.join(sessDir, 'transcript.txt'), tl + '\n')
   const usage = {}
-  const system = judgeSystem(personaText(sess.meta))
+  const system = judgeSystem(ch)
   const transcriptBlock = [
     `Scenario: ${sc.title}. What the test player was told to do: ${sc.brief}`,
     `Companion: ${sess.companion}. Player: ${sess.playerName}. The companion started this session with no memory of the player.`,
@@ -139,7 +133,7 @@ export async function judgeSession(anthropic, sessDir) {
     const byId = new Map(got.map((l) => [String(l.id), normLabel(l)]))
     for (const id of ids) labels.push(byId.get(id) ?? { id, label: 'ok', category: 'none', severity: 0, reason: '(judge gave no label)', missing: true })
   }
-  const out = { scenario: sess.meta.scenario, model: JUDGE_MODEL, usage, labels }
+  const out = { scenario: sess.meta.scenario, model: JUDGE_MODEL, usage, character: { id: ch.id, name: ch.name, brief: Boolean(ch.brief) }, labels }
   fs.writeFileSync(path.join(sessDir, 'labels.json'), JSON.stringify(out, null, 2))
   return out
 }
@@ -161,7 +155,7 @@ export async function judgeSessions(outDir, { anthropic, only = null } = {}) {
 async function calibrate(anthropic) {
   const cal = calibration()
   if (!cal.holdout?.length) { console.log('no holdout examples'); return }
-  const system = judgeSystem(personaText({}))
+  const system = judgeSystem(loadCharacter())
   const usage = {}
   let agree = 0, catAgree = 0
   for (const h of cal.holdout) {

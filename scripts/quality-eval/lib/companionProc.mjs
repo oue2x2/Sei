@@ -16,33 +16,35 @@ import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { readRow, mcName, defaultCharacterFile } from './character.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const harnessRepo = path.resolve(here, '..', '..', '..')
 const require = createRequire(path.join(harnessRepo, 'package.json'))
 
 export const KEY_FILE = process.env.QE_KEY_FILE || path.join(os.homedir(), '.sei-dev', 'anthropic-test-key')
-export const CHARACTER_FILE = process.env.QE_CHARACTER || path.join(os.homedir(), 'suisei', 'eval', 'characters', 'sui.json')
+export const CHARACTER_FILE = defaultCharacterFile()
 export const PLAYER = process.env.QE_PLAYER || 'Alex'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // QE_CHARACTER_BY_REPO: {repoDir: characterFile}, set by scorecard.mjs
 // --char-b so one arm of a compare plays a proposed card. Same username.
-function characterFor(botRepo) {
+export function characterFor(botRepo) {
   try {
     const map = JSON.parse(process.env.QE_CHARACTER_BY_REPO || '{}')
     return map[botRepo] || CHARACTER_FILE
   } catch { return CHARACTER_FILE }
 }
 
-export function companionName() {
-  let row = JSON.parse(fs.readFileSync(CHARACTER_FILE, 'utf8'))
-  if (Array.isArray(row)) row = row[0]
-  return row.username || 'Sui'
+/** In-game name of a character file (default: the anchor character). */
+export function companionName(file = CHARACTER_FILE) {
+  return mcName(readRow(file))
 }
 
-export async function startCompanion({ sessDir, mode = 'brain', botRepo = harnessRepo, port = Number(process.env.QE_MC_PORT || 25590), readyTimeoutMs = 120000, tag = 'qe' }) {
+// characterFile: play this card (rotating characters); else QE_CHARACTER_BY_REPO
+// / QE_CHARACTER / sui.json.
+export async function startCompanion({ sessDir, mode = 'brain', botRepo = harnessRepo, characterFile = null, port = Number(process.env.QE_MC_PORT || 25590), readyTimeoutMs = 120000, tag = 'qe' }) {
   fs.mkdirSync(sessDir, { recursive: true })
   const eventsPath = path.join(sessDir, 'companion.events.jsonl')
   fs.writeFileSync(eventsPath, '')
@@ -52,7 +54,7 @@ export async function startCompanion({ sessDir, mode = 'brain', botRepo = harnes
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
     LD_PRELOAD: process.env.QE_LD_PRELOAD ?? (fs.existsSync('/usr/lib/x86_64-linux-gnu/libstdc++.so.6') ? '/usr/lib/x86_64-linux-gnu/libstdc++.so.6' : ''),
-    QE_CHARACTER: characterFor(botRepo),
+    QE_CHARACTER: characterFile || characterFor(botRepo),
     QE_PORT: String(port),
     QE_PLAYER: PLAYER,
     QE_USERDATA: userDataDir,

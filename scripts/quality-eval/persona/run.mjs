@@ -17,6 +17,12 @@
 //     [--situations greeting,tease] [--concurrency 5]
 //     [--history <samples.jsonl> [--history-n 3]]
 //
+// Rotating user-made characters instead of the fixed five: pick a set first
+// (`node scripts/quality-eval/chars/pick.mjs --n 4 --exclude-ledger --purpose
+// persona` prints its dir), then pass that dir as --chars to run.mjs, judge.mjs
+// and report.mjs. The set's set.json lists the keys, so no --only is needed.
+// Rotating characters have no TICS entry, so the tic table is empty for them.
+//
 // --history replays a longer session before each situation: after the
 // greeting, N earlier exchanges of the same character and rep (the player's
 // line, if any, and what the character answered) are taken from another run's

@@ -4,7 +4,8 @@
 // and did until the next player line.
 import fs from 'node:fs'
 import path from 'node:path'
-import { startCompanion, companionName, PLAYER } from '../lib/companionProc.mjs'
+import { startCompanion, characterFor, PLAYER } from '../lib/companionProc.mjs'
+import { loadCharacter } from '../lib/character.mjs'
 import { cmds } from '../lib/server.mjs'
 import { walkTo, distTo, connectPlayer } from '../lib/player.mjs'
 import { arenaReset, playersReset } from './arena.mjs'
@@ -37,16 +38,25 @@ async function stageBody(bot, script) {
   await sleep(1000)
 }
 
-export async function runConvoSession(script, { rep, pbot, botRepo, outDir, ref = 'HEAD' }) {
-  const bot = companionName()
-  const sessDir = path.join(outDir, `${script.id}-${String(rep).padStart(2, '0')}${ref !== 'HEAD' ? `-${ref.replace(/[^\w.-]+/g, '_')}` : ''}`)
+/** A script line as the player types it: {name} is what they call the companion. */
+export function lineText(say, ch) {
+  return say.replaceAll('{name}', ch.callName || ch.botName.toLowerCase())
+}
+
+// characterFile: the card this session plays (rotating characters); the
+// default is the anchor (QE_CHARACTER / sui.json). `tag` lands in the session
+// dir name so sessions of different characters never collide.
+export async function runConvoSession(script, { rep, pbot, botRepo, outDir, ref = 'HEAD', characterFile = null, tag = '' }) {
+  const ch = loadCharacter(characterFile || characterFor(botRepo))
+  const bot = ch.botName
+  const sessDir = path.join(outDir, `${script.id}-${String(rep).padStart(2, '0')}${tag ? `-${tag}` : ''}${ref !== 'HEAD' ? `-${ref.replace(/[^\w.-]+/g, '_')}` : ''}`)
   fs.mkdirSync(sessDir, { recursive: true })
   const pPath = path.join(sessDir, 'player.events.jsonl')
   fs.writeFileSync(pPath, '')
   const rec = (ev) => fs.appendFileSync(pPath, JSON.stringify({ t: Date.now(), ...ev }) + '\n')
   await cmds([...arenaReset(), ...(script.world || [])])
   await stageBody(bot, script)
-  const comp = await startCompanion({ sessDir, mode: 'brain', botRepo, tag: `qe-${script.id}` })
+  const comp = await startCompanion({ sessDir, mode: 'brain', botRepo, characterFile: ch.file, tag: `qe-${script.id}` })
   const onMsg = (msg, position) => {
     if (position === 'chat') return
     const text = msg.toString()
@@ -62,8 +72,9 @@ export async function runConvoSession(script, { rep, pbot, botRepo, outDir, ref 
       if (ln.walkBefore) { rec({ kind: 'player_move', move: 'walk_away' }); await walkTo(pbot, ln.walkBefore, { timeoutMs: 15000 }) }
       if (ln.cmd) { await cmds(ln.cmd); for (const c of ln.cmd) rec({ kind: 'server_cmd', cmd: c }) }
       const tLine = Date.now()
-      pbot.chat(ln.say)
-      rec({ kind: 'player_say', text: ln.say, unit: `U${i + 1}`, needs: ln.needs })
+      const say = lineText(ln.say, ch)
+      pbot.chat(say)
+      rec({ kind: 'player_say', text: say, unit: `U${i + 1}`, needs: ln.needs })
       if (ln.walk) { rec({ kind: 'player_move', move: 'walk_away' }); walkTo(pbot, ln.walk, { timeoutMs: 20000 }).catch(() => {}) }
       if (ln.wait) { await sleep(ln.wait); continue }
       const max = ln.max ?? 20000, after = ln.after ?? 3000
@@ -84,7 +95,7 @@ export async function runConvoSession(script, { rep, pbot, botRepo, outDir, ref 
     await comp.stop().catch(() => {})
   }
   const minutes = Number(((Date.now() - t0wall) / 60000).toFixed(2))
-  fs.writeFileSync(path.join(sessDir, 'meta.json'), JSON.stringify({ scenario: script.id, title: script.title, kind: 'convo', minutes, rep, ref, player: PLAYER, companion: bot, usage: { player: {} } }, null, 2))
+  fs.writeFileSync(path.join(sessDir, 'meta.json'), JSON.stringify({ scenario: script.id, title: script.title, kind: 'convo', minutes, rep, ref, player: PLAYER, companion: bot, characterFile: ch.file, characterId: ch.id, usage: { player: {} } }, null, 2))
   return sessDir
 }
 
