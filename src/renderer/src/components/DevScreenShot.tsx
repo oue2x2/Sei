@@ -167,7 +167,7 @@ const CHARACTERS = [
   character(
     SUI,
     'Sui',
-    'A teasing, sunny gremlin who loves building ridiculous things in Minecraft, roasts you when you die to the same creeper twice, and always remembers what you were worried about last week.',
+    'A cute, warm AI who loves building things with you in Minecraft, cheers you on when the same creeper gets you twice, and always remembers what you were worried about last week.',
     suiArt,
     1,
   ),
