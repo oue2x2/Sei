@@ -2,6 +2,8 @@
 
 <img src="docs/readme/banner.jpg" alt="Sei: powerful and customizable AI companions for every game" width="960">
 
+<h3>All-in-one AI companion interface. Gaming, calling &amp; desktop avatars.</h3>
+
 <p>Sei (<a href="https://sei.gg">sei.gg</a>) is a desktop platform for building AI companions with their own personality, voice, look, and memory. They play games with you, join your calls, watch your screen, and with WorldLink they live in a room on your desktop wallpaper. Run them on Sei Cloud, your own AI account, or fully local.</p>
 
 [![Latest release](docs/readme/badge-release.svg)](https://github.com/sei-studio/sei/releases/latest) [![Platform](docs/readme/badge-platform.svg)](https://github.com/sei-studio/sei/releases/latest) [![License](docs/readme/badge-license.svg)](LICENSE) [![Discord](docs/readme/badge-discord.svg)](https://discord.gg/WQC4wmZRCw)
