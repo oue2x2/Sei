@@ -4,7 +4,7 @@
  * only move in whole steps, counted on absolute transcript positions.
  */
 import { describe, it, expect } from 'vitest';
-import { toMessages, voiceWindowStart } from './transcript';
+import { SAVED_NOTE, toMessages, voiceWindowStart } from './transcript';
 import type { ChatMessage } from '../../shared/ipc';
 
 /** A transcript of `n` alternating user/companion rows; row text = absolute position. */
@@ -169,5 +169,47 @@ describe('play row story', () => {
   it('reads the last lines when there is no recap, and nothing extra on an old row', () => {
     expect(String(toMessages([play({ lines: [{ who: 'player', text: 'night' }] })])[0].content)).toContain('The last things said in the game: Player: "night"');
     expect(String(toMessages([play({})])[0].content)).toMatch(/not a plan\.\]$/);
+  });
+});
+
+describe('saved-memory marker (pass 71)', () => {
+  const T0 = 1_700_000_000_000;
+  const row = (role: 'user' | 'companion', text: string, s: number): ChatMessage =>
+    ({ id: `${role}${s}`, role, text, ts: T0 + s * 1000 }) as ChatMessage;
+  const convo = [
+    row('user', 'failed my chem quiz', 0),
+    row('companion', 'oh no, that stings', 5),
+    row('user', 'how many bones are in the body', 90),
+    row('companion', '206 in adults', 95),
+    row('user', 'gotta go eat', 180),
+  ];
+
+  it('leads the next player message with the note when a save landed in between', () => {
+    const out = toMessages(convo, { memorySavedAt: [T0 + 7_000] });
+    expect(String(out[2].content).startsWith(`${SAVED_NOTE}\n[`)).toBe(true);
+    expect(String(out[2].content)).toContain('how many bones');
+    expect(out.filter((m) => String(m.content).includes(SAVED_NOTE))).toHaveLength(1);
+    // Roles still alternate: the note merges into the player's row.
+    expect(out.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+  });
+
+  it('writes one note for several saves in the same turn, none for saves outside the window', () => {
+    const out = toMessages(convo, { memorySavedAt: [T0 - 60_000, T0 + 95_500, T0 + 96_000, T0 + 500_000] });
+    const marked = out.map((m) => String(m.content).includes(SAVED_NOTE));
+    expect(marked).toEqual([false, false, false, false, true]);
+    expect(String(out[4].content).split(SAVED_NOTE)).toHaveLength(2);
+  });
+
+  it('renders past rows the same once a new save is appended (cache prefix holds)', () => {
+    const before = toMessages(convo.slice(0, 3), { memorySavedAt: [T0 + 7_000] });
+    const after = toMessages([...convo, row('companion', 'see ya', 185)], { memorySavedAt: [T0 + 7_000, T0 + 186_000] });
+    expect(after.slice(0, 3)).toEqual(before);
+  });
+
+  it('is off without stamps, and a save during a play session stays off the next player row', () => {
+    expect(JSON.stringify(toMessages(convo))).not.toContain(SAVED_NOTE);
+    const play = { id: 'p', role: 'system', text: 'You and Sui played Minecraft.', ts: T0 + 60_000, event: { kind: 'play' } } as unknown as ChatMessage;
+    const out = toMessages([...convo.slice(0, 2), play, ...convo.slice(2)], { memorySavedAt: [T0 + 30_000] });
+    expect(JSON.stringify(out)).not.toContain(SAVED_NOTE);
   });
 });

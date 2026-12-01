@@ -266,9 +266,16 @@ export const CHAT_MEMORY_CHECK =
  * Freezing effect". The same rule only in CHAT_BASELINE (block 0) did not move
  * it (scripts/search-qa/chat.qa.ts, 12 samples each). This frames the results
  * as notes she retells, not text she passes on. Static text, no cache miss.
+ * 261201 (pass 71): labelled "Search results:" rather than "Search check:".
+ * Read last on every turn, a "check" label (and any line about the choice to
+ * search) had the model report that choice in its reply when it answered from
+ * what it knew ("i know that one without looking it up"). The label and the
+ * CHAT_BASELINE search paragraph rewrite (answer when you know it, search in
+ * the same turn when you are not sure) took that from about 1 in 10 factual
+ * answers to 3 in 160 over five characters (Haiku 5.5, replayed turns).
  */
 export const CHAT_SEARCH_CHECK =
-  'Search check: what a search finds is notes for you, written in the style of the pages, not yours. ' +
+  'Search results: what a search finds is notes for you, written in the style of the pages, not yours. ' +
   'When you answer from them, retell the one or two facts that matter the way you would text a friend, in your usual voice and casing, short. ' +
   'Do not copy sentences or phrases from the pages, even short ones.';
 

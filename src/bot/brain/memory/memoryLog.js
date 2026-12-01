@@ -57,6 +57,22 @@ export function humanizeMemoryStamps(text) {
   )
 }
 
+/**
+ * When each entry in a MEMORY.md body was written, as epoch ms, in file
+ * order. Reads the stored UTC ISO stamps (before humanizeMemoryStamps), so
+ * call it on the raw text. 261201 (pass 71): the chat transcript uses these
+ * to show where in the conversation a note was saved (toMessages
+ * `memorySavedAt`).
+ */
+export function memoryEntryTimes(text) {
+  const out = []
+  for (const m of String(text ?? '').matchAll(/^- \[(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)\]/gm)) {
+    const at = Date.parse(m[1])
+    if (Number.isFinite(at)) out.push(at)
+  }
+  return out
+}
+
 // 261020: the section for memories written OUTSIDE a game world (texting in
 // the app, out-of-game calls, chess, Draw!, a screen share). MEMORY.md is
 // segmented by `## World N` headers, but those writers appended at the end of

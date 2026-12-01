@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { appendMemory, readMemoryForSeed, humanizeMemoryStamps, forgetMemory } from './memoryLog.js'
+import { appendMemory, readMemoryForSeed, humanizeMemoryStamps, forgetMemory, memoryEntryTimes } from './memoryLog.js'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -114,5 +114,14 @@ describe('forgetMemory matches the shown (humanized) entry', () => {
 
   it('does not match a quoted stamp that belongs to a different entry text', async () => {
     expect(await forgetMemory(file, `- [${localStamp(iso)}] they moved to berlin`)).toBe(0)
+  })
+})
+
+describe('memoryEntryTimes', () => {
+  it('reads the stored ISO stamps of entry lines only, in file order', () => {
+    const raw = '# Memory\n\n- [2026-07-11T09:23:45.000Z] a\n\n## World 1\n- [not a stamp] b\n- [2026-07-12T10:00:00.000Z] c\n'
+    expect(memoryEntryTimes(raw)).toEqual([Date.parse('2026-07-11T09:23:45.000Z'), Date.parse('2026-07-12T10:00:00.000Z')])
+    expect(memoryEntryTimes(humanizeMemoryStamps(raw))).toEqual([])
+    expect(memoryEntryTimes('')).toEqual([])
   })
 })
