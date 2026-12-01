@@ -14,7 +14,7 @@ const usd = (x) => `$${(x || 0).toFixed(2)}`
 const mins = (s) => (s == null ? 'n/a' : `${Math.round(s / 60)} min`)
 const title = (id) => MICRO.find((b) => b.id === id)?.title ?? id
 
-function scorecardSection(L, sc, rows) {
+function scorecardSection(L, sc, rows, charsList = null) {
   if (sc.index) {
     L.push(`**Quality index: ${f1(sc.index.value)}** (95% interval ${f1(sc.index.ci[0])} to ${f1(sc.index.ci[1])}; 0-100, higher is better; raw weighted mean ${f1(sc.index.raw ?? sc.index.value)}).`)
     L.push('')
@@ -76,6 +76,18 @@ function scorecardSection(L, sc, rows) {
       L.push('')
     }
   }
+  if (sc.byChar) {
+    L.push('## Per character')
+    L.push('')
+    L.push('Rotating user-made characters, each judged against its own card and brief. A fix counts only if it holds on each of them; the total is the pooled rate above.')
+    L.push('')
+    L.push('| character | temperament | convo sessions | convo off per line | 95% CI | free-play sessions | free-play off-rate (mean) |')
+    L.push('|---|---|---:|---:|---:|---:|---:|')
+    const temper = Object.fromEntries((charsList ?? []).map((c) => [c.short, c.temperament]))
+    for (const [k, c] of Object.entries(sc.byChar)) L.push(`| ${c.name} (${k}) | ${temper[k] ?? ''} | ${c.convo.sessions} | ${c.convo.n ? `${c.convo.k}/${c.convo.n} (${pc(c.convo.rate)})` : '-'} | ${c.convo.ci ? ci(c.convo.ci) : '-'} | ${c.freeplay.sessions} | ${pc(c.freeplay.mean)} |`)
+    L.push(`| **total** | | ${sc.convo?.perSession.length ?? 0} | ${sc.convo ? `${sc.convo.k}/${sc.convo.n} (${pc(sc.convo.rate)})` : '-'} | ${sc.convo ? ci(sc.convo.ci) : '-'} | ${sc.freeplay?.sessions.length ?? 0} | ${sc.freeplay ? pc(sc.freeplay.offRate.mean) : '-'} |`)
+    L.push('')
+  }
   if (sc.freeplay) {
     const f = sc.freeplay
     L.push('## Free play (LLM player)')
@@ -105,6 +117,15 @@ export function compareSection(L, { labelA, labelB, A, B, cmp, separateRuns = fa
   if (cmp.convo) L.push(`| scripted conversation off-rate | ${pc(cmp.convo.a)} | ${pc(cmp.convo.b)} | ${pp(cmp.convo.delta)} | ${ppci(cmp.convo.ci)} | ${cmp.convo.real ? '**real**' : ''} |`)
   if (cmp.freeplay) L.push(`| free-play off-rate | ${pc(cmp.freeplay.a)} | ${pc(cmp.freeplay.b)} | ${pp(cmp.freeplay.delta)} | ${ppci(cmp.freeplay.ci)} | ${cmp.freeplay.real ? '**real**' : ''} |`)
   L.push('')
+  if (cmp.byChar && Object.keys(cmp.byChar).length) {
+    L.push('Per character (same characters in both arms). A fix holds only if no character gets clearly worse:')
+    L.push('')
+    L.push('| character | convo off A | convo off B | delta (pp) | 95% CI | free-play off A | free-play off B | delta (pp) |')
+    L.push('|---|---:|---:|---:|---:|---:|---:|---:|')
+    for (const [k, c] of Object.entries(cmp.byChar)) L.push(`| ${c.name} (${k}) | ${pc(c.convo?.a)} | ${pc(c.convo?.b)} | ${c.convo ? pp(c.convo.delta) : '-'} | ${c.convo ? ppci(c.convo.ci) : '-'}${c.convo?.real ? ' **real**' : ''} | ${pc(c.freeplay?.a)} | ${pc(c.freeplay?.b)} | ${c.freeplay ? pp(c.freeplay.delta) : '-'} |`)
+    L.push('')
+  }
+  if (cmp.charsWarning) { L.push(`Note: ${cmp.charsWarning}.`); L.push('') }
   if (separateRuns) {
     L.push('These are two SEPARATE runs: conditions that drift over hours (API latency, box load) are not controlled and the intervals cover only within-run noise. Confirm a delta that matters with an interleaved `--compare <refA> <refB>`.')
     L.push('')
@@ -119,10 +140,17 @@ function costSection(L, config, byRef) {
   const ss = config.suiteSeconds || {}
   L.push('## Cost and time')
   L.push('')
-  L.push(`Companion (${COMPANION_MODEL}) ${usd(comp)}, free-play player (Haiku) ${usd(player)}, judge (Opus 5.5) ${usd(judge)}. **Total ${usd(total)}** (list prices from token usage).`)
+  const brief = config.chars?.briefCost || 0
+  L.push(`Companion (${COMPANION_MODEL}) ${usd(comp)}, free-play player (Haiku) ${usd(player)}, judge (Opus 5.5) ${usd(judge)}${config.chars?.mode === 'random' ? `, character briefs ${usd(brief)}` : ''}. **Total ${usd(total + brief)}** (list prices from token usage).`)
   L.push('')
   L.push(`Wall time ${mins(config.wallSeconds)}: micro ${mins(ss.micro)}, scripted conversations ${mins(ss.convo)}, free play ${mins(ss.freeplay)}, judge tail ${mins(ss.judgeTail)}.`)
   L.push('')
+}
+
+function charsLine(config) {
+  const c = config.chars
+  if (c?.mode !== 'random') return `${c?.anchor ?? 'Sui'} (fixed anchor card, \`--chars fixed\`)`
+  return `${c.n} random user-made characters (\`--chars random:${c.n}\`, seed ${c.seed}; ${c.chars.map((x) => `${x.name} ${x.short}`).join(', ')}) for conversations and free play, judged against each one's card + brief (${c.briefModel}); action benchmarks on the anchor card (${c.anchor ?? 'Sui'})`
 }
 
 export function writeScorecardReport(file, { config, byRef, cmp, rows }) {
@@ -130,14 +158,14 @@ export function writeScorecardReport(file, { config, byRef, cmp, rows }) {
   const refs = config.refs
   L.push(`# Companion quality scorecard: ${path.basename(path.dirname(file))}`)
   L.push('')
-  L.push(`Bot code: ${refs.map((r) => `${r.label === 'run' ? '' : `${r.label} = `}${r.ref} (${r.sha.slice(0, 9)})`).join(', ')}. ${config.quick ? 'Quick subset.' : (config.cfg?.suites?.length === 3 ? 'Full scorecard.' : `Partial run (suites: ${config.cfg?.suites?.join(', ')}).`)} Companion Sui on ${COMPANION_MODEL}; judge claude-opus-5-5.`)
+  L.push(`Bot code: ${refs.map((r) => `${r.label === 'run' ? '' : `${r.label} = `}${r.ref} (${r.sha.slice(0, 9)})`).join(', ')}. ${config.quick ? 'Quick subset.' : (config.cfg?.suites?.length === 3 ? 'Full scorecard.' : `Partial run (suites: ${config.cfg?.suites?.join(', ')}).`)} Companion ${charsLine(config)} on ${COMPANION_MODEL}; judge claude-opus-5-5.`)
   L.push('')
   L.push('How to read: every rate has a 95% interval. A change between two scorecards is real only if it falls outside the interval; use `--compare <refA> <refB>` (same worlds, scripts and seeds, interleaved) for a proper paired delta.')
   L.push('')
   if (cmp) compareSection(L, { labelA: `A (${refs[0].ref})`, labelB: `B (${refs[1].ref})`, A: byRef.A, B: byRef.B, cmp })
   for (const R of refs) {
     if (refs.length > 1) { L.push(`# ${R.label}: ${R.ref}`); L.push('') }
-    scorecardSection(L, byRef[R.label], rows.filter((r) => r.refLabel === R.label))
+    scorecardSection(L, byRef[R.label], rows.filter((r) => r.refLabel === R.label), config.chars?.chars)
   }
   costSection(L, config, byRef)
   L.push('Files: `results.jsonl` (every trial), `scorecard.json`, `micro/<bench>/<mode>-<rep>/` (result.json + companion logs), `convo/<script>-<rep>/` (transcript.txt, labels.json), `freeplay/<scenario>-<rep>/`.')

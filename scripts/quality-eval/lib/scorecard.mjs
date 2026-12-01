@@ -14,6 +14,19 @@ const DRAWS = 4000
 
 const r1 = (x) => Math.round(x * 10) / 10
 
+/** Parse --chars: { mode: 'fixed' } or { mode: 'random', n }. */
+export function parseChars(v) {
+  if (!v || v === 'fixed') return { mode: 'fixed' }
+  const m = /^random(?::(\d+))?$/.exec(v)
+  if (!m) throw new Error(`--chars must be fixed or random:N, got ${v}`)
+  return { mode: 'random', n: Math.max(1, Number(m[1] ?? 3)) }
+}
+
+/** Latin-square slot: rep (1-based) x script/scenario index -> character. */
+export function charForSlot(chars, rep, idx) {
+  return chars.length ? chars[(rep - 1 + idx) % chars.length] : null
+}
+
 function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')) } catch { return null } }
 
 export function computeScorecard(rows, { seed = 7 } = {}) {
@@ -91,9 +104,39 @@ export function computeScorecard(rows, { seed = 7 } = {}) {
     }
   }
 
+  sc.byChar = byCharacter(rows)
   sc.index = indexOf(sc, seed)
   sc.cost.total = sc.cost.companion + sc.cost.judge + sc.cost.player
   return sc
+}
+
+/**
+ * Per-character off-rates (rotating characters): scripted-conversation off
+ * per player line with a Wilson interval, free-play mean off-rate per session.
+ * Null when no row names a character (--chars fixed).
+ */
+export function byCharacter(rows) {
+  const out = {}
+  for (const r of rows) {
+    if (!r.char?.short || !r.labels) continue
+    const c = (out[r.char.short] ??= { name: r.char.name, convo: { k: 0, n: 0, sessions: 0 }, freeplay: { rates: [], sessions: 0 } })
+    if (r.suite === 'convo') {
+      const L = r.labels.labels.filter((l) => l.by !== 'missing')
+      c.convo.k += L.filter((l) => l.label === 'off').length
+      c.convo.n += L.length
+      c.convo.sessions++
+    } else if (r.suite === 'freeplay') {
+      const L = r.labels.labels
+      if (L.length) c.freeplay.rates.push(L.filter((l) => l.label === 'off').length / L.length)
+      c.freeplay.sessions++
+    }
+  }
+  for (const c of Object.values(out)) {
+    c.convo.rate = c.convo.n ? c.convo.k / c.convo.n : null
+    c.convo.ci = c.convo.n ? wilson(c.convo.k, c.convo.n) : null
+    c.freeplay.mean = c.freeplay.rates.length ? mean(c.freeplay.rates) : null
+  }
+  return Object.keys(out).length ? out : null
 }
 
 // One simulated draw of each component; null when the scorecard lacks it.
@@ -177,6 +220,22 @@ export function compareScorecards(A, B, { seed = 11 } = {}) {
     const d = mean(xb) - mean(xa)
     const ci = [d - 2.78 * se, d + 2.78 * se] // t(4 df): few sessions, so wide on purpose
     out.freeplay = { a: mean(xa), b: mean(xb), delta: d, ci, real: ci[0] > 0 || ci[1] < 0 }
+  }
+  // Per character (paired: both arms played the same characters). A fix
+  // counts only if it holds on each of them, not just on the pooled rate.
+  if (A.byChar && B.byChar) {
+    out.byChar = {}
+    for (const [k, a] of Object.entries(A.byChar)) {
+      const b = B.byChar[k]
+      if (!b) continue
+      const row = { name: a.name }
+      if (a.convo.n && b.convo.n) {
+        const ci = newcombe(a.convo.k, a.convo.n, b.convo.k, b.convo.n)
+        row.convo = { a: a.convo.rate, b: b.convo.rate, delta: b.convo.rate - a.convo.rate, ci, real: ci[0] > 0 || ci[1] < 0 }
+      }
+      if (a.freeplay.mean != null && b.freeplay.mean != null) row.freeplay = { a: a.freeplay.mean, b: b.freeplay.mean, delta: b.freeplay.mean - a.freeplay.mean }
+      out.byChar[k] = row
+    }
   }
   if (A.index && B.index) {
     // Same components on both sides, or the index is not comparable.

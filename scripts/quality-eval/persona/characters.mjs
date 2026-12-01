@@ -33,7 +33,14 @@ function mcName(row) {
   return s.length >= 3 ? s : `${s}_sei`.slice(0, 16)
 }
 
-export function loadCharacters(dir, keys = DEFAULT_CHARS) {
+// A rotating set dir (chars/pick.mjs: set.json + <short_id>.json) lists its
+// own keys, so `--chars <set dir>` runs the persona eval on those user-made
+// characters with no --only. Any other dir defaults to the fixed five.
+export function defaultKeys(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'set.json'), 'utf8')).chars.map((c) => c.short) } catch { return DEFAULT_CHARS }
+}
+
+export function loadCharacters(dir, keys = defaultKeys(dir)) {
   return keys.map((key) => {
     let row = JSON.parse(fs.readFileSync(path.join(dir, `${key}.json`), 'utf8'))
     if (Array.isArray(row)) row = row[0]

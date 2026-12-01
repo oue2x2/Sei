@@ -196,6 +196,7 @@ The detailed notes for each area live in `docs/agents/`. This file stays short s
 | [`docs/agents/party-slots.md`](docs/agents/party-slots.md) | Party cap (4 slots), the Free a slot hint on every party-full surface, its analytics |
 | [`docs/agents/playtime.md`](docs/agents/playtime.md) | Playtime page: Sei / ChatGPT / My keys tabs, switching, usage ledger and spend alert, Sei voices on the ChatGPT plan, analytics |
 | [`docs/agents/build-release.md`](docs/agents/build-release.md) | Build and release: CI, signing, notarization, feeds, rollout |
+| [`scripts/quality-eval/README.md`](scripts/quality-eval/README.md) | Companion quality evals: scorecard, rotating user characters (verify fixes on characters they were not tuned on), judges |
 
 ## Directory map
 
