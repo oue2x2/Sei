@@ -228,8 +228,33 @@ export type ChatgptSignInFailure =
   | 'region_unsupported';
 
 export type ChatgptSignInResult =
-  | { ok: true; status: ChatgptStatus; planEnabled: boolean }
-  | { ok: false; reason: ChatgptSignInFailure; message?: string };
+  | {
+      ok: true;
+      status: ChatgptStatus;
+      planEnabled: boolean;
+      /** 261123: connected only after the issued-client retry (first code refused). */
+      retriedIssuedClient?: true;
+      /** 261130 (T588): connectPlan only, see the failure's `via`. */
+      via?: 'account_link' | 'plain';
+    }
+  | {
+      ok: false;
+      reason: ChatgptSignInFailure;
+      message?: string;
+      /** 261123: the issued-client retry ran and this is its failure. */
+      retriedIssuedClient?: true;
+      /**
+       * 261130 (T588): shape-only class of the token endpoint's
+       * error_description (`grantHintOf`), for logs and analytics.
+       */
+      grantHint?: string;
+      /** 261130 (T588): the refused first round's grantHint, when the issued-client retry ran. */
+      firstGrantHint?: string;
+      /** 261130 (T588): connectPlan only, whether the account-link path ran ('plain' = no Sei session or no proxy). */
+      via?: 'account_link' | 'plain';
+    };
+
+export type ChatgptSignInFailed = Extract<ChatgptSignInResult, { ok: false }>;
 
 export interface ChatgptSignOutResult {
   ok: true;

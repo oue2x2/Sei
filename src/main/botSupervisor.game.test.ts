@@ -128,6 +128,9 @@ function makeSupervisor(sendStatus = vi.fn()) {
       getSkinServerBaseUrl: () => 'http://127.0.0.1:5000',
       cloudOverLimit: vi.fn(async () => false),
       emitHardStop: vi.fn(),
+      // The missing-target cases assert the error itself (the wait is in
+      // botSupervisor.worldWait.test.ts).
+      worldWaitMs: 0,
     }),
   };
 }

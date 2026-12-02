@@ -25,7 +25,7 @@ import { useUiStore } from '../lib/stores/useUiStore';
 import { useChatStore } from '../lib/stores/useChatStore';
 import { useAuthStore } from '../lib/stores/useAuthStore';
 import { useDataStore } from '../lib/stores/useDataStore';
-import { applyTheme, resolvedScheme, type ThemeMode, type ThemeName } from '../lib/theme';
+import { applyTheme, rememberBootTheme, resolvedScheme, type ThemeMode, type ThemeName } from '../lib/theme';
 import { Button } from '../components/Button';
 import { Seg } from '../components/Seg';
 import { Toggle } from '../components/Toggle';
@@ -46,11 +46,14 @@ import type { AvatarMode, UserConfig } from '@shared/characterSchema';
 import styles from './SettingsScreen.module.css';
 import { GamesSettingsGroup } from '../components/settings/GamesSettingsGroup';
 import { SearchSettingsSection } from '../components/settings/SearchSettingsSection';
+import { MicSettingsGroup } from '../components/settings/MicSettingsGroup';
 import { LocalImportRow } from '../components/settings/LocalImportRow';
 import { ChatgptLinkRow } from '../components/settings/ChatgptLinkRow';
 import { FacepackDevRow } from '../components/settings/FacepackDevRow';
 import { ExperimentalUpdatesRow } from '../components/settings/ExperimentalUpdatesRow';
 import { OpenAtLoginRow } from '../components/settings/OpenAtLoginRow';
+import { ClipThatRow } from '../components/settings/ClipThatRow';
+import { clipFpsOf, DEFAULT_CLIP_FPS, type ClipFps } from '@shared/backseatIpc';
 import { UI_LANGUAGES, UI_LANGUAGE_NATIVE_NAMES, isUiLanguage } from '@shared/uiLanguage';
 import { userFacingError } from '../lib/errors';
 
@@ -266,6 +269,7 @@ export function SettingsScreen(): React.ReactElement {
     if (mode === themeMode) return;
     setThemeMode(mode);
     applyTheme(mode);
+    rememberBootTheme(mode);
     if (cfg) {
       const updated: UserConfig = { ...cfg, theme_mode: mode };
       try {
@@ -382,6 +386,40 @@ export function SettingsScreen(): React.ReactElement {
       // eslint-disable-next-line no-console
       console.error('[SettingsScreen] saveConfig (call_captions) failed', err);
       setCallCaptions(!next);
+    }
+  };
+
+  // Clip That (261123, default OFF): the rolling clip recorders while sharing.
+  // Read from cfg at the next share start (captureController / backseatService),
+  // so there is no live store to update. Turning it on picks the default rate
+  // unless one was chosen before.
+  const onSaveClipThat = async (patch: { clip_that?: boolean; clip_fps?: ClipFps }): Promise<void> => {
+    if (!cfg) return;
+    const prev = cfg;
+    const updated: UserConfig = { ...cfg, ...patch };
+    setCfg(updated);
+    try {
+      await sei.saveConfig(updated);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[SettingsScreen] saveConfig (clip_that) failed', err);
+      setCfg(prev);
+    }
+  };
+
+  // Microphone (261127): input device + sensitivity. Optimistic like Clip
+  // That; a failed save rolls the row back.
+  const onSaveMic = async (patch: { mic_device_id?: string; mic_sensitivity?: number }): Promise<void> => {
+    if (!cfg) return;
+    const prev = cfg;
+    const updated: UserConfig = { ...cfg, ...patch };
+    setCfg(updated);
+    try {
+      await sei.saveConfig(updated);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[SettingsScreen] saveConfig (mic) failed', err);
+      setCfg(prev);
     }
   };
 
@@ -647,7 +685,7 @@ export function SettingsScreen(): React.ReactElement {
           <h3 className={styles.groupTitle}>{t('AI') /* >AI< */}</h3>
           <div className={styles.row} data-testid="settings-open-playtime">
             <span className={styles.label}>{t('Brain, voice and plan')}</span>
-            <Button kind="ghost" size="sm" onClick={() => navigate({ kind: 'credits' })}>
+            <Button kind="ghost" size="sm" onClick={() => navigate({ kind: 'credits', from: 'settings' })}>
               {t('Open Playtime')}
             </Button>
           </div>
@@ -932,7 +970,21 @@ export function SettingsScreen(): React.ReactElement {
               onChange={() => void onToggleConvoStarters()}
             />
           </div>
+          {/* Clip That (261123): off by default; see ClipThatRow. */}
+          <ClipThatRow
+            on={cfg?.clip_that === true}
+            fps={cfg ? clipFpsOf(cfg.clip_fps) : DEFAULT_CLIP_FPS}
+            onToggle={(next) => void onSaveClipThat({ clip_that: next })}
+            onFps={(next) => void onSaveClipThat({ clip_fps: next })}
+          />
         </div>
+
+        {/* ── Microphone (261127): device, live level, sensitivity ── */}
+        <MicSettingsGroup
+          deviceId={cfg?.mic_device_id}
+          sensitivity={cfg?.mic_sensitivity}
+          onSave={(patch) => void onSaveMic(patch)}
+        />
 
         {/* ── About ───────────────────────────────────────────── */}
         <div className={styles.group}>

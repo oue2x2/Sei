@@ -59,14 +59,21 @@ onboarding grass field); everyone else's backdrop is their own art.
   is regenerated or dropped. THREE layers keep a scene bug from muting a call:
   `CallScene`'s timer backs up its own `transitionend`, `CallSceneHost` drops
   the hold on error/idle/unmount, and `setIntroHold(true)` arms an
-  `INTRO_HOLD_CAP_MS` (8s) auto-release.
+  `INTRO_HOLD_CAP_MS` (8s) auto-release. Since 261128 (T571) the held lines'
+  TTS is requested as soon as the call is live (and for a line that lands
+  during the walk, as it lands), so she speaks the moment she arrives instead
+  of one synthesis later; the hold still decides WHEN the line is queued.
 - **No scene? The character's art,** full-bleed, painted `cover` and draggable
   vertically (`CallBackdrop` + the pure maths in `lib/callBackdrop.ts`). One
   `cover` rule covers both pane shapes: on a wide window a portrait is
   width-driven and overflows vertically (the "fit to width, drag up and down"
   case), and in a narrow split column it flips to height-driven and simply
   fills instead of letterboxing. Drag maps px→`background-position-y` % through
-  the real overflow so the art tracks the cursor 1:1. Characters with no
+  the real overflow so the art tracks the cursor 1:1. The starting position
+  is `initialBackdropPosition` (261130): the tiles' 18% where it crops
+  little, capped so at most 1% of the art's height goes off the top
+  (a fixed 18% on a wide window cut a tall portrait through the forehead);
+  it re-frames on resize until the player drags. Characters with no
   uploaded art fall back to their procedural portrait as pixelated wallpaper.
 - **Group calls never get a scene** (a scene stages ONE actor): they always get
   split art, one equal column per participant, with the non-speaker dimmed

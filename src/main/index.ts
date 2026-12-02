@@ -28,6 +28,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeSplashWindow, createMainWindow, createSplashWindow } from './windowChrome';
 import { launchSplashStatus, msSinceProcessStart } from './splashPage';
+import {
+  IPC_READY_SLOW_EVENT,
+  IPC_READY_SLOW_MS,
+  ipcReadySlowProps,
+  markStartup,
+  startupMarkProps,
+} from './startupMarks';
 import { registerIpcHandlers, emitCreditsHardStop } from './ipc';
 import { installCapNotices } from './capNotices';
 import { registerFacepackIpc } from './facepack/facepackIpc';
@@ -44,6 +51,7 @@ import { reportOnboardingAbandoned } from './onboardingFunnel';
 import { initCrashReporting, appOpenedCrashProps, markStartFailed } from './crashReporting';
 import { installMainSystemProxy } from './systemProxy';
 import { notePreGateFailure, clearSummonBlock, clearSummonBlocksOfClass } from './summonGuard';
+import { WORLD_NOT_OPEN_CLASSES, worldWaitBucket } from './worldWait';
 import { createBotSupervisor, SUMMON_CANCELLED } from './botSupervisor';
 import { registerGameModule, getGameModule, listGameModules } from './games';
 import { createMinecraftGameModule } from './games/minecraft';
@@ -52,10 +60,11 @@ import { createStardewGameModule } from './games/stardew';
 import type { GameId, WorldState, WorldStates } from '../shared/gameIpc';
 import { isCallActive, wasCallRecentlyActive, activeCallIds, clearAllCalls, liveCallsNow } from './voice/callState';
 import { initCallOverlay, closeCallOverlay } from './callOverlay';
-import { trackScopedWrite, isAccountTeardownActive } from './profile/scopeBarrier';
+import { trackScopedWrite, drainScopedWrites, isAccountTeardownActive, isScopeSwitchPending, onScopeSwitchStart } from './profile/scopeBarrier';
 import { sessionEndProps, isSessionFailure, type SessionEndProps } from './sessionEnd';
 import { consumeGoodbye, gameEndHookProps, callEndHookProps, goodbyePlanPlace } from './sessionGoodbye';
 import { callInterruptProps } from '../shared/callInterrupts';
+import { callConnectProps } from '../shared/callConnect';
 import { endCallsForAccountSwitch } from './voice/accountSwitchCalls';
 import { gameEndRoute, mainClosedCallRoute } from './nextStepReach';
 import type { GoodbyeNote } from './sessionGoodbye';
@@ -66,9 +75,12 @@ import {
   reportGoodbyePlanSaved,
   reportNextStepNotRun,
   startPlayerEndNextStep,
+  startSessionEnd,
   takeSessionDigest,
   yieldToNewSession,
+  type SessionDigest,
 } from './playerEndNextStep';
+import { awaitRecap, playRecapProps, releaseRecapWaitsForQuit, type RecapWait } from './playRecap';
 import { bindHomeNextStepNotifier, consumeNextStep, noteHomeNextStepChanged, readPendingPlan, tagLatestPlan } from './homeNextStep';
 import { readPlayerLineNames } from './playerLineNames';
 import {
@@ -80,7 +92,7 @@ import {
   refreshQuitDigest,
   runPendingQuitNextSteps,
 } from './quitNextStep';
-import { formatPlayDuration, playSummaryText } from './chat/playSummary';
+import { buildPlayRow, formatPlayDuration } from './chat/playSummary';
 import { flushUpdatePushes, handOffUpdatesToMigration, isUpdateReadyToInstall } from './updater';
 import {
   markProfileScopeReady,
@@ -93,6 +105,7 @@ import {
   takeSafeModeReport,
 } from './bootContext';
 import { applyPendingAtLaunch, updateSplashStatusForLaunch } from './velopackUpdater';
+import { handOffRepairAtLaunch, takeRepairReports } from './velopackRepair';
 import { initNotices, refreshNotices } from './notices';
 import { installPopupFrameGuards } from './popupFrameGuards';
 import { createSkinServer, SKIN_SERVER_DEV_PORT } from './skinServer';
@@ -202,6 +215,15 @@ let loopbackAuthServer: { url: string; stop: () => Promise<void> } | null = null
 
 /** How long after the page loads held updater pushes wait for the ready ping. */
 const UPDATE_PUSH_FALLBACK_MS = 15_000;
+
+// 261123 launch speed: the main window is created before the IPC handlers are
+// registered, and its preload holds every renderer call until this answers
+// (preload/mainReadyGate.ts). Opened right after registerIpcHandlers.
+let openIpcGate: () => void = () => {};
+const ipcGate = new Promise<void>((resolve) => {
+  openIpcGate = resolve;
+});
+ipcMain.handle(IpcChannel.app.ipcReady, () => ipcGate);
 
 function preloadPath(): string {
   // electron-vite outputs preload to dist/preload/index.cjs relative to dist/main/index.js.
@@ -320,6 +342,24 @@ function openFromSeilink(channel: string, payload: unknown): 'focused' | 'reopen
 }
 
 /**
+ * A bootstrap() that threw, from the launch or from a Dock reopen before it
+ * ran (261123 review: the reopen used to only log, which left the early
+ * window on its splash with every IPC call queued for good).
+ */
+function onBootstrapFailed(err: unknown): void {
+  logger.error(`bootstrap failed: ${(err as Error)?.message ?? String(err)}`);
+  openIpcGate();
+  markProfileScopeReady();
+  // A failed start, not a clean quit (crashReporting.ts). Before the
+  // boot guard: in a packaged build it relaunches Sei at once.
+  markStartFailed();
+  // Packaged: counted, and Sei starts again (safe mode after two in a
+  // row). Dev: logged only, then exit as before.
+  reportStartupFailure('bootstrap', err);
+  app.exit(1);
+}
+
+/**
  * macOS: the last window was closed and Sei kept running; the Dock icon or a
  * click on her desktop room asks for a window again. Before the first
  * bootstrap that is bootstrap(). After it, ONLY the window is made again:
@@ -331,7 +371,7 @@ function openFromSeilink(channel: string, payload: unknown): 'focused' | 'reopen
  */
 function openMainWindowAgain(): void {
   if (!bootstrapStarted) {
-    bootstrap().catch((err) => logger.error(`bootstrap failed: ${(err as Error).message}`));
+    bootstrap().catch(onBootstrapFailed);
     return;
   }
   // Still booting: bootstrap makes the window (and the pending SeiLink open waits for it).
@@ -470,12 +510,7 @@ function wireMainWindowEvents(win: BrowserWindow): void {
   });
   // Replay latest LAN state on did-finish-load so freshly-loaded renderer is in sync.
   win.webContents.on('did-finish-load', () => {
-    if (!win.isDestroyed()) {
-      win.webContents.send(IpcChannel.lan.state, latestLanState);
-      for (const mod of listGameModules()) {
-        win.webContents.send(IpcChannel.world.state, mod.getWorldState());
-      }
-    }
+    replayWorldStates(win);
     // Updater pushes are held until the app UI says it is listening
     // (app:renderer-ready, boot.ts). Deliver them anyway if it never does.
     setTimeout(() => flushUpdatePushes(), UPDATE_PUSH_FALLBACK_MS).unref?.();
@@ -493,6 +528,15 @@ function wireMainWindowEvents(win: BrowserWindow): void {
     // -3 = ERR_ABORTED (a navigation replaced by another), not a failure.
     if (isMainFrame && errorCode !== -3) reportStartupFailure('renderer_load_failed');
   });
+}
+
+/** The latest LAN and world states, to a renderer that may have missed their pushes. */
+function replayWorldStates(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  win.webContents.send(IpcChannel.lan.state, latestLanState);
+  for (const mod of listGameModules()) {
+    win.webContents.send(IpcChannel.world.state, mod.getWorldState());
+  }
 }
 
 function broadcastLan(state: LanState): void {
@@ -599,7 +643,16 @@ const pendingBootProps = new Map<string, Record<string, number | string | null>>
 
 /** Post the "You and <name> played <game> for <duration>" system row, then
  *  fire the rolling-summary fold like every other game surface does. */
-async function emitPlaySession(characterId: string, durationMs: number, game: GameId): Promise<void> {
+async function emitPlaySession(
+  characterId: string,
+  durationMs: number,
+  game: GameId,
+  // 261113 (v0.7 D1): what happened in the session. The row waits for the
+  // session end's recap when one is coming (playRecap.ts), else carries the
+  // digest's last lines (playSummary.ts playStory).
+  story: { digest?: SessionDigest | null; recap?: Promise<RecapWait> } = {},
+): Promise<void> {
+  const wait: RecapWait = story.recap ? await story.recap : { recap: null, outcome: 'not_run' };
   let name = 'your companion';
   let rowLanguage: 'zh' | undefined;
   let personaExpanded: string | undefined;
@@ -618,13 +671,23 @@ async function emitPlaySession(characterId: string, durationMs: number, game: Ga
   }
   // The game's proper name comes from its module (Minecraft: 'Minecraft').
   const gameName = getGameModule(game)?.displayName ?? (game === 'minecraft' ? 'Minecraft' : game);
-  await appendChatMessage(characterId, {
-    id: randomUUID(),
-    role: 'system',
-    text: playSummaryText(name, gameName, durationMs, rowLanguage),
-    ts: Date.now(),
-    event: { kind: 'play', game, durationMs },
+  const row = buildPlayRow({
+    name,
+    gameName,
+    game,
+    durationMs,
+    language: rowLanguage,
+    recap: wait.recap,
+    lines: story.digest?.lines ?? null,
   });
+  // Stamped when it is written, not when the session ended (261123, review):
+  // a chat line sent during the recap wait is already in the file, and the
+  // transcript is append-only, so the row goes after it with a later ts. The
+  // file order and the ts order then agree, which the fold's play-row marker
+  // relies on (continuityCore.ts playFoldedTs). The row can read up to
+  // RECAP_WAIT_MS after a line the player sent once the game had closed.
+  await appendChatMessage(characterId, { id: randomUUID(), ...row, ts: Date.now() });
+  capture('play_recap', playRecapProps({ characterId, game, event: row.event, checkOutcome: wait.outcome, facts: wait.facts, recapSaved: wait.recapSaved }));
   // Continuity OUT (CLAUDE.md contract): chess/draw/backseat fold after their
   // play row; the bot session was the one surface that never did, so its rows
   // only reached the rolling summary on the chat surface's next fold.
@@ -720,9 +783,6 @@ function closePlaySession(id: string, end: SessionEndProps, failed: boolean): vo
   playStartedAt.delete(id);
   const durationMs = Date.now() - started.at;
   const durationS = Math.round(durationMs / 1000);
-  // Tracked (260926): an account switch stops the bots and then drains
-  // this, so the row lands in the outgoing account's transcript.
-  void trackScopedWrite(emitPlaySession(id, durationMs, started.game)).catch(() => {});
   // 261011: Minecraft per-action outcome telemetry. This function runs once
   // per live session for every end path (stop, quit(), kick/error, crash exit,
   // app quit, account switch), so mc_session_actions goes out exactly once;
@@ -786,9 +846,12 @@ function closePlaySession(id: string, end: SessionEndProps, failed: boolean): vo
   // set up a next session. One small background check after teardown decides
   // if there is a plan worth saving (playerEndNextStep.ts). Fire and forget:
   // it never delays this close, the bot's exit or the next summon.
+  // 261113 (v0.7 D1): the same call also writes the session's recap, and the
+  // play row waits for it (bounded, playRecap.ts) so it carries what happened.
+  let recap: Promise<RecapWait> | undefined;
   if (route.kind === 'check') {
     const gameName = getGameModule(started.game)?.displayName ?? started.game;
-    void startPlayerEndNextStep({
+    const ended = startSessionEnd({
       characterId: id,
       surface: 'game',
       game: started.game,
@@ -797,8 +860,14 @@ function closePlaySession(id: string, end: SessionEndProps, failed: boolean): vo
       lines: digest?.lines ?? [],
       playerLines: digest?.playerLines ?? 0,
       goalsGame: started.game,
-    }).catch(() => {});
+      recap: true,
+    });
+    recap = awaitRecap(ended, { onSwitch: onScopeSwitchStart, switchPending: isScopeSwitchPending });
   }
+  // Tracked (260926): an account switch stops the bots and then drains
+  // this, so the row lands in the outgoing account's transcript. Registered
+  // here, in the same tick as before, even when it waits for the recap.
+  void trackScopedWrite(emitPlaySession(id, durationMs, started.game, { digest, recap })).catch(() => {});
 }
 
 /**
@@ -934,6 +1003,13 @@ function broadcastStatus(status: BotStatus): void {
           : {};
       capture('character_summoned', { character_id: id, game, ...bootProps, ...hostProps });
     }
+  } else if (status.kind === 'connecting' && status.stage === 'waiting_world' && playStartedAt.has(id)) {
+    // 261130 world wait: the live session's world closed and the companion is
+    // waiting to rejoin. That session is over (the rejoin is a new one), but
+    // it did not fail: no bot_session_failed, reason world_closed.
+    closePlaySession(id, { reason: 'world_closed', rejoin_wait: true }, false);
+    mcSessionReporter.settled(id);
+    takeSessionDigest(id);
   } else if (status.kind === 'error' || status.kind === 'idle') {
     closePlaySession(id, sessionEndProps(status, { accountTeardown: isAccountTeardownActive() }), isSessionFailure(status));
     // 261011: a summon that never went live leaves no session to report; drop
@@ -1006,6 +1082,11 @@ function getLanMotd(): string | null {
 
 /** Upper bound on ending the game surfaces at quit (their rows hit the disk). */
 const QUIT_SURFACE_END_TIMEOUT_MS = 1500;
+/**
+ * 261123 (review): how long a quit waits for tracked writes (a game's play
+ * row, released from its recap wait first) before the analytics flush.
+ */
+const QUIT_WRITE_DRAIN_MS = 1500;
 
 /**
  * End chess, Draw! and backseat for a quit so each sends its `_ended` event
@@ -1041,12 +1122,35 @@ function noteStartupWindowShown(win: BrowserWindow): void {
     capture('app_window_shown', {
       startup_ms: msSinceProcessStart(Date.now(), creationTime, process.uptime()),
       update_screen: updateScreen,
+      // 261123: per-phase marks, ms since process start (startupMarks.ts).
+      ...startupMarkProps(),
     });
+  });
+}
+
+/**
+ * 261123 review: the window shows while bootstrap runs, with every renderer
+ * IPC call held until ipc_ready. A launch still without it a minute after the
+ * window showed is hung behind the splash: say so in the log and send one
+ * shape-only event (held in analytics' pre-init queue until init runs).
+ */
+function watchIpcReadyAfterShow(win: BrowserWindow): void {
+  win.once('show', () => {
+    const timer = setTimeout(() => {
+      const props = ipcReadySlowProps();
+      if (!props) return;
+      logger.warn(
+        `startup: IPC handlers still not ready ${Math.round(IPC_READY_SLOW_MS / 1000)}s after the window showed (last phase: ${String(props.last_phase)})`,
+      );
+      capture(IPC_READY_SLOW_EVENT, props);
+    }, IPC_READY_SLOW_MS);
+    timer.unref?.();
   });
 }
 
 async function bootstrap(): Promise<void> {
   bootstrapStarted = true;
+  markStartup('bootstrap_start');
   // 0-pre. Install marker (260926). MUST be the first thing bootstrap does:
   //        it tells a fresh install from an existing one by probing for Sei
   //        state under userData, which every later step starts creating. The
@@ -1075,6 +1179,103 @@ async function bootstrap(): Promise<void> {
     setStorageAdapter(createSessionStorageAdapter());
   }
 
+  // 261123 launch speed: the window is made here, before the scope, the
+  // migrations and the services below, so the renderer bundle loads while
+  // they run (it used to start only after them). The preload holds every
+  // renderer call until registerIpcHandlers has run (app:ipc-ready,
+  // preload/mainReadyGate.ts), so nothing reads data before the migrations
+  // or calls a handler that does not exist yet. Nothing in this block reads
+  // per-profile data.
+  // 1c. Microphone permission (voice calls, 260707). Electron's default
+  //     permission handler DENIES `media` requests in a packaged app, so
+  //     getUserMedia in the renderer would reject before macOS TCC is ever
+  //     consulted. Grant mic (and the check) for our own renderer content.
+  //     Pairs with the NSMicrophoneUsageDescription + audio-input entitlement
+  //     in the packaged build (see electron-builder.yml /
+  //     build/entitlements.mac.plist).
+  //     260929: the macOS "allow microphone" prompt is no longer raised here at
+  //     boot, where it arrived before the player knew why Sei wanted a mic. It
+  //     is asked on the first Call press instead (permissions/permissionsService
+  //     requestMic, called from the voice store's startCall), and a denial gets
+  //     a card with an Open Settings button (MicAccessCard).
+  //     `clipboard-sanitized-write` must stay in the allowlist: installing these
+  //     handlers replaces Electron's grant-all default, so without it every
+  //     navigator.clipboard.writeText (all copy buttons) rejects with
+  //     NotAllowedError. Clipboard *read* stays denied.
+  {
+    const allowMedia = (permission: string): boolean =>
+      permission === 'media' ||
+      permission === 'audioCapture' ||
+      permission === 'microphone' ||
+      permission === 'clipboard-sanitized-write';
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+      cb(allowMedia(permission));
+    });
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowMedia(permission));
+    if (process.platform === 'win32') {
+      // 260709 — Windows never shows a per-app mic prompt for desktop apps:
+      // getUserMedia either works silently or fails because the OS privacy
+      // toggle ("Let desktop apps access your microphone") is off. There is
+      // no askForMediaAccess on Windows, so we can only read the status and
+      // leave a loud diagnostic; the renderer's MicAccessCard opens the
+      // Settings page that fixes it.
+      try {
+        const micStatus = systemPreferences.getMediaAccessStatus('microphone');
+        if (micStatus !== 'granted') {
+          logger.warn(
+            `microphone access status: ${micStatus}. Voice calls will fail until ` +
+              `"Let desktop apps access your microphone" is enabled in Windows ` +
+              `Settings (Privacy & security > Microphone).`,
+          );
+        }
+      } catch {
+        /* older Electron — getMediaAccessStatus unavailable; nothing to log */
+      }
+    }
+  }
+
+  // 2. Create main window
+  //    Attach the sei-portrait:// request handler first so the renderer can
+  //    resolve <img src="sei-portrait://…"> the moment it loads.
+  registerPortraitProtocol();
+  registerSeilinkProtocol();
+  // 261120: cap notices outside the window (OS notification, replay).
+  installCapNoticeDeps();
+  mainWindow = createMainWindow({
+    preloadPath: preloadPath(),
+    indexHtmlUrlOrPath: rendererTarget(),
+    // 261107: a login launch loads the window hidden (seilink/loginLaunch.ts);
+    // her room, the Dock or a second launch of Sei shows it.
+    startHidden: loginLaunch().isHidden(),
+    // Update splash: once the main window is ready, close the splash
+    // immediately (no fade, 260729) before the first show, so the two never
+    // overlap. The failsafe timer in whenReady covers a bootstrap that never
+    // gets here.
+    beforeFirstShow: async () => {
+      if (splashWindow && !splashWindow.isDestroyed()) {
+        const s = splashWindow;
+        splashWindow = null;
+        await closeSplashWindow(s);
+      }
+    },
+  });
+  markStartup('window_created');
+  mainWindow.once('ready-to-show', () => markStartup('ready_to_show'));
+  wireMainWindowEvents(mainWindow);
+  watchMainWindowShow(mainWindow);
+  noteStartupWindowShown(mainWindow);
+  watchIpcReadyAfterShow(mainWindow);
+  firstWindowMade = true;
+  // Startup popup (261027): lock the operator page's iframe to sei.gg/popup/,
+  // send its links (and any window.open) to the default browser, and let it
+  // be framed despite sei.gg's X-Frame-Options. See popupFrameGuards.ts.
+  installPopupFrameGuards(mainWindow);
+
+  // Always-on-top call overlay (260706): a second frameless window driven by the
+  // renderer's voice:overlay-set pushes. Init with the same preload + renderer
+  // target so it can load the overlay-mode bundle.
+  initCallOverlay({ preloadPath: preloadPath(), rendererUrlOrPath: rendererTarget() });
+
   // 0a. Per-profile partitioning (260603) — determine the active scope from
   //     the persisted Supabase session BEFORE any per-account store is read or
   //     written. Signed in at boot → the account's UUID profile owns the
@@ -1091,6 +1292,7 @@ async function bootstrap(): Promise<void> {
     const { applyBootScope } = await import('./auth/bootScope');
     const bootScope = await applyBootScope({ warn: (m) => logger.warn(m) });
     logger.info(`active profile scope: ${bootScope ?? 'local'}`);
+    markStartup('scope');
   } finally {
     // The updater (started before bootstrap, boot.ts) reads the beta-channel
     // preference once the scope is known.
@@ -1281,92 +1483,7 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  // 1c. Microphone permission (voice calls, 260707). Electron's default
-  //     permission handler DENIES `media` requests in a packaged app, so
-  //     getUserMedia in the renderer would reject before macOS TCC is ever
-  //     consulted. Grant mic (and the check) for our own renderer content.
-  //     Pairs with the NSMicrophoneUsageDescription + audio-input entitlement
-  //     in the packaged build (see electron-builder.yml /
-  //     build/entitlements.mac.plist).
-  //     260929: the macOS "allow microphone" prompt is no longer raised here at
-  //     boot, where it arrived before the player knew why Sei wanted a mic. It
-  //     is asked on the first Call press instead (permissions/permissionsService
-  //     requestMic, called from the voice store's startCall), and a denial gets
-  //     a card with an Open Settings button (MicAccessCard).
-  //     `clipboard-sanitized-write` must stay in the allowlist: installing these
-  //     handlers replaces Electron's grant-all default, so without it every
-  //     navigator.clipboard.writeText (all copy buttons) rejects with
-  //     NotAllowedError. Clipboard *read* stays denied.
-  {
-    const allowMedia = (permission: string): boolean =>
-      permission === 'media' ||
-      permission === 'audioCapture' ||
-      permission === 'microphone' ||
-      permission === 'clipboard-sanitized-write';
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
-      cb(allowMedia(permission));
-    });
-    session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowMedia(permission));
-    if (process.platform === 'win32') {
-      // 260709 — Windows never shows a per-app mic prompt for desktop apps:
-      // getUserMedia either works silently or fails because the OS privacy
-      // toggle ("Let desktop apps access your microphone") is off. There is
-      // no askForMediaAccess on Windows, so we can only read the status and
-      // leave a loud diagnostic; the renderer's MicAccessCard opens the
-      // Settings page that fixes it.
-      try {
-        const micStatus = systemPreferences.getMediaAccessStatus('microphone');
-        if (micStatus !== 'granted') {
-          logger.warn(
-            `microphone access status: ${micStatus}. Voice calls will fail until ` +
-              `"Let desktop apps access your microphone" is enabled in Windows ` +
-              `Settings (Privacy & security > Microphone).`,
-          );
-        }
-      } catch {
-        /* older Electron — getMediaAccessStatus unavailable; nothing to log */
-      }
-    }
-  }
-
-  // 2. Create main window
-  //    Attach the sei-portrait:// request handler first so the renderer can
-  //    resolve <img src="sei-portrait://…"> the moment it loads.
-  registerPortraitProtocol();
-  registerSeilinkProtocol();
-  // 261120: cap notices outside the window (OS notification, replay).
-  installCapNoticeDeps();
-  mainWindow = createMainWindow({
-    preloadPath: preloadPath(),
-    indexHtmlUrlOrPath: rendererTarget(),
-    // 261107: a login launch loads the window hidden (seilink/loginLaunch.ts);
-    // her room, the Dock or a second launch of Sei shows it.
-    startHidden: loginLaunch().isHidden(),
-    // Update splash: once the main window is ready, close the splash
-    // immediately (no fade, 260729) before the first show, so the two never
-    // overlap. The failsafe timer in whenReady covers a bootstrap that never
-    // gets here.
-    beforeFirstShow: async () => {
-      if (splashWindow && !splashWindow.isDestroyed()) {
-        const s = splashWindow;
-        splashWindow = null;
-        await closeSplashWindow(s);
-      }
-    },
-  });
-  wireMainWindowEvents(mainWindow);
-  watchMainWindowShow(mainWindow);
-  noteStartupWindowShown(mainWindow);
-  firstWindowMade = true;
-  // Startup popup (261027): lock the operator page's iframe to sei.gg/popup/,
-  // send its links (and any window.open) to the default browser, and let it
-  // be framed despite sei.gg's X-Frame-Options. See popupFrameGuards.ts.
-  installPopupFrameGuards(mainWindow);
-
-  // Always-on-top call overlay (260706): a second frameless window driven by the
-  // renderer's voice:overlay-set pushes. Init with the same preload + renderer
-  // target so it can load the overlay-mode bundle.
-  initCallOverlay({ preloadPath: preloadPath(), rendererUrlOrPath: rendererTarget() });
+  markStartup('migrations');
 
   // 3. World watchers (D-21 — single instance per game for the whole app
   // session). Minecraft's is the LAN watcher behind its GameModule.
@@ -1471,13 +1588,37 @@ async function bootstrap(): Promise<void> {
     onSummonReady: (characterId, bootProps) => {
       pendingBootProps.set(characterId, bootProps);
     },
+    // 261130 world wait: a summon waiting for its world, or a live session
+    // whose world closed waiting to rejoin. Funnel: world_wait_started, then
+    // world_wait_ended (world_opened, outcome joined / gave_up / cancelled /
+    // join_failed). Shape only.
+    onWorldWait: (ev) => {
+      if (ev.phase === 'started') {
+        capture('world_wait_started', { character_id: ev.characterId, game: ev.game, trigger: ev.trigger });
+        return;
+      }
+      capture('world_wait_ended', {
+        character_id: ev.characterId,
+        game: ev.game,
+        trigger: ev.trigger,
+        outcome: ev.outcome,
+        world_opened: ev.worldOpened,
+        wait_ms: ev.waitMs,
+        wait_bucket: worldWaitBucket(ev.waitMs),
+        ...(ev.errorClass ? { error_class: ev.errorClass } : {}),
+      });
+    },
     onSummonFailure: (info) => {
       // 260828 retry-loop guard: a pre-gate refusal is deterministic — arm the
       // auto-retry block so the launch() tool and the voice launch honors stop
       // re-attempting it (manual Summon clicks clear it; see summonGuard.ts).
       // Synchronous and before the async capture so the block is armed even if
       // analytics is disabled or the dynamic imports fail.
-      if (info.phase === 'pre_gate') notePreGateFailure(info.characterId, info.errorClass);
+      // 261130: a world-wait give-up is not one: the player only has to open
+      // the world, and the next launch() should wait again, not be refused.
+      if (info.phase === 'pre_gate' && !WORLD_NOT_OPEN_CLASSES.has(info.errorClass)) {
+        notePreGateFailure(info.characterId, info.errorClass);
+      }
       void (async () => {
         try {
           const { buildSummonDiagnostic } = await import('./diagnostics');
@@ -1758,7 +1899,7 @@ async function bootstrap(): Promise<void> {
     },
     // Voice calls (260705): a live call ended — post the "You and X called for
     // Y" system row (renderer supplies how long audio actually flowed).
-    notifyCallEnded: (id, connectedMs, reason, interrupts) => {
+    notifyCallEnded: (id, connectedMs, reason, interrupts, connect) => {
       void trackScopedWrite(emitCallSession(id, connectedMs)).catch(() => {});
       // Analytics (260728): calls are playtime too. `connectedMs` is the time
       // audio actually flowed (the renderer only reports it for calls that
@@ -1777,6 +1918,9 @@ async function bootstrap(): Promise<void> {
         // the renderer's hang-up carries them; a call main closes itself (quit,
         // account switch) has none and leaves them out rather than send zeros.
         ...(interrupts ? callInterruptProps(interrupts) : {}),
+        // 261127 (T563): Call press -> live -> opener audible, the dialed
+        // companion's only (callConnect.ts). Same rule: absent, never zeros.
+        ...callConnectProps(connect),
       });
       // 261013 (T119): the companion's hang-up left a plan; it came from a call.
       if (goodbye.nextStepHook) {
@@ -1836,13 +1980,17 @@ async function bootstrap(): Promise<void> {
         updateHomeNextStep(id, (dir) => consumeNextStep(dir));
         try {
           const { sendVoiceGreetingTurn } = await import('./chat/chatService');
-          const replies = await sendVoiceGreetingTurn(id, peers, { plan });
+          // 261127 (T563): when the greeting's LLM request went out, sent on
+          // its first line as replyTiming (voice_call_ended connect phases).
+          const timing: { llmStartAt?: number } = {};
+          const replies = await sendVoiceGreetingTurn(id, peers, { plan, timing });
           // The greeting is spoken, so each line carries its place in the reply
           // for TTS conditioning (260729): first line no `prev`, last no `more`.
           replies.forEach((r, i) =>
             pushChatMessage(id, r, {
               prev: i > 0 ? replies[i - 1].text : undefined,
               more: i < replies.length - 1,
+              ...(i === 0 && timing.llmStartAt !== undefined ? { replyTiming: { llmStartAt: timing.llmStartAt } } : {}),
             }),
           );
         } catch (err) {
@@ -1851,6 +1999,14 @@ async function bootstrap(): Promise<void> {
       })();
     },
   });
+  markStartup('ipc_ready');
+  openIpcGate();
+  // 261123: the window now loads while bootstrap runs, so its did-finish-load
+  // replay may have gone out before the watchers started. Send the states
+  // again once (as the replay did when the window was made after them).
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    replayWorldStates(mainWindow);
+  }
 
   // 5b. Auth state broadcast (initial replay + Supabase auth-event
   //     subscription). Runs AFTER registerIpcHandlers so the auth IPC surface
@@ -1859,6 +2015,7 @@ async function bootstrap(): Promise<void> {
     const { initAuthState } = await import('./auth/authState');
     try { await initAuthState(mainWindow); }
     catch (err) { logger.warn(`auth state init failed: ${(err as Error).message}`); }
+    markStartup('auth_ready');
   }
 
   // 5b-ii. Product analytics (260707). Init AFTER initAuthState so the backend
@@ -1880,6 +2037,11 @@ async function bootstrap(): Promise<void> {
     if (app.isPackaged) {
       const safe = takeSafeModeReport();
       if (safe) capture('boot_safe_mode_entered', { reason: safe.reason, failures: safe.failures });
+      // Windows Velopack self-repair (261120): events queued by this and
+      // earlier launches (safe mode never starts analytics). Shape only.
+      if (process.env.SEI_VELOPACK_CI !== '1') {
+        for (const r of takeRepairReports()) capture('velopack_repair', { ...r });
+      }
       const { onConfigRecovered } = await import('./configStore');
       onConfigRecovered((e) => capture('settings_recovered', { kind: e.kind }));
     }
@@ -1967,6 +2129,7 @@ async function bootstrap(): Promise<void> {
       'Renderer will surface KEYCHAIN_FALLBACK_PLAINTEXT warning to the user.',
     );
   }
+  markStartup('bootstrap_done');
 }
 
 // SharedArrayBuffer for voice dictation is enabled in the single enable-features
@@ -2053,7 +2216,13 @@ async function bootstrap(): Promise<void> {
     // up itself when this launch has none), instead of booting.
     // Not at login: a pending update applies on the next quit or the next
     // launch the user starts, never as an update screen at login.
-    void (login ? Promise.resolve(false) : applyPendingAtLaunch(splashWindow))
+    // A Velopack self-repair whose Setup an earlier run downloaded goes first
+    // (velopackRepair.ts): it reinstalls Sei and starts it again.
+    void (login
+      ? Promise.resolve(false)
+      : handOffRepairAtLaunch()
+          .catch(() => false)
+          .then((repairing) => repairing || applyPendingAtLaunch(splashWindow)))
       .catch(() => false)
       .then((applying) => {
         if (applying) {
@@ -2061,17 +2230,7 @@ async function bootstrap(): Promise<void> {
           noteNeutralExit();
           return;
         }
-        bootstrap().then(() => settleLoginLaunch()).catch((err) => {
-          logger.error(`bootstrap failed: ${(err as Error).message}`);
-          markProfileScopeReady();
-          // A failed start, not a clean quit (crashReporting.ts). Before the
-          // boot guard: in a packaged build it relaunches Sei at once.
-          markStartFailed();
-          // Packaged: counted, and Sei starts again (safe mode after two in a
-          // row). Dev: logged only, then exit as before.
-          reportStartupFailure('bootstrap', err);
-          app.exit(1);
-        });
+        bootstrap().then(() => settleLoginLaunch()).catch(onBootstrapFailed);
       });
 
     app.on('activate', () => {
@@ -2149,6 +2308,13 @@ async function bootstrap(): Promise<void> {
     // be shut down after it (and backseat not at all), so their *_ended events
     // were lost on every quit. Bounded: their closing rows write to disk.
     await endGameSurfacesForQuit();
+    // 261123 (review): a play row still waiting for its session's recap is
+    // written now, with the session's last lines, and every tracked write
+    // (play rows, memory lines) gets a bounded moment to land before the
+    // flush and app.exit. Before, quitting inside the 20 s recap wait lost
+    // the row.
+    try { releaseRecapWaitsForQuit(); } catch { /* best-effort */ }
+    try { await drainScopedWrites(QUIT_WRITE_DRAIN_MS); } catch { /* best-effort */ }
     // 261104 SeiLink: take her off the desktop (seilink_ended app_quit before the flush; the
     // move-in is kept, so she is back on the next start).
     try { stopSeilinkHostForQuit(); } catch { /* best-effort */ }

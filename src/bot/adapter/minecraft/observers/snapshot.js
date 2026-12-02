@@ -4,6 +4,7 @@ import { vitals } from './vitals.js'
 import { world } from './world.js'
 import { facingLine } from '../facing.js'
 import { airLine } from '../behaviors/air.js'
+import { deepWaterLine } from '../behaviors/swimOut.js'
 import { inventory, heldItem } from './inventory.js'
 import { wornArmor, offHandItem, wornCounts } from '../behaviors/armor.js'
 import { aroundFeet } from './blocks.js'
@@ -26,8 +27,54 @@ import { tallyAggro, aggroLine, AGGRO_PAIR_RANGE } from './aggro.js'
 import { liveInventoryItems } from './liveInventory.js'
 import { lostWeaponLine } from '../behaviors/weaponSelect.js'
 import { noteSeenStations, seenStationLine } from './seenStations.js'
+import { whereFromYou } from './whereFromYou.js'
 
 const MAX_ENTITIES = 6
+
+// 261120 (quality pass 59): true while a running give() is still walking to
+// the player it hands to, false once it is within toss range, null when that
+// player cannot be seen. The in_flight line said "handing 1 coal to Alex" for
+// the whole walk, and asked "hows it going" 22 blocks out she answered
+// "coal's tossing your way now, check your feet" (pass 55 errands-01-A).
+// Same value as behaviors/give.js TOSS_RANGE (importing it here would make an
+// import cycle, give.js imports resolveOwner from this file).
+export const GIVE_TOSS_RANGE = 4
+function giveTargetPos(bot, inFlight, ownerPinName, companions) {
+  if (!inFlight || inFlight.name !== 'give') return null
+  const named = typeof inFlight.args?.player === 'string' && inFlight.args.player.trim() ? inFlight.args.player.trim() : null
+  const players = bot?.players || {}
+  const target = named
+    ? Object.entries(players).find(([name]) => name.toLowerCase() === named.toLowerCase())?.[1] ?? null
+    : resolveOwner(bot, ownerPinName ?? null, companions)?.player ?? null
+  return target?.entity?.position ?? null
+}
+
+export function giveStillWalking(bot, inFlight, ownerPinName, companions) {
+  try {
+    const pos = giveTargetPos(bot, inFlight, ownerPinName, companions)
+    const me = bot?.entity?.position
+    if (!pos || !me || typeof me.distanceTo !== 'function') return null
+    return me.distanceTo(pos) > GIVE_TOSS_RANGE
+  } catch { return null }
+}
+
+/**
+ * 261129 (quality pass 69): how far a running give() still has to go, for
+ * its in_flight line: { blocks, up } (up = how far the player stands above
+ * her feet), or null. Stuck 10 blocks down a pit 16 blocks from the player,
+ * the line said only "still walking over to Alex", and asked how it was going
+ * she said "walking over now, almost there" (11-29 scorecard errands-03).
+ */
+export function giveGap(bot, inFlight, ownerPinName, companions) {
+  try {
+    const pos = giveTargetPos(bot, inFlight, ownerPinName, companions)
+    const me = bot?.entity?.position
+    if (!pos || !me || typeof me.distanceTo !== 'function') return null
+    const blocks = Math.round(me.distanceTo(pos))
+    const up = Math.floor(pos.y + 0.01) - Math.floor(me.y + 0.01)
+    return Number.isFinite(blocks) && Number.isFinite(up) ? { blocks, up } : null
+  } catch { return null }
+}
 
 // Resolve the owner's live player entry. `pinUsername` is the name the bot
 // calls the player (config.player_username — often a preferred_name like
@@ -302,6 +349,10 @@ export function composeSnapshot(bot, opts = {}) {
   try {
     const air = airLine(bot)
     if (air) lines.push(air)
+    // 261123 (pass 62): deep water, and what gets her out (swimOut.js). Only
+    // while she is in it.
+    const deep = deepWaterLine(bot)
+    if (deep) lines.push(deep)
   } catch { /* best-effort */ }
   // 261019 (pass 18): the attackEntity refusal line before she tries it. In
   // the combat_night eval she called attackEntity again right after it refused
@@ -326,7 +377,7 @@ export function composeSnapshot(bot, opts = {}) {
   // preserves the em-dash + y=<currentY> channels byte-stable;
   // only the elapsed trailer changes from `(Xs)` to `started=Xs ago`.
   // 261014: the gather line reads the same item counts as the inventory line.
-  let inFlightLine = getInFlightLineForSnapshot(inFlight, Date.now(), { inventory: inv })
+  let inFlightLine = getInFlightLineForSnapshot(inFlight, Date.now(), { inventory: inv, giveWalking: giveStillWalking(bot, inFlight, ownerPinName, companions), giveGap: giveGap(bot, inFlight, ownerPinName, companions) })
   if (inFlightLine && fight) inFlightLine += attackInFlightSuffix(fight, bot, pinUsername ?? ownerPinName ?? null)
   if (inFlightLine) lines.push(inFlightLine)
   // 261012: say so when nothing runs. The absence of an in_flight line was the
@@ -403,6 +454,19 @@ export function composeSnapshot(bot, opts = {}) {
   const expiresAt = Date.now() + HANDLE_TTL_MS
   let n = 1
 
+  // 261114 (pass 55): "(11 blocks southeast)" on each listed block and
+  // non-hostile entity (whereFromYou). Hostiles keep their distance clause.
+  const selfPos = bot.entity?.position
+  const ownerAt = owner?.player?.entity?.position
+    ? { pos: owner.player.entity.position, name: pinUsername ?? ownerPinName }
+    : null
+  const whereText = (pos, { skipOwner = false } = {}) => {
+    try {
+      const where = selfPos ? whereFromYou(pos, selfPos, skipOwner ? null : ownerAt) : null
+      return where ? ` (${where})` : ''
+    } catch { return '' }
+  }
+
   // Nearby blocks: one line per unique block name within radius. The #N
   // handle is anchored at the NEAREST member of that name — pass it to
   // dig/gather/goTo when the LLM wants to act on this resource.
@@ -412,7 +476,8 @@ export function composeSnapshot(bot, opts = {}) {
   } else {
     for (const g of survey.groups) {
       const tag = `#${n++}`
-      lines.push(`  ${tag} ${g.name} x${g.total} @${g.nearest.x},${g.nearest.y},${g.nearest.z}`)
+      const where = whereText(g.nearest)
+      lines.push(`  ${tag} ${g.name} x${g.total} @${g.nearest.x},${g.nearest.y},${g.nearest.z}${where}`)
       handles.push([tag, { kind: 'block', pos: { x: g.nearest.x, y: g.nearest.y, z: g.nearest.z }, expiresAt }])
     }
     if (survey.more > 0) lines.push(`  +${survey.more} more`)
@@ -453,6 +518,8 @@ export function composeSnapshot(bot, opts = {}) {
         const note = sameNameDeathTag(e.name, other)
         dists = dists ? `${dists.slice(0, -1)}; ${note})` : ` (${note})`
       }
+      // The player's own line and a companion's take no ", by <player>".
+      if (!dists) dists = whereText(e.position, { skipOwner: !!e.username })
       lines.push(`  ${tag} ${label} @${x},${y},${z}${dists}`)
       handles.push([tag, { kind: 'entity', entityId: e.id, expiresAt }])
     }
@@ -665,20 +732,23 @@ export function splitOwnInventoryChanges(deltas, actions, sinceMs, nowMs, opts =
 /**
  * 261113 (pass 54): the gains her pickups explain. Gains she picked up off a
  * mob that died go to `drops` (with `from`); gains a player tossed stay in
- * `other` with `from` set; the rest are unchanged.
+ * `other` with `from` set; 261128 (pass 68): gains she picked up with no
+ * sign of either go to `ground`; the rest are unchanged.
  * @param {Array<{item:string, n:number}>} changes  unexplained deltas
  * @param {Map<string, {kind:string, name:string}>} sources  pickupSourcesSince
  */
 export function attributePickups(changes, sources) {
   const drops = []
+  const ground = []
   const other = []
   for (const d of Array.isArray(changes) ? changes : []) {
     const from = d.n > 0 ? sources?.get?.(d.item) : null
     if (from?.kind === 'mob') drops.push({ ...d, from })
+    else if (from?.kind === 'ground') ground.push({ ...d, from })
     else if (from?.kind === 'player') other.push({ ...d, from })
     else other.push(d)
   }
-  return { drops, other }
+  return { drops, ground, other }
 }
 
 function joinAnd(list) {
@@ -790,7 +860,7 @@ export function createSnapshotComposer({ bot }) {
     // a gift ("thanks for the rotten flesh lol" after her own zombie kill,
     // combat_night 11-12). It leaves the banner for a quiet line naming the
     // mob; a gain the player tossed carries their name. See itemSources.js.
-    const { drops, other: unexplained } = attributePickups(split.other, pickupSourcesSince(bot, prevTickAt == null ? null : prevTickAt - OWN_ACTION_SLACK_MS))
+    const { drops, ground, other: unexplained } = attributePickups(split.other, pickupSourcesSince(bot, prevTickAt == null ? null : prevTickAt - OWN_ACTION_SLACK_MS))
     const cap = 6
     let wornNow = new Set()
     try { wornNow = new Set(wornArmor(bot).map((w) => w.item.name)) } catch { wornNow = new Set() }
@@ -802,6 +872,7 @@ export function createSnapshotComposer({ bot }) {
     const invCapped = capList(unexplained)
     const ownCapped = capList(own)
     const dropsCapped = capList(drops)
+    const groundCapped = capList(ground)
     const dropMobs = [...new Set(drops.map((d) => d.from.name))]
 
     const other = []
@@ -817,7 +888,7 @@ export function createSnapshotComposer({ bot }) {
       other.push(`hp -${prevHp - currHp}`)
     }
 
-    return { inv: invCapped, own: ownCapped, ownNames, other, unexplained, drops, dropsCapped, dropMobs }
+    return { inv: invCapped, own: ownCapped, ownNames, other, unexplained, drops, dropsCapped, dropMobs, ground, groundCapped }
   }
 
   return {
@@ -832,7 +903,7 @@ export function createSnapshotComposer({ bot }) {
       for (const [k, n] of Object.entries(worn)) currInv[k] = (currInv[k] ?? 0) + n
       const currHp = Math.round(bot.health ?? 0)
       const now = Date.now()
-      const { inv, own, ownNames, other, unexplained, drops, dropsCapped, dropMobs } = computeEvents(currInv, currHp, opts.recentActions, now)
+      const { inv, own, ownNames, other, unexplained, drops, dropsCapped, dropMobs, ground, groundCapped } = computeEvents(currInv, currHp, opts.recentActions, now)
       // 261018 (pass 16): items that came in without an action of hers (a
       // gift, a pickup) go to the caller too, so the brain can write them into
       // the conversation record. The banner below is shown on this one
@@ -842,7 +913,7 @@ export function createSnapshotComposer({ bot }) {
       // knocks loose (dirt, cobblestone) also count as unexplained and filled
       // the 12 event lines that recall answers rely on (pass 16 review).
       if (typeof opts.onUnexplainedGains === 'function') {
-        const gains = [...unexplained, ...drops].filter((d) => d.n > 0 && isGearOrFood(d.item, isFood))
+        const gains = [...unexplained, ...drops, ...ground].filter((d) => d.n > 0 && isGearOrFood(d.item, isFood))
         if (gains.length > 0) { try { opts.onUnexplainedGains(gains) } catch { /* never break a snapshot */ } }
       }
 
@@ -853,7 +924,7 @@ export function createSnapshotComposer({ bot }) {
       diedSinceTick = false
       deaths = new Map()   // drain the death buffer for the next window
 
-      if (inv.length === 0 && own.length === 0 && other.length === 0 && dropsCapped.length === 0) return base
+      if (inv.length === 0 && own.length === 0 && other.length === 0 && dropsCapped.length === 0 && groundCapped.length === 0) return base
       const lines = base.split('\n')
       const invIdx = () => lines.findIndex(l => l.startsWith('inventory ('))
 
@@ -877,13 +948,21 @@ export function createSnapshotComposer({ bot }) {
         else lines.unshift(dropLine)
       }
 
+      // 261128 (pass 68): what she picked up off the ground, quiet too.
+      if (groundCapped.length > 0) {
+        const groundLine = `since last tick you picked up off the ground: ${groundCapped.join(', ')} (already counted on the inventory line above)`
+        const i = invIdx()
+        if (i >= 0) lines.splice(i + 1 + (own.length > 0 ? 1 : 0) + (dropsCapped.length > 0 ? 1 : 0), 0, groundLine)
+        else lines.unshift(groundLine)
+      }
+
       // Inventory changes get a LOUD, dedicated section right under the
       // inventory line — the bot reads inventory there, so a handoff / pickup /
       // drop is impossible to miss, and it knows to act on what just arrived.
       if (inv.length > 0) {
         const invLine = `*** INVENTORY JUST CHANGED ***: ${inv.join(', ')}  <- items entered or left your inventory since last tick (the player handed you something, you picked it up, or you used/dropped it). React to it: equip a new tool, eat new food, build with new blocks. If you were waiting on something you asked for, this is it arriving.`
         const i = invIdx()
-        if (i >= 0) lines.splice(i + 1 + (own.length > 0 ? 1 : 0) + (dropsCapped.length > 0 ? 1 : 0), 0, invLine)
+        if (i >= 0) lines.splice(i + 1 + (own.length > 0 ? 1 : 0) + (dropsCapped.length > 0 ? 1 : 0) + (groundCapped.length > 0 ? 1 : 0), 0, invLine)
         else lines.unshift(invLine)
       }
 

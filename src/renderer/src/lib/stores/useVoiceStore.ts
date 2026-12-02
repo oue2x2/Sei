@@ -53,13 +53,20 @@ import { voicePitchRate } from '@shared/voicePitch';
 import type { VoiceTtsNoticePush } from '@shared/ipc';
 import type { FishFailureReason } from '@shared/fishVoices';
 import { createAudioQueue, type AudioQueue, type TtsStreamHandle } from '../voice/audioQueue';
-import { createSentenceTts } from '../voice/sentenceTts';
+import { createSentenceTts, sentenceRequests } from '../voice/sentenceTts';
+import {
+  createVoiceFailNoticeGate,
+  genericTtsFailureKind,
+  nextUnvoicedRun,
+  type UnvoicedRun,
+} from '../voice/unvoicedLine';
 import { localTtsModel, seiVoicesActive } from '@shared/ttsEngine';
 import { t, uiLanguage } from '../i18n';
 import { joinSentences } from '@shared/uiLanguage';
 import { currentResetLine } from '../useResetLine';
 import { burstLanguageFor, cloudPassText, createDictation, type Dictation } from '../voice/dictation';
-import type { SttHint } from '../voice/sttArbiter';
+import { micDeviceIdOf, micGateScale } from '../voice/micPrefs';
+import type { CloudPass, SttHint } from '../voice/sttArbiter';
 import {
   companionAudioGapMs,
   classifyScreenEcho,
@@ -97,6 +104,8 @@ import {
 import { warm as warmPitchBus } from '../voice/pitchBus';
 import { isPermissionRefusal, micPreflight } from '../permissions/permissionFlow';
 import { callSetupFailureProps } from '../voice/callSetupFailure';
+import { createCallConnectClock } from '../voice/connectClock';
+import type { CallConnectTiming } from '@shared/callConnect';
 import { userChatLanguage } from '@shared/chatLanguage';
 
 /**
@@ -159,6 +168,14 @@ interface VoiceState {
    * Empty = none; cleared on call start/end, replaced by newer notices.
    */
   callNotice: string;
+  /**
+   * 261121 (T507): a companion line just failed to voice (cloud TTS error
+   * before any audio, a failed whole-clip fetch, a stalled stream). The line
+   * is put in the caption anyway and the call screens show captions while
+   * this is true, even with captions turned off, so the player reads what
+   * was said instead of hearing nothing. Cleared when audio plays again.
+   */
+  voiceFailing: boolean;
   /** User-facing error copy when status === 'error'. */
   error: string | null;
   /** While connecting: model-download percentage ('43') or null. */
@@ -340,6 +357,13 @@ const cutTracker = createCutTracker();
 const replyClock = createVoiceReplyClock({
   now: () => performance.now(),
   report: (sample) => {
+    // 261123: the phase breakdown in DevTools too (numbers only).
+    console.log(
+      `[sei/voice] reply_latency turn=${sample.turn} ${sample.outcome} ms=${sample.ms} ` +
+        `speech_end_to_final=${sample.speech_end_to_final_ms ?? '-'} llm_request=${sample.llm_request_ms ?? '-'} ` +
+        `llm_first_token=${sample.llm_first_token_ms ?? '-'} line_queued=${sample.line_queued_ms ?? '-'} ` +
+        `tts_first_chunk=${sample.tts_first_chunk_ms ?? '-'}`,
+    );
     try {
       sei.track('reply_latency', { ...sample });
     } catch {
@@ -352,12 +376,35 @@ const replyClock = createVoiceReplyClock({
 
 /** A companion who is live (or joining) in a game answers through its bot. */
 function inGameNow(characterId: string): boolean {
-  const k = useDataStore.getState().summons[characterId]?.kind;
-  return k === 'online' || k === 'connecting';
+  const st = useDataStore.getState().summons[characterId];
+  // 261130: a companion waiting for the world to open answers in the app.
+  if (st?.kind === 'connecting' && st.stage === 'waiting_world') return false;
+  return st?.kind === 'online' || st?.kind === 'connecting';
 }
 /** A companion's slice of the interrupt counts, for its hang-up report. */
 function interruptsFor(characterId: string): { interrupts: CallInterruptCounts } {
   return { interrupts: interruptStats.take(characterId) };
+}
+/** 261127 (T563): Call press -> live -> opener audible, for voice_call_ended
+ * (connectClock.ts). Measures only; nothing waits on it. */
+const connectClock = createCallConnectClock({ now: () => performance.now() });
+/** The dialed companion's connect timing for its hang-up report (none for a
+ * joiner, or a call that never connected). */
+function connectFor(characterId: string): { connect?: CallConnectTiming } {
+  const connect = connectClock.take(characterId);
+  return connect ? { connect } : {};
+}
+/** DevTools line (numbers only) once the opener is audible. */
+function logConnectTiming(): void {
+  const t = connectClock.peek();
+  if (!t) return;
+  const f = (v: number | string | undefined): string => (v === undefined ? '-' : String(v));
+  console.log(
+    `[sei/voice] call_connect first_line=${f(t.first_line_ms)} connect=${f(t.connect_ms)} gate=${f(t.gate)} ` +
+      `mic_permission=${f(t.mic_permission_ms)} setup_reads=${f(t.setup_reads_ms)} mic_open=${f(t.mic_open_ms)} ` +
+      `stt_ready=${f(t.stt_ready_ms)} greet_request=${f(t.greet_request_ms)} greet_ready=${f(t.greet_ready_ms)} ` +
+      `opener_tts=${f(t.opener_tts_ms)} opener_queued=${f(t.opener_queued_ms)} greet_path=${f(t.greet_path)} stt_local=${f(t.stt_local)}`,
+  );
 }
 /** When each participant's audio went live — basis for their connectedMs row. */
 const liveSince = new Map<string, number>();
@@ -386,11 +433,38 @@ let fishOverrideIds = new Set<string>();
  * reason per call, not once per line (every queued line can fail the same
  * way). Cleared at call start. */
 const fishNoticeReasons = new Set<string>();
+/** 261121: the generic "voice could not load" notice (unvoicedLine.ts). */
+const voiceFailNotice = createVoiceFailNoticeGate();
+/** The copy that notice was shown with, so audio clears only IT (never a
+ * more specific notice that replaced it). */
+let voiceFailNoticeText = '';
+/** The unvoiced lines currently in the caption (see nextUnvoicedRun). */
+let unvoicedRun: UnvoicedRun | null = null;
 let sentenceTts: ReturnType<typeof createSentenceTts> | null = null;
 /** Companion lines that arrived while the (first) call was still 'connecting'.
  * `seq` is the line's ORIGIN sequence resolved at buffer time (see
  * speakerOriginSeq), threaded through the flush into speakAndCapture. */
-let pendingCompanionLines: Array<{ characterId: string; text: string; seq: number; ctx: SpokenLineContext }> = [];
+let pendingCompanionLines: PendingCompanionLine[] = [];
+/**
+ * 261128 (T571, O5 speed): a buffered line's TTS, requested before the line is
+ * handed to the audio queue. Once the call is live, the buffered opener's
+ * synthesis starts at once (startTtsPrefetch) instead of after the pickup beat
+ * or a call scene's walk-on, so it is ready when the beat ends. The beat, the
+ * ring and the order lines play in are unchanged; only the request moves
+ * earlier. `route` is the path speakCompanionLine would pick for the line (a
+ * prefetch for another route is discarded and the line fetched as before);
+ * `sentences` holds only the FIRST sentence's clip (sentenceTts.first).
+ */
+type TtsPrefetch =
+  | { route: 'stream'; started: Promise<{ streamId: string }>; discarded: boolean }
+  | { route: 'clip' | 'sentences'; started: Promise<ArrayBuffer>; discarded: boolean };
+type PendingCompanionLine = {
+  characterId: string;
+  text: string;
+  seq: number;
+  ctx: SpokenLineContext;
+  prefetch?: TtsPrefetch;
+};
 const MAX_PENDING_COMPANION_LINES = 12;
 /** Auto-release for a scene intro hold that never reports arrival. */
 let introHoldTimer = 0;
@@ -419,8 +493,16 @@ let remoteEndTimers: number[] = [];
 let stopRing: StopFn | null = null;
 let stopAmbience: StopFn | null = null;
 /** Live TTS streams: streamId → queue slot. */
-const ttsStreams = new Map<string, TtsStreamHandle>();
+/** A line's stream slot plus `error`: the terminal failure, reported to the
+ * line (caption + notice) before the slot is failed. */
+type LineStreamHandle = TtsStreamHandle & { error(msg: string): void };
+const ttsStreams = new Map<string, LineStreamHandle>();
 const ttsOrphans = new Map<string, Array<{ chunk?: ArrayBuffer; done?: boolean; error?: string }>>();
+/** 261128 (T571): streams of prefetched lines that will never be spoken (hung
+ * up during the pickup beat, the speaker left). Main has no cancel for a TTS
+ * stream, so its remaining pushes are dropped here instead of piling up as
+ * orphans. An id leaves on its terminal push. */
+const ttsDiscarded = new Set<string>();
 /** Module-level listener handles, torn down on HMR dispose (see module foot). */
 let unsubUiMirror: (() => void) | null = null;
 let offTtsChunk: (() => void) | null = null;
@@ -632,8 +714,9 @@ const RING_WITHOUT_MIC_MS = 600;
 // dead air. We poll for the buffered greeting up to this cap, then connect
 // anyway so a slow/empty greeting can't hang the dial forever.
 const GREETING_READY_CAP_MS = 5000;
-// Once connected, hold a beat before the first word — a real "pickup" pause, and
-// it gives the greeting's TTS first-byte a moment to land.
+// Once connected, hold a beat before the first word — a real "pickup" pause.
+// 261128 (T571): the opener's TTS is requested at connect, so it synthesizes
+// during this beat and plays as it ends (prefetchPendingTts).
 const CONNECT_SPEAK_DELAY_MS = 1000;
 /**
  * 260730: hard cap on a call scene's intro hold. The scene backs its arrival
@@ -882,12 +965,132 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     remoteEndTimers.push(window.setTimeout(maybeFinishRemoteEnd, REMOTE_END_MAX_WAIT_MS + 50));
   }
 
+  /** 261121 (T507): a line that could not be voiced still reaches the
+   * player as text. It goes in the caption (joined with the rest of its
+   * reply, see nextUnvoicedRun) and `voiceFailing` makes the call screens
+   * show captions even when the player turned them off. The text already
+   * lands in the chat thread the way every call line does; only the voice
+   * was missing. */
+  function showUnvoicedLine(characterId: string, text: string): void {
+    if (!text.trim() || !get().participants.includes(characterId)) return;
+    unvoicedRun = nextUnvoicedRun(unvoicedRun, get().lastSpoken, characterId, text, Date.now());
+    set({ lastSpoken: unvoicedRun.caption, lastSpokenId: characterId, voiceFailing: true });
+  }
+
+  /** The TTS path `text` takes on this call: Kokoro sentence by sentence, a
+   * stream, or one whole clip. speakCompanionLine branches on it and a
+   * prefetch (startTtsPrefetch) must have taken the same one. */
+  function ttsRouteFor(text: string): TtsPrefetch['route'] {
+    if (kokoroTtsCall && sentenceTts && queue) return 'sentences';
+    const canStream =
+      typeof sei.voiceTtsStream === 'function' &&
+      typeof sei.onVoiceTtsChunk === 'function' &&
+      // Local TTS (260816): whole WAV clips only — see localTtsCall. Fish
+      // Audio (261103) is mp3 and streams.
+      (!localTtsCall || fishTtsCall);
+    // 260726: a TINY line does not stream. Streaming exists to cut time-to-
+    // first-audio on a long clip, and its cost is that playback starts on a
+    // buffer that is still filling. On a clip of a few hundred ms there is
+    // never a lead to absorb a network hiccup, and the underruns land at the
+    // only two places available — the first frames and the last ones before
+    // endOfStream. Symptom: "are you" and "you" came out choppy at both ends
+    // while full sentences were clean. Under the threshold the whole clip is
+    // fetched, then played from one Blob with its silence padding already baked
+    // in: no MSE, no underrun, and the latency given up is only the tail of an
+    // already-short synthesis.
+    //
+    // 260731: what made this ACUTE was pitched playback — every pitched
+    // character ran playbackRate > 1 (Sui: 1.224) with preservesPitch off, so
+    // the renderer drained the buffer faster than the network filled it. The
+    // shift is local and pace-preserving now (pitchBus.ts), so clips play at
+    // rate 1 and the drain is back to real time. The threshold stays: a short
+    // clip has no lead to spare either way, and the latency it trades is small.
+    return canStream && text.length >= STREAM_MIN_CHARS && queue ? 'stream' : 'clip';
+  }
+
+  /** What main's TTS is asked for `text`: the line plus its place in its reply
+   * (`more` / `prev`). The rest of the context is renderer bookkeeping. */
+  function ttsRequestFor(
+    characterId: string,
+    text: string,
+    ctx: SpokenLineContext,
+  ): { characterId: string; text: string; more?: boolean; prev?: string } {
+    const { turn: _turn, confirmId: _confirmId, ambientCapturedAt: _captured, replyTiming: _timing, ...ttsCtx } = ctx;
+    return { characterId, text, ...ttsCtx };
+  }
+
+  /** 261128 (T571): start a buffered line's TTS now, before it is spoken (see
+   * TtsPrefetch). undefined = nothing to start early. */
+  function startTtsPrefetch(line: PendingCompanionLine, first: boolean): TtsPrefetch | undefined {
+    // The backseat staleness gate may drop the line unsynthesized at speak
+    // time, and with no queue nothing is played: neither is worth a request.
+    if (!queue || line.ctx.ambientCapturedAt !== undefined) return undefined;
+    const route = ttsRouteFor(line.text);
+    const req = ttsRequestFor(line.characterId, line.text, line.ctx);
+    let prefetch: TtsPrefetch;
+    if (route === 'stream') {
+      prefetch = { route, started: sei.voiceTtsStream(req), discarded: false };
+    } else if (route === 'clip') {
+      prefetch = { route, started: sei.voiceTts(req), discarded: false };
+    } else {
+      // On-device Kokoro synthesizes one sentence at a time (sentenceTts's
+      // tail), so only the opener's first sentence starts early: more at once
+      // would only compete for the same CPU.
+      const firstSentence = first ? sentenceRequests(req)[0] : undefined;
+      if (!firstSentence) return undefined;
+      prefetch = { route, started: sei.voiceTts(firstSentence), discarded: false };
+    }
+    // Consumed (and its failure reported) when the line is spoken; until then
+    // a rejection must not surface as unhandled.
+    (prefetch.started as Promise<unknown>).catch(() => {});
+    connectClock.mark('opener_tts_ms');
+    return prefetch;
+  }
+
+  /** A prefetched line that will not be spoken: nothing of it may ever play.
+   * Its clip is simply never used; a stream's chunks are dropped as they
+   * arrive (ttsDiscarded). Main has no cancel, so the synthesis itself runs
+   * to its end. */
+  function discardTtsPrefetch(p: TtsPrefetch | undefined): void {
+    if (!p || p.discarded) return;
+    p.discarded = true;
+    if (p.route !== 'stream') return;
+    p.started.then(
+      ({ streamId }) => {
+        ttsOrphans.delete(streamId);
+        if (ttsStreams.has(streamId)) return; // already attached to a line
+        if (ttsDiscarded.size > 32) ttsDiscarded.clear();
+        ttsDiscarded.add(streamId);
+      },
+      () => {},
+    );
+  }
+
+  /** Drop the buffered lines (call start / end), and any TTS they started. */
+  function dropPendingCompanionLines(): void {
+    for (const line of pendingCompanionLines) discardTtsPrefetch(line.prefetch);
+    pendingCompanionLines = [];
+  }
+
+  /** Once live, every buffered line without a prefetch starts its TTS. */
+  function prefetchPendingTts(): void {
+    pendingCompanionLines.forEach((line, i) => {
+      if (line.prefetch || !get().participants.includes(line.characterId)) return;
+      line.prefetch = startTtsPrefetch(line, i === 0);
+    });
+  }
+
   /** Synthesize + display one companion line on the LIVE call, tagged with the
    * speaker so the queue can report per-companion speaking state. `ctx` places
    * the line inside its own reply (previous sibling / whether one follows),
    * which is what main conditions the clip's opening and closing contour on
    * (see ttsContextFor). */
-  function speakCompanionLine(characterId: string, text: string, ctx: SpokenLineContext = {}): void {
+  function speakCompanionLine(
+    characterId: string,
+    text: string,
+    ctx: SpokenLineContext = {},
+    prefetch?: TtsPrefetch,
+  ): void {
     const mySession = session;
     if (replyClockAt !== null) {
       console.log(
@@ -896,7 +1099,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       );
       replyClockAt = null;
     }
-    replyClock.lineQueued();
+    // 261123: the turn's first line also times its first audio bytes (and
+    // carries main's LLM stamps on ctx.replyTiming); see replyClock.ts.
+    const firstAudio = replyClock.lineQueued(ctx.replyTiming);
+    connectClock.mark('opener_tts_ms'); // unless a prefetch already asked
+    connectClock.mark('opener_queued_ms'); // only the call's first line counts
     // Caption is set when this clip reaches the playhead (see the audio queue's
     // onSpeakingChange below), NOT here at enqueue time — otherwise a multi-line
     // reply (or two companions' queued lines) would jump the caption straight to
@@ -935,12 +1142,48 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         // auto-downloaded mid-call; Settings owns the download prompt.
         const packId = /VOICE_PACK_MISSING:([\w-]+)/.exec(msg)?.[1];
         set({ callNotice: missingPackNotice(packId) });
+      } else if (/SPEECH_RUNTIME_FAILED: os_blocked/.test(msg)) {
+        // 261127 (issue #59): Windows security (Smart App Control) refused to
+        // load the on-device voice runtime. No on-device voice can speak
+        // until it is allowed, so point at the voices that need no native code.
+        set({ callNotice: t('[voice blocked by Windows security, pick an online voice in Playtime]') });
       } else if (/SPEECH_RUNTIME_FAILED/.test(msg)) {
         // Local TTS (260817, W10): the sherpa-onnx runtime failed to load
         // (e.g. a mac x64 build shipped without the platform package).
         // Without this branch the companion is silently mute on every line.
         set({ callNotice: t('[voice unavailable, local speech cannot run on this install]') });
+      } else {
+        // 261121 (T507): every other failure (a network error before any
+        // audio, a failed clip fetch, a stalled stream) used to set nothing,
+        // so a call whose TTS could not download looked silent. The line
+        // itself is shown as text (showUnvoicedLine); this says why.
+        const kind = genericTtsFailureKind(msg, localTtsCall && !fishTtsCall);
+        if (!kind || !voiceFailNotice.failed(Date.now())) return;
+        voiceFailNoticeText =
+          kind === 'local'
+            ? t('[voice could not play this line]')
+            : t('[voice could not load, check your connection]');
+        set({ callNotice: voiceFailNoticeText });
       }
+    };
+    // 261121 (T507): set BEFORE the queue slot is failed, so the slot's
+    // onDone(false) (lineDone below) knows the line failed rather than was
+    // cut off, superseded or found stale. A companion with no voice is not
+    // a failure.
+    let ttsFailed = false;
+    const failLine = (msg: string, failSlot?: () => void): void => {
+      if (!/VOICE_DISABLED/.test(msg)) ttsFailed = true;
+      failSlot?.();
+      surfaceTtsError(msg);
+    };
+    // Fires when the line's slot leaves the playhead, so an unvoiced line
+    // shows in the same order the voice would have spoken it. A stream that
+    // stalled part way is shown too: the caption already holds it (from its
+    // first audible sample), and the rest of it was never heard.
+    const lineDone = (completed: boolean): void => {
+      onDone?.(completed);
+      if (completed || !ttsFailed || session !== mySession) return;
+      showUnvoicedLine(characterId, text);
     };
     const settleTts = (): void => {
       if (session !== mySession) return;
@@ -948,29 +1191,6 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       maybeFinishRemoteEnd();
     };
 
-    const canStream =
-      typeof sei.voiceTtsStream === 'function' &&
-      typeof sei.onVoiceTtsChunk === 'function' &&
-      // Local TTS (260816): whole WAV clips only — see localTtsCall. Fish
-      // Audio (261103) is mp3 and streams.
-      (!localTtsCall || fishTtsCall);
-    // 260726: a TINY line does not stream. Streaming exists to cut time-to-
-    // first-audio on a long clip, and its cost is that playback starts on a
-    // buffer that is still filling. On a clip of a few hundred ms there is
-    // never a lead to absorb a network hiccup, and the underruns land at the
-    // only two places available — the first frames and the last ones before
-    // endOfStream. Symptom: "are you" and "you" came out choppy at both ends
-    // while full sentences were clean. Under the threshold the whole clip is
-    // fetched, then played from one Blob with its silence padding already baked
-    // in: no MSE, no underrun, and the latency given up is only the tail of an
-    // already-short synthesis.
-    //
-    // 260731: what made this ACUTE was pitched playback — every pitched
-    // character ran playbackRate > 1 (Sui: 1.224) with preservesPitch off, so
-    // the renderer drained the buffer faster than the network filled it. The
-    // shift is local and pace-preserving now (pitchBus.ts), so clips play at
-    // rate 1 and the drain is back to real time. The threshold stays: a short
-    // clip has no lead to spare either way, and the latency it trades is small.
     // `turn` is queue bookkeeping (drop a superseded turn's unplayed lines),
     // never a synthesis parameter: main's TTS zod would strip it silently, but
     // splitting here keeps the request honest.
@@ -978,7 +1198,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // whether THIS line (a "want me to ...?" control offer) played to its end,
     // and the offer only becomes answerable once it did.
     // `ambientCapturedAt` (261010) is the staleness gate's input, never sent.
-    const { turn, confirmId, ambientCapturedAt, ...ttsCtx } = ctx;
+    // `replyTiming` (261123) is reply_latency bookkeeping, never sent either.
+    const { turn, confirmId, ambientCapturedAt, replyTiming: _replyTiming, ...ttsCtx } = ctx;
+    // 261128 (T571): a prefetch started for this line is used only when it
+    // took the same route; otherwise it is dropped and the line fetched now.
+    const route = ttsRouteFor(text);
+    const pre = prefetch && !prefetch.discarded && prefetch.route === route ? prefetch : undefined;
+    if (prefetch && !pre) discardTtsPrefetch(prefetch);
     const stale = ambientCapturedAt !== undefined ? staleGate(text, ambientCapturedAt) : undefined;
     const onDone = confirmId
       ? (completed: boolean): void => {
@@ -988,32 +1214,43 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     if (!queue) onDone?.(false);
     // Already stale on arrival (it sat behind a slow turn): never synthesized.
     if (stale?.('arrival')) {
+      discardTtsPrefetch(pre);
       onDone?.(false);
       settleTts();
       return;
     }
-    if (kokoroTtsCall && sentenceTts && queue) {
+    if (route === 'sentences' && sentenceTts) {
       void sentenceTts({ characterId, text, ...ttsCtx }, {
+        ...(pre?.route === 'sentences' ? { first: pre.started } : {}),
         rate: pitchRateOf(characterId),
         turn,
-        onDone,
+        onDone: lineDone,
         stale: stale ? () => stale('playhead') : undefined,
-        onError: (error) => surfaceTtsError(String((error as Error)?.message ?? '')),
+        onError: (error) => failLine(String((error as Error)?.message ?? '')),
       }).finally(settleTts);
       return;
     }
-    const worthStreaming = text.length >= STREAM_MIN_CHARS;
-    if (canStream && worthStreaming && queue) {
-      const handle = queue.enqueueStream(characterId, text, pitchRateOf(characterId), {
+    if (route === 'stream' && queue) {
+      const slot = queue.enqueueStream(characterId, text, pitchRateOf(characterId), {
         turn,
-        onDone,
+        onDone: lineDone,
         ...(stale ? { stale: () => stale('playhead') } : {}),
         // A Fish line that falls back to the Fast voices arrives as one WAV,
         // and so does a "Sei voices" line spoken on-device (261110).
         ...(fishTtsCall || seiVoicesCall ? { sniff: true } : {}),
       });
-      void sei
-        .voiceTtsStream({ characterId, text, ...ttsCtx })
+      // The stream's chunks and its terminal error arrive through
+      // applyTtsPush; this wrapper tells the line which happened.
+      const handle: LineStreamHandle = {
+        push: (chunk) => {
+          firstAudio?.();
+          slot.push(chunk);
+        },
+        end: () => slot.end(),
+        fail: () => slot.fail(),
+        error: (msg) => failLine(msg, () => slot.fail()),
+      };
+      void (pre?.route === 'stream' ? pre.started : sei.voiceTtsStream({ characterId, text, ...ttsCtx }))
         .then(({ streamId }) => {
           if (session !== mySession) {
             handle.fail();
@@ -1028,8 +1265,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           }
         })
         .catch((err) => {
-          handle.fail();
-          surfaceTtsError(String((err as Error)?.message ?? ''));
+          failLine(String((err as Error)?.message ?? ''), () => handle.fail());
           settleTts();
         });
       return;
@@ -1046,22 +1282,21 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const slot = queue?.enqueueStream(characterId, text, pitchRateOf(characterId), {
       blob: true,
       turn,
-      onDone,
+      onDone: lineDone,
       ...(stale ? { stale: () => stale('playhead') } : {}),
     });
-    void sei
-      .voiceTts({ characterId, text, ...ttsCtx })
+    void (pre?.route === 'clip' ? pre.started : sei.voiceTts({ characterId, text, ...ttsCtx }))
       .then((buf) => {
         if (session !== mySession) {
           slot?.fail();
           return;
         }
+        firstAudio?.();
         slot?.push(buf);
         slot?.end();
       })
       .catch((err) => {
-        slot?.fail();
-        surfaceTtsError(String((err as Error)?.message ?? ''));
+        failLine(String((err as Error)?.message ?? ''), () => slot?.fail());
       })
       .finally(settleTts);
   }
@@ -1083,8 +1318,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
    * another speaker's, or the turn was superseded — is mirrored to the peers
    * immediately: the room heard it, so its transcripts must too, it just takes
    * no floor and chains nothing. */
-  function speakAndCapture(characterId: string, text: string, originSeq: number, ctx: SpokenLineContext): void {
-    speakCompanionLine(characterId, text, ctx);
+  function speakAndCapture(
+    characterId: string,
+    text: string,
+    originSeq: number,
+    ctx: SpokenLineContext,
+    prefetch?: TtsPrefetch,
+  ): void {
+    speakCompanionLine(characterId, text, ctx, prefetch);
     const current = originSeq === directorSeq;
     // Floor-steal (260708): an armed capture whose speaker has produced NOTHING
     // yet is a pending floor, not a held one. A real spoken line from someone
@@ -1126,7 +1367,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     pendingCompanionLines = [];
     for (const line of lines) {
       if (get().participants.includes(line.characterId)) {
-        speakAndCapture(line.characterId, line.text, line.seq, line.ctx);
+        speakAndCapture(line.characterId, line.text, line.seq, line.ctx, line.prefetch);
+      } else {
+        discardTtsPrefetch(line.prefetch);
       }
     }
   }
@@ -1328,7 +1571,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         // floor and the idle-starter clock free up as soon as the quiet is
         // real. A straggler line landing inside the grace still feeds the
         // capture and re-arms the normal quiet window.
-        const k = useDataStore.getState().summons[speakerId]?.kind;
+        const st = useDataStore.getState().summons[speakerId];
+        // 261130: waiting for the world = answering in the app, like idle.
+        const k = st?.kind === 'connecting' && st.stage === 'waiting_world' ? 'idle' : st?.kind;
         if (
           k !== 'online' &&
           k !== 'connecting' &&
@@ -1420,6 +1665,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // nudge's end_call could hang up the call in the middle of the share.
     const eligible = idleNudgeEligible(s.participants, summons, useBackseatStore.getState().sharingFor);
     idleNudgeInFlight = true;
+    connectClock.closeOpener(); // a nudged line is not the opener
     // Read BEFORE the turn runs and spend it here: main gets a different note
     // for a follow-up, and only one follow-up goes out per question.
     const awaitingAnswer = idleQuestionMode();
@@ -1555,7 +1801,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   /** A player utterance arrived (from the mic). Barge-in already cleared the
    * audio queue; here we supersede any running chain, mirror the line to the
    * non-responders for context, and kick off the responder's turn. */
-  function dispatchUserTurn(text: string, span?: { t0: number; t1: number }): void {
+  function dispatchUserTurn(text: string, span?: { t0: number; t1: number; speechEnd?: number }): void {
     const parts = get().participants;
     if (!parts.length || get().status !== 'live') return;
     // 261112: the first utterance after a confirmed barge-in is the one that
@@ -1571,6 +1817,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // unattended call alive).
     noteCallActivity();
     replyClockAt = performance.now(); // start the reply-latency clock (see speakCompanionLine)
+    connectClock.closeOpener(); // a clip heard after this answers the player
     const mySeq = ++directorSeq; // cancels any in-flight companion chain
     clearTurnCapture(); // a fresh utterance supersedes any pending turn capture
     lastReactorId = null; // fresh utterance: reset the chain's spread memory
@@ -1616,7 +1863,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // back over the push long after the send, and backseat's own loop owns
     // its reply), so those wait for the give-up timer.
     const inGame = parts.some(inGameNow);
-    replyClock.utterance(mySeq, inGame ? 'in_game' : 'app');
+    replyClock.utterance(mySeq, inGame ? 'in_game' : 'app', span?.speechEnd);
     const directTurns: Promise<void>[] = [];
     for (const id of parts) {
       if (capture && id === sharingFor) {
@@ -1678,6 +1925,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // record = a generation the renderer never dispatched (an in-world say()
       // routed up), which is current by definition.
       const originSeq = speakerOriginSeq.get(characterId) ?? directorSeq;
+      // 261127 (T563): the dialed companion's first line is the greeting.
+      connectClock.greetLine(characterId, ctx.replyTiming?.llmStartAt);
       // Lines can arrive before the (first) line opens, or while a call scene
       // is still walking the companion on (introHold): buffer, and flush when
       // the gate lifts. Anything outside those two states has no call to speak
@@ -1685,6 +1934,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (s.status === 'connecting' || (s.status === 'live' && s.introHold)) {
         if (pendingCompanionLines.length < MAX_PENDING_COMPANION_LINES) {
           pendingCompanionLines.push({ characterId, text, seq: originSeq, ctx });
+          // 261128 (T571): live but held by a call scene's walk-on: its TTS
+          // can start now, so the line is ready the moment she arrives.
+          if (s.status === 'live') prefetchPendingTts();
         }
         return;
       }
@@ -1732,7 +1984,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     if (push.chunk) handle.push(push.chunk);
     if (push.done || push.error) {
       ttsStreams.delete(streamId);
-      if (push.error) handle.fail();
+      if (push.error) handle.error(push.error);
       else handle.end();
       pendingTts = Math.max(0, pendingTts - 1);
       maybeFinishRemoteEnd();
@@ -1741,6 +1993,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
   try {
     offTtsChunk = sei.onVoiceTtsChunk?.((push) => {
+      if (ttsDiscarded.has(push.streamId)) {
+        if (push.done || push.error) ttsDiscarded.delete(push.streamId);
+        return;
+      }
       if (!ttsStreams.has(push.streamId)) {
         if (ttsOrphans.size > 32) ttsOrphans.clear();
         const list = ttsOrphans.get(push.streamId) ?? [];
@@ -1833,6 +2089,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     lastSpoken: '',
     lastSpokenId: null,
     callNotice: '',
+    voiceFailing: false,
     error: null,
     connectingDetail: null,
     liveAt: null,
@@ -1863,12 +2120,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       speakerOriginSeq.clear();
       lastReactorId = null;
       const dialStart = Date.now();
+      connectClock.start(characterId);
       liveSince.clear();
       interruptStats.reset();
       cutTracker.clear();
       replyClock.reset();
       pendingTts = 0;
-      pendingCompanionLines = [];
+      dropPendingCompanionLines();
       remoteEndAt = null;
       remoteDrainedAt = null;
       ttsStreams.clear();
@@ -1890,6 +2148,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         lastSpoken: '',
         lastSpokenId: null,
         callNotice: '',
+        voiceFailing: false,
         error: null,
         connectingDetail: null,
         liveAt: null,
@@ -1905,6 +2164,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // to MicAccessCard, which dials again by itself once access is on.
       const mic = await micPreflight();
       if (session !== mySession) return;
+      connectClock.mark('mic_permission_ms');
       if (mic !== 'ok') {
         set({
           participants: [],
@@ -1953,6 +2213,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // and is buffered into pendingCompanionLines, then spoken once we go live.
       speakerOriginSeq.set(characterId, directorSeq); // date the greet's lines
       void sei.voiceGreet?.(characterId)?.catch(() => {});
+      // Main greets over the bot's port when this companion is in a game
+      // (index.ts greetVoiceCall), else with a standalone turn.
+      connectClock.note({
+        greetPath: useDataStore.getState().summons[characterId]?.kind === 'online' ? 'in_game' : 'app',
+      });
 
       queue = createAudioQueue(
         (speaking, cid, text) => {
@@ -1986,15 +2251,22 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           // First audible sample of this clip: the companion is talking NOW.
           // Everything the player can see of that lands together here, so the
           // caption advances with the voice rather than ahead of it.
+          // 261121: audio is back, so the voice-failure notice (if it is
+          // the one up) and the forced captions go.
+          unvoicedRun = null;
+          const clearNotice = voiceFailNotice.audible() && get().callNotice === voiceFailNoticeText;
           set({
             speaking: true,
             speakingId: cid,
             ...(text ? { lastSpoken: text, lastSpokenId: cid } : {}),
+            ...(get().voiceFailing ? { voiceFailing: false } : {}),
+            ...(clearNotice ? { callNotice: '' } : {}),
           });
           // Echo gate: this exact text is now coming out of the speakers, so
           // the mic hearing these words back is her, not the player.
           if (text) noteAudibleLine(text);
           replyClock.audible();
+          if (connectClock.audible()) logConnectTiming();
           dictation?.armBargeGrace();
         },
       );
@@ -2009,7 +2281,17 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // back to English rather than blocking the dial.
       // 260725: the same read feeds the STT policy (sttPolicy.ts) — whether the
       // local Whisper worker boots at all, and whether cloud Scribe is wired.
-      const callCfg = await sei.getConfig().catch(() => null);
+      // 261128 (T571): this read and the two status reads below are
+      // independent, so all three go out together and are awaited in order
+      // (one round trip to main instead of three). Each keeps its own
+      // fallback, exactly as when they ran one after another.
+      const callCfgRead = sei.getConfig().catch(() => null);
+      const elevenKeyRead = (async () => (await sei.voiceElevenKeyStatus?.())?.present === true)();
+      const speechPackRead = (async () => sei.speechPackStatus?.())();
+      // Settled below; until then a rejection is not unhandled.
+      elevenKeyRead.catch(() => {});
+      speechPackRead.catch(() => {});
+      const callCfg = await callCfgRead;
       if (session !== mySession) return;
       // 261116: the player's language (chat_language, else the UI language).
       const chatLanguage = userChatLanguage(callCfg);
@@ -2022,7 +2304,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // cost of counting it here is only whole-clip playback, dev-only.)
       let elevenKeyPresent = false;
       try {
-        elevenKeyPresent = (await sei.voiceElevenKeyStatus?.())?.present === true;
+        elevenKeyPresent = await elevenKeyRead;
       } catch {
         /* status read failed → assume absent, which only costs streaming */
       }
@@ -2044,6 +2326,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         localTtsCall && callCfg?.tts_engine === 'local' && localTtsModel(callCfg) === 'fish';
       fishOverrideIds = new Set(fishTtsCall ? Object.keys(callCfg?.fish_voice_overrides ?? {}) : []);
       fishNoticeReasons.clear();
+      voiceFailNotice.reset();
+      voiceFailNoticeText = '';
+      unvoicedRun = null;
       // 260725: kind from the fresh config read (main truth), not the display
       // store — the store can be UNKNOWN (null) at call time.
       // 260816 SenseVoice: the policy also reads whether the SenseVoice pack is
@@ -2051,16 +2336,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // is the model-missing rule anyway) and the app UI language.
       let sensevoiceReady = false;
       try {
-        const status = await sei.speechPackStatus?.();
+        const status = await speechPackRead;
         sensevoiceReady = status?.packs?.['stt-sensevoice']?.state === 'ready';
       } catch {
         /* absent bridge / failed read → whisper behavior */
       }
       if (session !== mySession) return;
+      connectClock.mark('setup_reads_ms');
       const policy = sttPolicy(callCfg, callCfg?.ai_backend_kind ?? 'cloud-proxy', {
         uiLanguage: callCfg?.ui_language,
         sensevoiceReady,
       });
+      connectClock.note({ sttLocal: policy.localModel });
       // The SenseVoice local leg: utterance PCM → main-side sherpa. Text comes
       // back already normalized (main applies the same normalizeSttText as the
       // cloud path).
@@ -2084,7 +2371,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // disable stays SILENT: in 'none' mode it must not raise the backup-
       // model prompt the way a genuine upstream failure does.
       let cloudSttSilentOff = false;
-      const cloudTranscribe = async (audio: Float32Array, hint?: SttHint): Promise<string | null> => {
+      const cloudTranscribe = async (audio: Float32Array, hint?: SttHint): Promise<string | CloudPass | null> => {
         if (cloudSttOff || !sei.voiceStt) return null;
         try {
           // No language pin (260725): Scribe auto-detects per utterance, and
@@ -2110,7 +2397,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
               `[sei/voice] barge: unsure burst word dropped (logprob ${res.minWordLogprob?.toFixed(2)}) — "${res.text.slice(0, 40)}"`,
             );
           }
-          return text;
+          // 261127: a bare laughter tag; the arbiter keeps it only when the
+          // clip had a voice in it (dictation.ts laughHasVoice).
+          const audioEvent = (res as { audioEvent?: 'laugh' }).audioEvent;
+          return audioEvent === 'laugh' && text ? { text, audioEvent } : text;
         } catch {
           return null; // transient — local covers this utterance, retry on the next
         }
@@ -2124,9 +2414,26 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             callCfg?.ui_language,
             typeof navigator !== 'undefined' ? navigator.language : undefined,
           ),
+          // 261127 Settings > Microphone: device + sensitivity.
+          micDeviceId: micDeviceIdOf(callCfg?.mic_device_id),
+          gateScale: micGateScale(callCfg?.mic_sensitivity),
+          onMicFallback: () => {
+            if (session !== mySession) return;
+            set({ callNotice: t('[using the default microphone, the one picked in Settings is not connected]') });
+            try {
+              sei.track('mic_device_fallback', { surface: 'call' });
+            } catch {
+              /* analytics is never load-bearing */
+            }
+          },
+          onAudioEvent: (kept) => {
+            if (session !== mySession) return;
+            interruptStats.note(kept ? 'laugh_kept' : 'laugh_dropped');
+          },
           // Output path settled — safe to schedule the ring (see ringNow).
           onMicReady: () => {
             window.clearTimeout(ringFallback);
+            if (session === mySession) connectClock.mark('mic_open_ms');
             ringNow();
           },
           // Mode matrix (sttPolicy.ts): cloud users without the local-fallback
@@ -2261,6 +2568,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         dictation = null;
         return;
       }
+      connectClock.mark('stt_ready_ms');
       dictation.setMuted(useUiStore.getState().callMuted);
 
       // Stay OUTGOING (ringing, no stopwatch) until the min ring has elapsed AND
@@ -2280,6 +2588,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
 
       // Connected: the stopwatch starts HERE, the moment we are actually ready.
+      connectClock.connected({ minRingMs: MIN_RING_MS, greetingTimedOut: pendingCompanionLines.length === 0 });
       const now = Date.now();
       liveSince.set(characterId, now);
       interruptStats.join(characterId);
@@ -2292,6 +2601,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         stopAmbience = startAmbience();
       }
       set({ status: 'live', connectingDetail: null, liveAt: now });
+      // 261128 (T571): the buffered opener's TTS starts NOW, so it synthesizes
+      // during the pickup beat below (or a call scene's walk-on) instead of
+      // after it. When the lines are handed to the queue they use it.
+      prefetchPendingTts();
 
       // Idle conversation starter: the quiet clock starts at connect (the
       // greeting about to play immediately resets it anyway) and ticks for the
@@ -2310,7 +2623,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       window.setTimeout(() => inactivityTick(mySession), IDLE_TICK_MS);
 
       // A one-second beat after "connected" before the companion speaks — a real
-      // pickup pause, and a head start for the greeting's TTS first byte.
+      // pickup pause. The opener's TTS was requested at connect (above), so
+      // its first audio is usually waiting by the time the beat ends.
       await wait(CONNECT_SPEAK_DELAY_MS);
       if (session !== mySession) return;
       // A call scene still walking the companion on keeps the lines buffered;
@@ -2382,7 +2696,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         .voiceCallSetActive({
           characterId,
           active: false,
-          ...(since !== undefined ? { connectedMs: Date.now() - since, ...interruptsFor(characterId) } : {}),
+          ...(since !== undefined
+            ? { connectedMs: Date.now() - since, ...interruptsFor(characterId), ...connectFor(characterId) }
+            : {}),
           reason,
         })
         .catch(() => {});
@@ -2415,7 +2731,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       speakerOriginSeq.clear();
       lastReactorId = null;
       pendingTts = 0;
-      pendingCompanionLines = [];
+      dropPendingCompanionLines();
       remoteEndAt = null;
       remoteDrainedAt = null;
       for (const t of remoteEndTimers) window.clearTimeout(t);
@@ -2435,12 +2751,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           .voiceCallSetActive({
             characterId: id,
             active: false,
-            ...(since !== undefined ? { connectedMs: now - since, ...interruptsFor(id) } : {}),
+            ...(since !== undefined ? { connectedMs: now - since, ...interruptsFor(id), ...connectFor(id) } : {}),
             reason,
           })
           .catch(() => {});
       }
       liveSince.clear();
+      connectClock.reset();
       directorSendSeq.clear();
       directorSendFailed.clear();
       reconnectingCount = 0;
@@ -2459,6 +2776,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         lastSpoken: '',
         lastSpokenId: null,
         callNotice: '',
+        voiceFailing: false,
         error: null,
         connectingDetail: null,
         liveAt: null,
@@ -2528,6 +2846,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
  */
 export function voiceTtsDrained(): boolean {
   return pendingTts === 0 && !(queue?.speaking() ?? false);
+}
+
+/** 261127: Settings > Microphone sensitivity moved during a call. The device
+ * choice waits for the next call (reopening the mic mid-call would reset the
+ * echo canceller); the threshold applies at once. */
+export function applyMicSensitivityToCall(sensitivity: number): void {
+  dictation?.setGateScale(micGateScale(sensitivity));
 }
 
 // Dev-only (Vite HMR): let the STALE instance release the world before the

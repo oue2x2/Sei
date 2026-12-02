@@ -19,13 +19,15 @@
 import { Vec3 } from 'vec3'
 import mcDataLib from 'minecraft-data'
 import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig } from './dig.js'
-import { goTo as realGoTo, dropWalkOpts } from './pathfind.js'
-import { isUnreachable, noteUnreachable, isUnreachableResult } from './unreachable.js'
-import { inventoryCounts } from './pickup.js'
+import { goTo as realGoTo, dropWalkOpts, VERTICAL_HINT_RE } from './pathfind.js'
+import { noteUnreachable, isUnreachableResult, unreachableDetail, knownUnreachableLine } from './unreachable.js'
+import { whereFromYou } from '../observers/whereFromYou.js'
+import { inventoryCounts, stepToDrop as realStepToDrop } from './pickup.js'
 import { dropItemsFor } from './mineVein.js'
 import { droppedItemName } from '../observers/entities.js'
 import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
 import { resolveTerm } from '../loose-terms.js'
+import { pickBlock } from './blockPick.js'
 
 // An out-of-range dig only says something about the block when she ended up
 // within this distance of it (the rule registry.js and unreachable.js keep).
@@ -34,10 +36,7 @@ export const UNREACHABLE_NEAR_M = 8
 // stands under it: walking closer would not have helped.
 const DIG_UNDER_H = 2
 // pathfind's vertical hint, which the dig result can carry as well.
-const VERTICAL_HINT = / — unreachable — try build to Y=-?\d+(\.\d+)?/
-// Name lookups look at this many hits, nearest first, so blocks she could not
-// reach a moment ago can be skipped.
-const NAME_CANDIDATES = 24
+const VERTICAL_HINT = VERTICAL_HINT_RE
 // After the dig: how long to wait for the drop to land in the bag, and how far
 // to look for it on the ground when it did not.
 const DROP_WAIT_MS = 1000
@@ -88,34 +87,52 @@ function blockIdsFor(bot, name) {
 }
 
 /**
- * The block a name asks for: the nearest one she has not just failed to
- * reach. Returns { block } or { reason } when there is none to dig.
+ * The block a name asks for: the one find would answer (blockPick.js), so it
+ * skips blocks she just failed to reach and prefers an open one over one
+ * buried in rock. Returns { block } or { reason } when there is none to dig.
+ *
+ * 261129 (pass 69): this was the plain nearest block she had not failed to
+ * reach. In the 11-29 scorecard errands-03 find answered the surface coal
+ * 24m off, then dig({block:"coal_ore"}) went for a buried coal under her,
+ * the walk dug down after it, and she was stuck 10 blocks below the player
+ * for the rest of the errand.
  */
 function findNamedBlock(bot, name, maxDistance) {
   const ids = blockIdsFor(bot, name)
   const origin = bot.entity?.position
   const point = origin && Number.isFinite(origin.x) ? origin : undefined
-  let hits = []
-  if (typeof bot.findBlocks === 'function') {
-    try {
-      hits = bot.findBlocks({
-        matching: ids.length ? ids : (b) => b?.name === name,
-        maxDistance,
-        count: NAME_CANDIDATES,
-        point,
-      }) ?? []
-    } catch { hits = [] }
-  } else if (typeof bot.findBlock === 'function') {
-    const b = bot.findBlock({ matching: ids.length ? ids : (x) => x?.name === name, maxDistance })
+  const matching = ids.length ? ids : (b) => b?.name === name
+  if (typeof bot.findBlocks !== 'function') {
+    if (typeof bot.findBlock !== 'function') return { reason: `no ${name} within ${maxDistance}m` }
+    const b = bot.findBlock({ matching, maxDistance })
     return b ? { block: b } : { reason: `no ${name} within ${maxDistance}m` }
   }
-  if (!hits.length) return { reason: `no ${name} within ${maxDistance}m` }
-  const fresh = hits.find((h) => !isUnreachable(bot, h))
-  if (!fresh) {
-    return { reason: `every ${name} nearby (${hits.length}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one` }
+  let pick
+  try { pick = pickBlock(bot, { matching, maxDistance, point }) } catch { pick = { none: 'empty' } }
+  if (pick.none === 'empty') return { reason: nothingWithin(bot, name, ids, maxDistance, point) }
+  if (pick.none === 'unreachable') {
+    return { reason: `every ${name} nearby (${pick.skipped}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one` }
   }
-  const block = bot.blockAt?.(new Vec3(fresh.x, fresh.y, fresh.z))
+  const p = pick.pos
+  const block = bot.blockAt?.(new Vec3(p.x, p.y, p.z))
   return block ? { block } : { reason: `no ${name} within ${maxDistance}m` }
+}
+
+// 261123 (pass 62): when nothing is within the asked distance, how far the
+// nearest one is. In gather_craft-02 she asked for stone within 6m while
+// swimming up: the stone her last snapshot put 4 blocks below her was 7
+// below by the time the dig ran, and a bare "no stone within 6m" read as the
+// tool being wrong about stone she could see.
+const FARTHER_LOOK_M = 24
+function nothingWithin(bot, name, ids, maxDistance, point) {
+  const base = `no ${name} within ${maxDistance}m`
+  if (!point || maxDistance >= FARTHER_LOOK_M || typeof bot.findBlocks !== 'function') return base
+  try {
+    const far = bot.findBlocks({ matching: ids.length ? ids : (b) => b?.name === name, maxDistance: FARTHER_LOOK_M, count: 1, point }) ?? []
+    if (!far.length) return base
+    const where = whereFromYou({ x: far[0].x + 0.5, y: far[0].y, z: far[0].z + 0.5 }, point)
+    return where ? `${base} of where you are now; the nearest is ${where}` : base
+  } catch { return base }
 }
 
 async function resolveTarget(args, bot) {
@@ -177,12 +194,13 @@ function haveOf(bot, items) {
  * @param {object} args  DigSchema args
  * @param {import('mineflayer').Bot} bot
  * @param {{ signal?: AbortSignal, pathfinder_timeout_ms?: number }} [config]
- * @param {{ goTo?: Function, digAction?: Function, sleep?: (ms:number)=>Promise<void> }} [_deps]
+ * @param {{ goTo?: Function, digAction?: Function, sleep?: (ms:number)=>Promise<void>, stepToDrop?: Function }} [_deps]
  */
 export async function digToolAction(args, bot, config, _deps) {
   const goTo = _deps?.goTo ?? realGoTo
   const digAction = _deps?.digAction ?? realDigAction
   const sleep = _deps?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+  const stepToDrop = _deps?.stepToDrop ?? realStepToDrop
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
   if (args?.to != null) return digAction(args, bot, config)
@@ -196,6 +214,14 @@ export async function digToolAction(args, bot, config, _deps) {
     return `no block at ${pos.x},${pos.y},${pos.z} (target was ${name})`
   }
   const items = dropItemsFor(bot, name)
+
+  // 261123 (pass 62): out of reach and already failed to reach a moment ago:
+  // the walk would fail the same way (gather_craft-02 A38 walked at the same
+  // buried iron a fourth time, from 17 blocks off, and ended in the river).
+  if (digReachDistance(bot, pos) > DIG_REACH) {
+    const known = knownUnreachableLine(bot, pos, 'digging')
+    if (known) return known
+  }
 
   // Walk into reach first, measured the way the dig measures it.
   let walk = null
@@ -237,7 +263,7 @@ export async function digToolAction(args, bot, config, _deps) {
   if (typeof r === 'string' && r.startsWith('out of range')) {
     // She ended up near it and still could not reach it: the next find,
     // gather or dig should pick another block.
-    if (shouldMarkUnreachable(bot, pos, walk)) noteUnreachable(bot, pos, 'out of reach')
+    if (shouldMarkUnreachable(bot, pos, walk)) noteUnreachable(bot, pos, 'out of reach', Date.now(), unreachableDetail(walk != null && walk !== 'reached' ? walk : r))
     if (walk != null) {
       // Say the vertical hint once.
       const w = VERTICAL_HINT.test(r) ? String(walk).replace(VERTICAL_HINT, '') : walk
@@ -262,6 +288,11 @@ export async function digToolAction(args, bot, config, _deps) {
   if (got === 0 && lying.length && !signal?.aborted) {
     const ep = lying[0].position
     await goTo(bot, Math.floor(ep.x), Math.floor(ep.y), Math.floor(ep.z), 1, DROP_WALK_MS, signal, dropWalkOpts(name))
+    if (signal?.aborted) return 'aborted'
+    // 261130 (pass 70): that walk ends anywhere within a block of it, which
+    // can be just outside the pickup box (and a drop in a 1-high cell under
+    // the ore above has no cell to stand in). The last step goes straight at it.
+    if (gainOf(before, bot, items) === 0) await stepToDrop(bot, lying[0], signal)
     if (signal?.aborted) return 'aborted'
     const until = Date.now() + DROP_WAIT_MS / 2
     got = gainOf(before, bot, items)

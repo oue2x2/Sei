@@ -161,4 +161,13 @@ describe('StardewLaunchPanel states (260909: one-step window, Set up / Launch)',
     const connecting = await renderLaunch({ install: installState(), world: open, summon: { kind: 'connecting', characterId: 'c1' } });
     expect(connecting).toContain('Connecting...');
   });
+
+  // 261130 (T595): waiting for the farm, the big button stops the wait.
+  it('waiting for the world: an enabled Stop waiting and the waiting line', async () => {
+    const panel = await renderLaunch({ install: installState(), summon: { kind: 'connecting', characterId: 'c1', stage: 'waiting_world' } });
+    const big = panel.match(/<button[^>]*>Stop waiting<\/button>/)?.[0] ?? '';
+    expect(big).not.toBe('');
+    expect(big).not.toContain('disabled');
+    expect(panel).toContain('Waiting for your world...');
+  });
 });

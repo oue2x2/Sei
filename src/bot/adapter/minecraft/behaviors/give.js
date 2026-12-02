@@ -41,10 +41,19 @@ function distance(a, b) {
   return Number.isFinite(d) ? d : Infinity
 }
 
+// 261130 (quality pass 70): aim the toss at their feet, not their chest. A
+// toss flies about 3 blocks when she looks level, and the player can only
+// pick it up 2s after it lands, so from the 1.5-2 blocks a walk ends at it
+// came down 1.5-2 blocks past them, out of their reach: "gave 6 coal to
+// Alex, tossed at their feet" with the coal on the ground behind Alex (2 of
+// 4 in the pass 70 repro give_far). Looking down at the feet sends it about
+// half as far, and down onto them.
+export const TOSS_AIM_Y = 0.2
+
 async function faceEntity(bot, ent) {
   const p = ent?.position
   if (!p || typeof bot?.lookAt !== 'function') return
-  const target = typeof p.offset === 'function' ? p.offset(0, 1.2, 0) : { x: p.x, y: p.y + 1.2, z: p.z }
+  const target = typeof p.offset === 'function' ? p.offset(0, TOSS_AIM_Y, 0) : { x: p.x, y: p.y + TOSS_AIM_Y, z: p.z }
   let timer = null
   try {
     await Promise.race([
@@ -153,6 +162,14 @@ export async function giveAction(args, bot, config, _deps) {
     // A walk that did not reach will not do better a second time.
     if (!String(walked).startsWith('reached') || attempt === APPROACH_TRIES - 1) {
       const gap = Number.isFinite(after) ? `, ${after.toFixed(1)}m away` : ''
+      // 261129 (pass 69): the walk out of a hole (registry.js) answers in
+      // whole sentences (where she is stuck, what to do); keep them out of
+      // the parentheses.
+      const w = String(walked)
+      if (/[.:] /.test(w)) {
+        const g = Number.isFinite(after) ? ` (${after.toFixed(1)}m away)` : ''
+        return `could not get to ${name}${g}, so nothing was given; you still have ${have} ${item}. ${w}`
+      }
       return `could not get to ${name} (${walked}${gap}), so nothing was given; you still have ${have} ${item}`
     }
   }

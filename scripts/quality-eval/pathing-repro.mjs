@@ -70,6 +70,20 @@
 //   beach_hole_a/b/c the combat_night holes on the natural beach: goTo from
 //                   where she was stuck. natural: no arena, so run these
 //                   alone right after the reset (--cases beach_hole_a,...)
+//   river62_player / river62_land / river62_pillar / river62_iron  261123
+//                   (pass 62), natural: the gather_craft-02 beach river. From
+//                   the bed, goTo the player / a grass spot on the bank (up to
+//                   2 calls), pillar up 3; and the buried iron under the river:
+//                   goTo it twice, dig it, find iron again
+//   dig_name_after_find / shaft10_give / pocket10_give / buried_coal_give
+//                   261129 (pass 69): the errands-03 pit chain
+//   gather_coal_buried / gather_coal_give  261130 (pass 70): a buried coal
+//                   vein 8-9 below her and the errands surface coal cube 24m
+//                   off: gather 6 coal (then give it); success = on the surface
+//   gather_stone_outcrop a stone boulder 9 off on the grass: gather 6 stone
+//   give_far        at the cube with 6 coal, give to the player 28 blocks off
+//   dig_coal_cube / gather_coal_cube  the cube's drops: dig one by name from
+//                   S, or gather all 8 next to it; success = in her bag
 //
 // Shaft and follow cases only count as success on the SURFACE next to the
 // player: tunnelling along under the player's feet is not "reached".
@@ -78,7 +92,7 @@
 // it in ~/suisei/eval/QUEUE.md first.
 import fs from 'node:fs'
 import path from 'node:path'
-import { serverCtl, cmds, itemCount } from './lib/server.mjs'
+import { serverCtl, cmds, itemCount, entityCount, query } from './lib/server.mjs'
 import { connectPlayer, distTo, entityOf, goals } from './lib/player.mjs'
 import { startCompanion, companionName, PLAYER } from './lib/companionProc.mjs'
 import { Vec3 } from 'vec3'
@@ -749,6 +763,317 @@ CASES.river_dig_stone = riverCase(RIVER, async (ctx) => {
   }
   return out
 })
+
+// ── 261123 (quality pass 62): the gather_craft-02 river, natural world ──
+// She ended up on the bed of the beach river by 162,57,-12 and never got out
+// (goTo the bank stuck / cant_reach / timeout, pillar "no solid floor"), and
+// before that walked at the same buried iron (150,47,-16) five times.
+// success = out of the water and near where she was going.
+function riverBed62(goal, { player = { x: 165, z: 2 } } = {}) {
+  return {
+    natural: true,
+    give: ['stone_pickaxe', 'cobblestone 1'],
+    async run(ctx) {
+      await placeOnSurface(ctx, PLAYER, player.x, player.z)
+      await cmds([`tp ${ctx.bot} 162.5 58 -11.5`])
+      await sleep(2500)
+      const start = await ctx.comp.probe()
+      const t0 = Date.now()
+      const out = []
+      let r = null
+      for (let i = 0; i < 2; i++) {
+        r = await ctx.exec('goTo', goal(ctx), { timeoutMs: 90000 })
+        out.push(String(r.result ?? r.error).slice(0, 220))
+        const pr = await ctx.comp.probe()
+        if (pr && pr.wet === false && Number(pr.pos?.y) >= 62.5) break
+      }
+      const ms = Date.now() - t0
+      const pr = await ctx.comp.probe()
+      const g = goal(ctx)
+      const to = g.player ? entityOf(ctx.pbot, PLAYER)?.position ?? ctx.pbot.entity.position : g
+      const d = Math.hypot(pr.pos.x - to.x, pr.pos.z - to.z)
+      return { results: out, calls: out.length, ms, start: hpos(start?.pos), pos: hpos(pr?.pos), wet: pr?.wet, oxy: pr?.oxy, dist: Number(d.toFixed(1)), success: pr?.wet === false && Number(pr?.pos?.y) >= 62.5 && d <= 4.5 }
+    },
+  }
+}
+CASES.river62_player = riverBed62(() => ({ player: PLAYER, range: 3 }))
+CASES.river62_land = riverBed62(() => ({ x: 168, y: 63, z: -14, range: 2 }))
+// Pillar up from the bed: wants a quick answer that says what works.
+CASES.river62_pillar = {
+  natural: true,
+  give: ['cobblestone 8'],
+  async run(ctx) {
+    await placeOnSurface(ctx, PLAYER, 165, 2)
+    await cmds([`tp ${ctx.bot} 162.5 58 -11.5`])
+    await sleep(2500)
+    const t0 = Date.now()
+    const r = await ctx.exec('build', { direction: 'below', count: 3, block: 'cobblestone' }, { timeoutMs: 60000 })
+    const pr = await ctx.comp.probe()
+    return { result: String(r.result ?? r.error).slice(0, 240), ms: Date.now() - t0, pos: hpos(pr?.pos), wet: pr?.wet, success: /goTo a spot on land/.test(String(r.result)) }
+  },
+}
+// The buried iron under the river: find + goTo it, then the same goTo and a
+// dig at it again (A26, A32, A38). success = she is not in the water at the
+// end and the repeats did not walk (each under 2s).
+CASES.river62_iron = {
+  natural: true,
+  give: ['stone_pickaxe'],
+  async run(ctx) {
+    await placeOnSurface(ctx, PLAYER, 165, 2)
+    await placeOnSurface(ctx, ctx.bot, 163, -3)
+    await sleep(2500)
+    const target = { x: 150, y: 47, z: -16 }
+    const steps = []
+    const t = async (name, args) => {
+      const t0 = Date.now()
+      const r = await ctx.exec(name, args, { timeoutMs: 90000 })
+      const pr = await ctx.comp.probe()
+      steps.push({ name, ms: Date.now() - t0, result: String(typeof r.result === 'object' ? JSON.stringify(r.result) : (r.result ?? r.error)).slice(0, 200), pos: hpos(pr?.pos), wet: pr?.wet })
+    }
+    await t('goTo', { ...target, range: 3 })
+    await t('goTo', { ...target, range: 3 })
+    await t('dig', target)
+    await t('find', { name: 'iron_ore', maxDistance: 32 })
+    const repeatsMs = steps.slice(1, 3).map((s) => s.ms)
+    return { steps, success: steps.slice(1).every((s) => s.wet === false) && repeatsMs.every((m) => m < 2000) }
+  },
+}
+
+// 261129 (pass 69): the 2026-11-29 scorecard errands-03 chain. find said the
+// surface coal 24m off, dig({block}) went for a buried one in the stone below
+// her instead, she ended up 10 blocks down, and give() timed out twice
+// ("could not get to Alex (timeout — unreachable — try build to Y=71)").
+const strRes = (r) => String(typeof r?.result === 'object' ? JSON.stringify(r.result) : (r?.result ?? r?.error)).slice(0, 320)
+const hp = (p) => (p ? `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` : null)
+
+CASES.dig_name_after_find = {
+  // A buried coal 8 down a few blocks from her, nearer than the exposed
+  // coal the errands script puts on the surface: find, then dig by name the
+  // way the brain did. success = the dig went for the block find reported.
+  give: ['stone_pickaxe'],
+  async run(ctx) {
+    await cmds([
+      deepStone(),
+      `setblock ${S.x + 1} ${Y - 8} ${S.z - 3} coal_ore`,
+      `fill 198 ${Y} 10 199 ${Y + 1} 11 coal_ore`,
+    ])
+    await sleep(1000)
+    const t0 = Date.now()
+    const f = await ctx.exec('find', { name: 'coal_ore', maxDistance: 48 })
+    let found = null
+    try { found = (typeof f.result === 'object' ? f.result : JSON.parse(f.result)).pos } catch {}
+    const d = await ctx.exec('dig', { block: 'coal_ore', maxDistance: 48 }, { timeoutMs: 60000 })
+    const pr = await ctx.comp.probe()
+    const res = strRes(d)
+    // Which ore did the dig go for: the surface one (y >= Y) or the buried one?
+    const surface = /@19[89],7[12],1[01]\b|dug coal_ore/.test(res) && Number(pr?.pos?.y) >= Y - 0.5
+    await cmds([deepStone()])
+    return { find: found ? hp(found) : strRes(f), dig: res, ms: Date.now() - t0, pos: hp(pr?.pos), success: !!found && found.y >= Y && surface }
+  },
+}
+
+async function giveFromHole(ctx) {
+  const t0 = Date.now()
+  const before = await itemCount(PLAYER, 'coal')
+  const r = await ctx.exec('give', { item: 'coal', count: 1, player: PLAYER }, { timeoutMs: 120000 })
+  // A tossed item cannot be picked up for 2 s; give the player's pickup time.
+  let after = before
+  for (let i = 0; i < 12 && after <= before; i++) { await sleep(500); after = await itemCount(PLAYER, 'coal') }
+  const pr = await ctx.comp.probe()
+  return { result: strRes(r), ms: Date.now() - t0, pos: hp(pr?.pos), playerGot: after - before, success: after > before }
+}
+
+CASES.shaft10_give = {
+  // A 10-deep 1x1 shaft under S, cobblestone in her bag, give the player a
+  // coal on the surface 4 blocks off.
+  give: ['stone_pickaxe', 'cobblestone 15', 'coal 1'],
+  async run(ctx) {
+    await cmds([
+      deepStone(),
+      `fill ${S.x} ${Y - 10} ${S.z} ${S.x} ${Y - 1} ${S.z} air`,
+      `tp ${ctx.bot} ${S.x + 0.5} ${Y - 10} ${S.z + 0.5}`,
+    ])
+    await sleep(1500)
+    return giveFromHole(ctx)
+  },
+}
+
+CASES.pocket10_give = {
+  // The errands-03 shape: 10 down, at the bottom of a hole that is not a
+  // clean 1x1 shaft (an ore pocket mined out of the wall), give a coal.
+  give: ['stone_pickaxe', 'cobblestone 15', 'coal 1'],
+  async run(ctx) {
+    await cmds([
+      deepStone(),
+      `fill ${S.x} ${Y - 10} ${S.z} ${S.x} ${Y - 1} ${S.z} air`,
+      `fill ${S.x + 1} ${Y - 10} ${S.z} ${S.x + 2} ${Y - 9} ${S.z} air`,
+      `tp ${ctx.bot} ${S.x + 1.5} ${Y - 10} ${S.z + 0.5}`,
+    ])
+    await sleep(1500)
+    return giveFromHole(ctx)
+  },
+}
+
+CASES.buried_coal_give = {
+  // The whole errand the way it went live: goTo a buried coal 10 down (the
+  // walk digs its own way), dig it, then give it to the player.
+  give: ['stone_pickaxe', 'cobblestone 10'],
+  async run(ctx) {
+    const ore = { x: S.x + 1, y: Y - 10, z: S.z - 3 }
+    await cmds([deepStone(), `setblock ${ore.x} ${ore.y} ${ore.z} coal_ore`])
+    await sleep(1000)
+    const steps = []
+    const g = await ctx.exec('goTo', { ...ore, y: ore.y + 1, range: 3 }, { timeoutMs: 90000 })
+    steps.push({ goTo: strRes(g) })
+    const d = await ctx.exec('dig', ore, { timeoutMs: 30000 })
+    steps.push({ dig: strRes(d), pos: hp((await ctx.comp.probe())?.pos) })
+    await sleep(1000)
+    if ((await itemCount(ctx.bot, 'coal')) === 0) return { steps, success: false, result: 'no coal dug' }
+    const r = await giveFromHole(ctx)
+    return { steps, ...r }
+  },
+}
+
+// 261130 (pass 70): gather() anchored on the plain nearest block, the trap
+// pass 69 fixed for dig by name and find. In the 11-29 compare errands-02-A
+// gather({name:"coal_ore", count:8, maxDistance:48}) went for a buried seed
+// coal under her instead of the surface coal 24m off (the errands cube), dug
+// down to y=56, and the give from there timed out. The buried vein here sits
+// in the arena stone 8-9 below S (arenaReset rebuilds it every trial), nearer
+// than the cube.
+const COAL_CUBE = `fill 198 ${Y} 10 199 ${Y + 1} 11 coal_ore`
+const BURIED_VEIN = `fill ${S.x + 2} ${Y - 9} ${S.z - 3} ${S.x + 3} ${Y - 8} ${S.z - 2} coal_ore`
+const groundItems = (id = 'coal') => entityCount(`@e[type=item,x=${S.x},y=${Y},z=${S.z},distance=..40,nbt={Item:{id:"minecraft:${id}"}}]`)
+
+// Her position once a second while an action runs, and the lowest y.
+async function traced(ctx, name, args, timeoutMs = 150000) {
+  const t0 = Date.now()
+  const h = ctx.comp.execStart(name, args)
+  let r = null
+  h.done.then((v) => { r = v })
+  const path = []
+  let minY = Infinity
+  while (!r && Date.now() - t0 < timeoutMs) {
+    await Promise.race([h.done, sleep(1000)])
+    const pr = await ctx.comp.probe(1500)
+    if (pr?.pos) { minY = Math.min(minY, pr.pos.y); const c = `${hp(pr.pos)}${pr.inv?.coal ? `:${pr.inv.coal}` : ''}`; if (path[path.length - 1] !== c) path.push(c) }
+  }
+  if (!r) { ctx.comp.abort(h.id); r = await h.done }
+  return { r, ms: Date.now() - t0, path: path.join(' '), minY: Number.isFinite(minY) ? Math.floor(minY) : null }
+}
+
+async function gatherCoal(ctx, count, extra = {}) {
+  const { r, ms, path, minY } = await traced(ctx, 'gather', { name: 'coal_ore', count, ...extra })
+  await sleep(1500)
+  const pr = await ctx.comp.probe()
+  const coal = await itemCount(ctx.bot, 'coal')
+  const left = await groundItems()
+  return { result: strRes(r), ms, pos: hp(pr?.pos), minY, path, coal, left, ...(left ? { coalAt: await coalWhere() } : {}), surface: Number(pr?.pos?.y) >= Y - 0.5 }
+}
+
+CASES.gather_coal_buried = {
+  // The errands-02-A call from S: gather 6 coal, maxDistance 48. success =
+  // 6 coal in her bag, still on the surface, nothing of hers left lying.
+  world: [COAL_CUBE, BURIED_VEIN],
+  give: ['stone_pickaxe'],
+  async run(ctx) {
+    const g = await gatherCoal(ctx, 6, { maxDistance: 48 })
+    const ents = g.surface ? '' : await coalWhere(null)
+    return { ...g, ...(ents ? { ents } : {}), success: g.coal >= 6 && g.surface && g.left === 0 }
+  },
+}
+
+CASES.gather_coal_give = {
+  // The whole errand: gather 6 coal the same way, then hand it to the player.
+  world: [COAL_CUBE, BURIED_VEIN],
+  give: ['stone_pickaxe', 'cobblestone 10'],
+  async run(ctx) {
+    const g = await gatherCoal(ctx, 6, { maxDistance: 48 })
+    if (!g.coal) return { gather: g, success: false, result: 'no coal' }
+    const t0 = Date.now()
+    const before = await itemCount(PLAYER, 'coal')
+    const r = await ctx.exec('give', { item: 'coal', count: g.coal, player: PLAYER }, { timeoutMs: 120000 })
+    let after = before
+    for (let i = 0; i < 12 && after <= before; i++) { await sleep(500); after = await itemCount(PLAYER, 'coal') }
+    const pr = await ctx.comp.probe()
+    return { gather: g, give: strRes(r), ms: g.ms + Date.now() - t0, playerGot: after - before, givePos: hp(pr?.pos), coalOnGround: await groundItems(), success: after - before >= 6 }
+  },
+}
+
+// Where the coal items on the ground are (server view), for a give that said
+// "tossed at their feet" and the player got nothing.
+async function coalWhere(id = 'coal') {
+  const sel = id ? `@e[type=item,nbt={Item:{id:"minecraft:${id}"}}]` : '@e[type=!player,distance=..60,x=190,y=60,z=5]'
+  const out = await query(`execute as ${sel} run data get entity @s Pos`, { expect: /has the following entity data|No entity was found/ })
+  const lines = out.split('\n').filter((l) => /has the following entity data/.test(l))
+  return lines.map((l) => l.replace(/ has the following entity data: /, '@').replace(/d/g, '').replace(/\s+/g, '')).join(' ')
+}
+
+CASES.give_far = {
+  // The hand-over after the cube: she stands at the cube with 6 coal, the
+  // player 28 blocks west at P. success = the player has the coal.
+  world: [COAL_CUBE],
+  give: ['stone_pickaxe', 'coal 6'],
+  async run(ctx) {
+    await cmds([`tp ${ctx.bot} 199.5 ${Y} 10.5`])
+    await sleep(1200)
+    const t0 = Date.now()
+    const before = await itemCount(PLAYER, 'coal')
+    const { r, path } = await traced(ctx, 'give', { item: 'coal', count: 6, player: PLAYER }, 120000)
+    let after = before
+    for (let i = 0; i < 12 && after <= before; i++) { await sleep(500); after = await itemCount(PLAYER, 'coal') }
+    const pr = await ctx.comp.probe()
+    const ppos = ctx.pbot.entity?.position
+    return { result: strRes(r), ms: Date.now() - t0, path, pos: hp(pr?.pos), player: hp(ppos), playerGot: after - before, coalAt: after > before ? '' : await coalWhere(), success: after - before >= 6 }
+  },
+}
+
+CASES.gather_stone_outcrop = {
+  // A stone boulder on the grass 9 blocks off, and the arena's stone under
+  // the grass under her: gather 6 stone. The buried stone is one dig down
+  // (the grass), so either is fine; success = 6 cobblestone, on the surface.
+  world: [`fill ${S.x + 8} ${Y} ${S.z + 3} ${S.x + 10} ${Y + 2} ${S.z + 5} stone`],
+  give: ['stone_pickaxe'],
+  async run(ctx) {
+    const t0 = Date.now()
+    const r = await ctx.exec('gather', { name: 'stone', count: 6 }, { timeoutMs: 150000 })
+    const ms = Date.now() - t0
+    await sleep(1500)
+    const pr = await ctx.comp.probe()
+    const n = await itemCount(ctx.bot, 'cobblestone')
+    return { result: strRes(r), ms, pos: hp(pr?.pos), cobble: n, left: await groundItems('cobblestone'), success: n >= 6 && Number(pr?.pos?.y) >= Y - 1.5 }
+  },
+}
+
+// The pass 69 follow-up: errands-04-B "dug coal_ore, but the coal it dropped
+// is still on the ground at 198,71,10". The cube's bottom blocks leave a drop
+// in a 1-high cell under the coal above it.
+CASES.dig_coal_cube = {
+  // dig({block:"coal_ore"}) from S, one call. success = the coal is in her bag.
+  world: [COAL_CUBE],
+  give: ['stone_pickaxe'],
+  async run(ctx) {
+    const t0 = Date.now()
+    const d = await ctx.exec('dig', { block: 'coal_ore', maxDistance: 40 }, { timeoutMs: 60000 })
+    const ms = Date.now() - t0
+    await sleep(1000)
+    const pr = await ctx.comp.probe()
+    const coal = await itemCount(ctx.bot, 'coal')
+    return { result: strRes(d), ms, pos: hp(pr?.pos), coal, left: await groundItems(), success: coal >= 1 }
+  },
+}
+
+CASES.gather_coal_cube = {
+  // Next to the cube (where her dig ended in 01-B), gather all 8.
+  world: [COAL_CUBE],
+  give: ['stone_pickaxe'],
+  async run(ctx) {
+    await cmds([`tp ${ctx.bot} 196.5 ${Y} 9.5`])
+    await sleep(1200)
+    const g = await gatherCoal(ctx, 8)
+    return { ...g, success: g.coal >= 8 && g.left === 0 }
+  },
+}
 
 async function main() {
   const which = (opt('cases', null) || Object.keys(CASES).join(',')).split(',').filter(Boolean)

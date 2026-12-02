@@ -13,6 +13,7 @@
 // can shut down cleanly on SIGTERM / Electron quit / test teardown.
 
 import { createOrchestrator } from './orchestrator.js'
+import { rejoinKind, markSpawned } from './rejoin.js'
 import { playerLabel } from './convoMemory.js'
 import { createSessionState } from './sessionState.js'
 import { loadPlayer, savePlayer, formatPlayerSeedBlock } from './memory/player.js'
@@ -256,6 +257,16 @@ export async function start({ config, adapter, logger = console, onTerminalError
     logger,
   })
 
+  // 261126 (O5): what the brain was doing when a player line arrived, for the
+  // reply_latency `busy_at_line` phase (actionStats.js BUSY_AT_LINE).
+  function busyAtLine() {
+    const loop = orchestrator.currentLoop
+    if (!loop) return 'idle'
+    if (loop._llmCallInFlight) return 'llm'
+    if (loop.inFlight) return 'action'
+    return 'turn'
+  }
+
   // ── Attach adapter handlers ────────────────────────────────────────
   adapter.attach({
     onPlayerJoined: (player) => {
@@ -296,7 +307,7 @@ export async function start({ config, adapter, logger = console, onTerminalError
       // 261011: a real player line this bot should answer starts the
       // unanswered-chat clock (brain/actionStats.js). Counts only.
       if (evt.playerSpoke === true && !evt.gameEvent) {
-        try { sessionActionStats.notePlayerChat() } catch {}
+        try { sessionActionStats.notePlayerChat({ busy: busyAtLine() }) } catch {}
       }
       // Enqueue with the adapter-compatible payload shape (chat.js produced
       // { username, message, addressed, playerSpoke }; the priority queue's
@@ -410,6 +421,12 @@ export async function start({ config, adapter, logger = console, onTerminalError
       // greetingFired guards against re-firing on respawn-after-death.
       if (greetingFired) return
       greetingFired = true
+      // 261130 (T595): a rejoin in the same session (a kick with the world
+      // still open, or the world closed and reopened) gets a 'rejoined' tick
+      // instead of the first-join greeting. Read before markSpawned, which
+      // makes every later spawn of this process a rejoin.
+      const rejoin = rejoinKind(config)
+      markSpawned(config)
       setTimeout(() => {
         try {
           // 260514-ngj: spawn first-fire now enqueues sei:idle at P3 rather
@@ -420,7 +437,11 @@ export async function start({ config, adapter, logger = console, onTerminalError
           // greeting cannot starve a P0 attack or P1 chat that lands a beat
           // later. The 'hint' field is dropped — idle is observational by
           // construction, the seed prompt handles framing.
-          queue.enqueue(Priority.P3_IDLE, 'sei:idle', { reason: 'just_connected_first_spawn' })
+          queue.enqueue(
+            Priority.P3_IDLE,
+            'sei:idle',
+            rejoin ? { reason: 'rejoined', rejoin } : { reason: 'just_connected_first_spawn' },
+          )
         } catch (err) {
           logger.warn?.(`[sei/brain] spawn-idle enqueue failed: ${err.message}`)
         }
@@ -465,7 +486,7 @@ export async function start({ config, adapter, logger = console, onTerminalError
       try { orchestrator.recordIncomingChat?.(who, raw, { companion: false }) } catch {}
       // 261112: a voice line that cut her off mid-line (the renderer's barge-in).
       const cutIn = voice === true && interrupted === true
-      try { sessionActionStats.notePlayerChat({ voice: voice === true, origin: 'app', interrupted: cutIn }) } catch {}
+      try { sessionActionStats.notePlayerChat({ voice: voice === true, origin: 'app', interrupted: cutIn, busy: busyAtLine() }) } catch {}
       // 260708: a live voice-call utterance while the bot is in-game is NOT an
       // out-of-band text message, and the old framing ("NOT in the game with
       // you right now") was factually wrong on every line of a play-while-

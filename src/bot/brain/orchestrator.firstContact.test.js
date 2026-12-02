@@ -265,3 +265,48 @@ describe('261017 no second greeting turn', () => {
     expect(JSON.stringify(provider.calls[0])).toContain('FIRST CONTACT')
   })
 })
+
+// 261130 (T595): beta.8, a keepAlive kick-rejoin ("rejoining in 5000ms") and
+// a world-closed-then-reopened rejoin both opened with "ebi! you're back".
+describe('261130 rejoin is not a new arrival', () => {
+  const sayTurn = (text) => ({ text: '', toolUses: [{ id: `s${text.length}`, name: 'say', input: { text } }, { id: 'el', name: 'end_loop', input: {} }] })
+
+  it('the spawn tick of a connection-drop rejoin carries the rejoin note, not FIRST CONTACT', async () => {
+    _setTickIntervalForTests(10_000_000)
+    const provider = makeProvider([{ text: '', toolUses: [] }])
+    const { adapter } = makeAdapter()
+    const config = makeConfig()
+    config._seiSpawnedOnce = true
+    const orch = createOrchestrator({ adapter, config, reenqueue: () => {}, _anthropicOverride: provider })
+    await orch.handleDispatch('sei:idle', { reason: 'rejoined', rejoin: 'connection_drop', quietMs: 0 })
+    const t = firstTurnText(provider)
+    expect(t).toContain('REJOIN: your connection dropped')
+    expect(t).not.toContain('FIRST CONTACT')
+    expect(t).not.toContain('You have not greeted the player yet')
+  })
+
+  it('a world-reopened rejoin gets its own note', async () => {
+    _setTickIntervalForTests(10_000_000)
+    const provider = makeProvider([{ text: '', toolUses: [] }])
+    const { adapter } = makeAdapter()
+    const config = makeConfig()
+    config._seiRejoin = 'world_reopened'
+    const orch = createOrchestrator({ adapter, config, reenqueue: () => {}, _anthropicOverride: provider })
+    await orch.handleDispatch('sei:idle', { reason: 'rejoined', rejoin: 'world_reopened', quietMs: 0 })
+    const t = firstTurnText(provider)
+    expect(t).toContain('just opened it again')
+    expect(t).not.toContain('FIRST CONTACT')
+  })
+
+  it('a player line right after a rejoin is not asked to greet', async () => {
+    _setTickIntervalForTests(10_000_000)
+    const provider = makeProvider([sayTurn('yeah one sec')])
+    const { adapter } = makeAdapter()
+    const config = makeConfig()
+    config._seiSpawnedOnce = true
+    const orch = createOrchestrator({ adapter, config, reenqueue: () => {}, _anthropicOverride: provider })
+    orch.recordIncomingChat('Steve', 'you there?')
+    await orch.handleDispatch('sei:chat_received', chat('you there?'))
+    expect(JSON.stringify(provider.calls[0])).not.toContain('You have not greeted the player yet')
+  })
+})

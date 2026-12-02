@@ -224,6 +224,30 @@ export interface TokenResponse {
   earliest_refresh_at: number | null;
 }
 
+/**
+ * 261130 (T588): the shape-only class of a token error's free-text
+ * description. Every refused ChatGPT connect in 0.7.0 was `invalid_grant`,
+ * which covers an expired, reused or unknown code, a PKCE or redirect_uri
+ * mismatch and a client mismatch alike; the description is the only thing
+ * that tells them apart. Only this keyword class is kept: the text itself
+ * never reaches a log or an event.
+ */
+export type GrantHint = 'expired' | 'used' | 'pkce' | 'redirect_uri' | 'client' | 'resource' | 'scope' | 'invalid_code' | 'other';
+
+export function grantHintOf(description: unknown): GrantHint | null {
+  if (typeof description !== 'string' || !description.trim()) return null;
+  const d = description.toLowerCase();
+  if (/expir/.test(d)) return 'expired';
+  if (/already|reuse|redeem|consumed|\bused\b/.test(d)) return 'used';
+  if (/verifier|pkce|challenge/.test(d)) return 'pkce';
+  if (/redirect/.test(d)) return 'redirect_uri';
+  if (/client/.test(d)) return 'client';
+  if (/resource|audience/.test(d)) return 'resource';
+  if (/scope/.test(d)) return 'scope';
+  if (/code|grant|not found|unknown|invalid/.test(d)) return 'invalid_code';
+  return 'other';
+}
+
 /** A failed token-endpoint call. `oauthError` is the machine-readable code. */
 export class OAuthError extends Error {
   constructor(
@@ -231,6 +255,8 @@ export class OAuthError extends Error {
     readonly httpStatus: number | null,
     readonly requestId: string | null,
     readonly network = false,
+    /** grantHintOf(error_description); never the text itself. */
+    readonly grantHint: GrantHint | null = null,
   ) {
     super(
       network
@@ -316,7 +342,20 @@ function tokenResponseOf(json: Record<string, unknown> | null, resp: Response): 
 
 function throwTokenError(resp: Response, json: Record<string, unknown> | null): never {
   const code = typeof json?.error === 'string' ? json.error : typeof (json?.error as { code?: unknown })?.code === 'string' ? ((json!.error as { code: string }).code) : null;
-  throw new OAuthError(code, resp.status, requestIdOf(resp), false);
+  const description = json?.error_description ?? (json?.error as { message?: unknown } | undefined)?.message;
+  throw new OAuthError(code, resp.status, requestIdOf(resp), false, grantHintOf(description));
+}
+
+/**
+ * 261130 (T588): a token-endpoint failure worth one more try with the same
+ * code: the request never got an answer (network, timeout) or the server
+ * failed (5xx, 429). A code the server did redeem comes back invalid_grant
+ * on the retry, which the issued-client recovery handles.
+ */
+export function isTransientTokenError(err: unknown): boolean {
+  if (!(err instanceof OAuthError)) return false;
+  if (err.network) return true;
+  return err.httpStatus !== null && (err.httpStatus >= 500 || err.httpStatus === 429);
 }
 
 export async function exchangeCode(

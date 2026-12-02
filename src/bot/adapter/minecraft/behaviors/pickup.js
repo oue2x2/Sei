@@ -8,6 +8,7 @@
 // her, closest first, so mineflayer's auto-collect takes it, and reports what
 // actually reached the inventory.
 
+import { Vec3 } from 'vec3'
 import { goTo as realGoTo, dropWalkOpts } from './pathfind.js'
 import { droppedItemName } from '../observers/entities.js'
 import { givenDropFor } from '../observers/givenDrops.js'
@@ -47,6 +48,68 @@ export function gained(before, after) {
     if (d > 0) parts.push(`${d} ${name}`)
   }
   return parts
+}
+
+// 261130 (quality pass 70): the last step onto a drop the walk stopped one
+// cell short of. A drop no farther than this (feet to item, flat) and about
+// level with her feet gets a short walk straight at it.
+export const STEP_MAX_M = 2.2
+const STEP_MAX_MS = 900
+// She walks about 4.3 blocks a second.
+const STEP_MS_PER_M = 260
+
+/**
+ * Walk straight at a drop lying next to her until it is collected (the
+ * entity goes away) or a short time runs out. True when it was collected.
+ *
+ * 261130 (quality pass 70): a walk "near" a drop ends anywhere within its
+ * goal cell, which can leave her body 1.3 blocks off and outside the pickup
+ * box (which reaches 1 block past the body sideways). On the errands coal
+ * cube the drop of a bottom block lies in a 1-high cell under the ore above,
+ * where no walk can stand, so dig said "the coal it dropped is still on the
+ * ground at 198,71,10" (11-29 compare errands-04-B) and a pickup then dug the
+ * ore above to stand in that cell. Walking at it moves her up to the face of
+ * that cell, which is close enough.
+ *
+ * @param {object} bot
+ * @param {{ position: any, isValid?: boolean, id?: number }} e  the item entity
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<boolean>}
+ */
+export async function stepToDrop(bot, e, signal) {
+  const here = bot?.entity?.position
+  const p = e?.position
+  if (!here || !p || typeof bot.setControlState !== 'function') return false
+  const gone = () => e.isValid === false || (bot.entities && e.id != null && bot.entities[e.id] !== e)
+  if (gone()) return true
+  const flat = Math.hypot(p.x - here.x, p.z - here.z)
+  // Above or below her feet means a step up or a drop into a hole: leave
+  // those to the walk.
+  if (flat > STEP_MAX_M || Math.abs(p.y - here.y) > 0.6) return false
+  // Never fight a reflex or survival takeover for the controls.
+  if (bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat) return false
+  try { bot.pathfinder?.setGoal?.(null) } catch {}
+  const budget = Math.min(STEP_MAX_MS, 250 + Math.ceil(flat * STEP_MS_PER_M))
+  const t0 = Date.now()
+  bot._seiGazeHold = (bot._seiGazeHold ?? 0) + 1
+  try {
+    while (Date.now() - t0 < budget) {
+      if (signal?.aborted || gone()) break
+      const at = bot.entity.position
+      if (Math.hypot(p.x - at.x, p.z - at.z) < 0.25) break
+      try { await bot.lookAt?.(new Vec3(p.x, at.y + 1.6, p.z), true) } catch {}
+      bot.setControlState('forward', true)
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  } finally {
+    if (!bot._seiReflexActive && !bot._seiSurvivalActive && !bot._seiCriticalRetreat) {
+      try { bot.setControlState('forward', false) } catch {}
+    }
+    bot._seiGazeHold = Math.max(0, (bot._seiGazeHold ?? 1) - 1)
+  }
+  // The collect packet can trail the step by a tick or two.
+  for (let i = 0; i < 6 && !gone() && !signal?.aborted; i++) await new Promise((r) => setTimeout(r, 50))
+  return gone()
 }
 
 /**

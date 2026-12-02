@@ -36,6 +36,7 @@ import { useDataStore } from '../lib/stores/useDataStore';
 import { useChatStore } from '../lib/stores/useChatStore';
 import { useChessStore, isChessOpen, isChessReplayOpen } from '../lib/stores/useChessStore';
 import { useVoiceStore } from '../lib/stores/useVoiceStore';
+import { useBackseatStore, backseatCapture } from '../lib/stores/useBackseatStore';
 import { ChessPanel } from '../components/chess/ChessPanel';
 import { ChessReplayPanel } from '../components/chess/ChessReplayPanel';
 import { useMcDashboardStore } from '../lib/stores/useMcDashboardStore';
@@ -44,13 +45,15 @@ import { botGameName } from '../lib/gameLaunch';
 import { GameSurface } from '../components/GameSurface';
 import { ChatTopBar } from '../components/ChatTopBar';
 import { sei } from '../lib/ipcClient';
+import { noteComposerTyping } from '../lib/chatPrewarm';
 import { startOrOpenCall } from '../lib/callLaunch';
 import { portraitSrc } from '../lib/portraitSrc';
 import { pickPalette } from '../lib/portraitPalettes';
 import { useDominantColor } from '../lib/useDominantColor';
 import { presenceOf, useMinuteTick } from '../lib/presence';
 import { actionVerb } from '../lib/actionVerb';
-import { connectingLabel } from '../lib/summonProgress';
+import { connectingLabel, isWaitingForWorld } from '../lib/summonProgress';
+import { stopSummonNow } from '../lib/summonFlow';
 import { readGameLayout, writeGameLayout } from '../lib/gameLayoutPref';
 import { PixelPortrait } from '../components/PixelPortrait';
 import { Presence } from '../components/Presence';
@@ -64,7 +67,7 @@ import {
   ReplyIcon,
 } from '../components/icons';
 import { IdTag } from '../components/IdTag';
-import { CHAT_TEXT_MAX, type ChatMessage, type ChatReplyRef, type UserProfile } from '@shared/ipc';
+import { CHAT_TEXT_MAX, chatRowHidden, type ChatMessage, type ChatReplyRef, type UserProfile } from '@shared/ipc';
 import type { Character } from '@shared/characterSchema';
 import { ClipCard } from '../components/backseat/ClipCard';
 import { FirstMomentCard } from '../components/FirstMomentCard';
@@ -153,7 +156,9 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
   // "You and X called for Y" row alone. Filtered BEFORE the map so day
   // separators and author-run detection key on the visible neighbors.
   // WorldLink desktop lines (ChatMessage.desktop) likewise: they stay desktop bubbles.
-  const visibleMessages = useMemo(() => messages.filter((m) => !m.voice && !m.desktop), [messages]);
+  // A line the player TYPED on the call stays visible; her spoken reply to it
+  // does not (ChatMessage.typed, 261124).
+  const visibleMessages = useMemo(() => messages.filter((m) => !chatRowHidden(m)), [messages]);
   const awaiting = useChatStore((s) => s.awaiting[characterId]) ?? false;
   // On a call the reply is SPOKEN and its row is a hidden voice row (see
   // visibleMessages above), so "is typing…" would show and then nothing ever
@@ -367,7 +372,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
     const ref = replyTo ?? undefined;
     setDraft('');
     setReplyTo(null);
-    void send(characterId, text, ref);
+    void send(characterId, text, ref, undefined, { typed: true });
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -399,8 +404,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
   const onDisconnect = (): void => {
     // Instant: drop the entry from the store immediately so the panel flips to
     // "Play"; `stop` still tears down any live session (idempotent).
-    useDataStore.getState().setStatus({ kind: 'idle', characterId });
-    void sei.stop(characterId);
+    stopSummonNow(characterId);
   };
 
   /** Show a resident's card in the side panel; clicking the same one closes it. */
@@ -630,7 +634,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
     const prev = seenCountRef.current;
     seenCountRef.current = messages.length;
     if (!chatHidden || messages.length <= prev) return;
-    if (messages.slice(prev).some((m) => m.role !== 'user' && !m.voice && !m.desktop)) setGameUnread(true);
+    if (messages.slice(prev).some((m) => m.role !== 'user' && !chatRowHidden(m))) setGameUnread(true);
   }, [messages, chatHidden]);
   useEffect(() => {
     if (!chatHidden) setGameUnread(false);
@@ -903,7 +907,15 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
               ref={inputRef}
               className={styles.input}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                // 261125: keep the chat upstream connection warm for the send.
+                noteComposerTyping(e.target.value);
+                // 261124: typing to the companion watching your screen latches
+                // the frames from when you started, so the answer is about
+                // what you were looking at, not the moment you hit Enter.
+                if (useBackseatStore.getState().sharingFor === characterId) backseatCapture()?.armUserGrid();
+              }}
               onKeyDown={onKeyDown}
               placeholder={t('Message {name}…', { name: companionName })}
               // 260705: mirror the chat:send Zod cap — an over-limit paste would
@@ -1000,6 +1012,13 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
                 {online ? (
                   <Button kind="danger" fullWidth onClick={onDisconnect}>
                     {t('Disconnect')}
+                  </Button>
+                ) : isWaitingForWorld(summon) ? (
+                  // 261130 (T595): waiting for the world can take minutes, so
+                  // the button stops it (the presence line above already
+                  // says "Waiting for your world...").
+                  <Button kind="ghost" fullWidth onClick={onDisconnect}>
+                    {t('Stop waiting')}
                   </Button>
                 ) : connecting ? (
                   <Button kind="ghost" fullWidth disabled>

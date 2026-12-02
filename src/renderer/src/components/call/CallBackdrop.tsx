@@ -18,12 +18,12 @@
  * as wallpaper.
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Character } from '@shared/characterSchema';
 import { portraitSrc } from '../../lib/portraitSrc';
 import { pickPalette } from '../../lib/portraitPalettes';
 import { PixelPortrait } from '../PixelPortrait';
-import { clampPosition, coverOverflowPx, dragToPositionDelta } from '../../lib/callBackdrop';
+import { clampPosition, coverOverflowPx, dragToPositionDelta, initialBackdropPosition } from '../../lib/callBackdrop';
 import styles from './CallBackdrop.module.css';
 
 export interface CallBackdropProps {
@@ -47,16 +47,46 @@ function BackdropPane({
   const paneRef = useRef<HTMLDivElement | null>(null);
   const naturalRef = useRef({ w: 0, h: 0 });
   const dragRef = useRef<{ y: number; pos: number } | null>(null);
-  // 50% = centred. The one number the drag moves, and what CSS interpolates
-  // across whatever vertical overflow the art actually has.
-  const [pos, setPos] = useState(50);
+  // 0% = top, 50% = centred. The one number the drag moves, and what CSS
+  // interpolates across whatever vertical overflow the art actually has.
+  // `autoPos` is the default framing for the pane's current shape
+  // (initialBackdropPosition: 18% where that crops little, less on a wide
+  // window so the head is never cut; 261130 T595). It starts at the top
+  // until the art's size is known and follows window resizes. Once the
+  // player drags, their position (`userPos`) wins for the rest of the call.
+  const [autoPos, setAutoPos] = useState(0);
+  const [userPos, setUserPos] = useState<number | null>(null);
+  const pos = userPos ?? autoPos;
   const [overflow, setOverflow] = useState(0);
 
-  const measure = (): number => {
+  const paneSize = (): { w: number; h: number } | null => {
     const pane = paneRef.current?.getBoundingClientRect();
-    if (!pane) return 0;
-    return coverOverflowPx(naturalRef.current, { w: pane.width, h: pane.height });
+    return pane ? { w: pane.width, h: pane.height } : null;
   };
+  const measure = (): number => {
+    const pane = paneSize();
+    if (!pane) return 0;
+    return coverOverflowPx(naturalRef.current, pane);
+  };
+  const reframe = (): void => {
+    const pane = paneSize();
+    // Before the art decodes there is nothing to frame; stay at the top.
+    if (!pane || naturalRef.current.w <= 0) return;
+    setOverflow(coverOverflowPx(naturalRef.current, pane));
+    setAutoPos(initialBackdropPosition(naturalRef.current, pane));
+  };
+
+  // Re-frame when the pane changes shape (window resize, a participant
+  // joining the split). Only the default framing moves; a dragged one stays.
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => reframe());
+    ro.observe(el);
+    return () => ro.disconnect();
+    // reframe only reads refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     const of = measure();
@@ -69,7 +99,7 @@ function BackdropPane({
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
     const d = dragRef.current;
     if (!d) return;
-    setPos(clampPosition(d.pos + dragToPositionDelta(e.clientY - d.y, measure())));
+    setUserPos(clampPosition(d.pos + dragToPositionDelta(e.clientY - d.y, measure())));
   };
 
   const endDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -111,7 +141,7 @@ function BackdropPane({
               w: e.currentTarget.naturalWidth,
               h: e.currentTarget.naturalHeight,
             };
-            setOverflow(measure());
+            reframe();
           }}
         />
       ) : (

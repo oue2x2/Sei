@@ -119,6 +119,17 @@ export const PORTRAIT_REGEN_LIMIT = 'PORTRAIT_REGEN_LIMIT';
 export const PORTRAIT_REGEN_LIMIT_COPY = 'No regenerations left for this character.';
 
 /**
+ * User copy for a card image that could not be made (261130). The proxy
+ * answers a generated image that failed its content check with a FAILED task
+ * carrying error_code 'content_blocked'; the client retries that once and,
+ * if the second image is blocked too, shows PORTRAIT_BLOCKED_COPY. Any other
+ * failure shows PORTRAIT_GEN_FAILED_COPY (the raw vendor text stays in logs).
+ * Both are i18n keys, translated in the renderer.
+ */
+export const PORTRAIT_BLOCKED_COPY = "That image didn't pass our content check. Try again.";
+export const PORTRAIT_GEN_FAILED_COPY = "Couldn't make a new image. Try again.";
+
+/**
  * Soft cap on the number of portrait versions kept per character. Regens are
  * bounded by MAX_PORTRAIT_REGENS (+1 for the original snapshot); manual
  * uploads are not, so the oldest inactive upload is evicted past this many.
@@ -711,6 +722,18 @@ export const UserConfigSchema = z.object({
    */
   call_captions: z.boolean().optional().default(false),
   /**
+   * Clip That (261123, product call 261123): while sharing a screen, keep a
+   * rolling recording so the companion can save the last 15 seconds as a clip
+   * in chat (the player asks "clip that", or it saves a great moment itself).
+   * OFF by default for new and existing players: the rolling recorders were
+   * the most expensive part of a share. Off, no MediaRecorder runs and
+   * save_clip is not offered (backseatService TOOLS_*).
+   */
+  clip_that: z.boolean().optional().default(false),
+  /** The Clip That frame rate: 30, 60 or 120 (CLIP_FPS_OPTIONS). The stream
+   *  is capped at what the source delivers, so 120 is a ceiling, not a promise. */
+  clip_fps: z.union([z.literal(30), z.literal(60), z.literal(120)]).optional().default(30),
+  /**
    * DEPRECATED (260804) — the old boolean "Call overlay" toggle, superseded by
    * `avatar_mode`. Kept so existing config.json files still parse and so
    * `effectiveAvatarMode` can map an old `true` onto `'activity'`. Never
@@ -826,6 +849,19 @@ export const UserConfigSchema = z.object({
    * companions only speak when spoken to.
    */
   call_convo_starters: z.boolean().optional().default(true),
+  /**
+   * Settings > Microphone (261127): the input device for every capture of the
+   * player's voice (renderer lib/voice/micPrefs.ts). Absent or '' = the system
+   * default. A device id is per machine; a saved id that is not plugged in
+   * falls back to the default with a one-line call notice.
+   */
+  mic_device_id: z.string().max(512).optional(),
+  /**
+   * Settings > Microphone sensitivity, 0..100 (default 50 when absent). Scales
+   * the voice VAD's speech-open threshold (micPrefs.micGateScale): 50 is the
+   * threshold every earlier build used, lower needs louder speech.
+   */
+  mic_sensitivity: z.number().int().min(0).max(100).optional(),
   /**
    * 260730 — call backdrop mode, per character id: true = open the call in the
    * character's scene (or, for characters with no scene, on their art) instead

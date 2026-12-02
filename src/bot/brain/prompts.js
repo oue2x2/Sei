@@ -29,6 +29,8 @@ export {
   MEMORY_GOAL_CUE,
   MEMORY_GOAL_TAIL,
   ACK_LINE,
+  ACK_LINE_ANSWER,
+  ACK_ANSWER_TAIL,
   NEXT_TIME_FIELD,
   NEXT_TIME_GOODBYE,
   NEXT_TIME_OWN_PLAN,
@@ -39,6 +41,7 @@ export {
   nextTimeGreeting,
   callGreetingNote,
   FIRST_CONTACT,
+  REJOIN_NOTE,
   // Render functions (interpolate runtime values into the prompt text).
   renderPersona,
   renderProactivenessDirective,

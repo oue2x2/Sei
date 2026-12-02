@@ -22,6 +22,7 @@ import type { SeilinkEditorEvent, SeilinkEditorSync } from './seilinkTogether';
 import type { OpenAtLoginState, OpenAtLoginUiSurface } from './openAtLogin';
 import type { AnimaCutout, AnimaShownKind, AnimaStatus, AnimaTrigger } from './anima';
 import type { AvatarLibraryResult, AvatarLibraryView } from './avatarLibrary';
+import type { Live2DParamMap, Live2DParamOverrides } from './live2dParams';
 import { z } from 'zod';
 import type {
   Character,
@@ -40,8 +41,9 @@ import type { ChatgptSignInResult, ChatgptSignOutResult, ChatgptStatus } from '.
 import type { RegionStatus } from './regionGate';
 import type { UsageSummary } from './llmUsage';
 import type { PopupAction } from './popupActions';
-import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason } from './callEndReasons';
+import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason, CaptureFailDetail } from './callEndReasons';
 import type { CallInterruptCounts } from './callInterrupts';
+import type { CallConnectTiming } from './callConnect';
 import type { FishAudioResult, FishFailureReason, FishOverrideResult } from './fishVoices';
 export type { ErrorClass } from './errorClasses';
 import type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
@@ -179,7 +181,9 @@ type BotStatusBase =
   // 260926: stage 'starting' = the bot process is booting (cold boot can take
   // 20s+ on Windows); 'joining' = booted, connecting to the world. Optional so
   // older senders and tests stay valid; absent reads as 'starting'.
-  | { kind: 'connecting'; characterId: string; stage?: 'starting' | 'joining' }
+  // 261130: 'waiting_world' = no open world yet (or the live world closed);
+  // the companion joins as soon as one opens (src/main/worldWait.ts).
+  | { kind: 'connecting'; characterId: string; stage?: 'starting' | 'joining' | 'waiting_world' }
   // `startedAtMs` is the epoch ms when this session's clock started (main and
   // renderer share the system clock). The renderer derives a LIVE uptime from
   // it (Date.now() - startedAtMs) so the status line counts up even though main
@@ -506,6 +510,17 @@ export function isForgeFamilyLanHost(host: LanHost | undefined): boolean {
 
 // ── In-app chat (Phase 18/19) ───────────────────────────────────────────────
 /**
+ * Whether the chat view hides this row: a call row (ChatMessage.voice) other
+ * than a line the player typed, or a WorldLink desktop line. Her replies on a
+ * call stay hidden even beside a typed line (they are spoken on the call), and
+ * `typed` only ever unhides a `user` row. The one rule for the transcript, the
+ * roster preview and main's last-message read.
+ */
+export function chatRowHidden(m: ChatMessage): boolean {
+  return (m.voice === true && !(m.typed === true && m.role === 'user')) || m.desktop === true;
+}
+
+/**
  * 260705: max characters per outgoing chat message — single source of truth for
  * the chat:send Zod gate (main) AND the composer's maxLength (renderer). The two
  * MUST agree: an over-limit paste passes the composer, renders an optimistic
@@ -550,6 +565,17 @@ export interface ChatMessage {
    */
   voice?: boolean;
   /**
+   * 261124: a call row the player TYPED (the chat composer mid-call, Backseat
+   * included). Still a call row (`voice` stays set: the call accounts for
+   * it), but SHOWN in the chat. The hide rule is for captions of speech; a
+   * line the player wrote is not a caption, and hiding it made every message
+   * typed during a call vanish on send (in-app feedback, Backseat). Only the
+   * player's rows carry it: the companion's reply is spoken on the call and
+   * stays hidden like every other call line (product call (261124)). See
+   * chatRowHidden.
+   */
+  typed?: boolean;
+  /**
    * WorldLink (product call (261116)): a line she said on the desktop as a
    * speech bubble (a click on her, an idle line, a reaction to her room).
    * Persisted so she remembers saying it, but HIDDEN in the chat UI like a
@@ -582,9 +608,20 @@ export interface ChatMessage {
    * called for Y"), rendered with a phone icon.
    * A chess row additionally carries `chess` (the recorded moves + result), so
    * the row is clickable and opens a board replay of that game.
+   * A game session's row (261113) also carries what happened in it, for the
+   * model only: `recap`, the companion's own short recap from the session-end
+   * call, or, when there is none, `lines`, the last few lines said in the game
+   * (chat/playSummary.ts playStory). The renderer shows `text` either way.
    */
   event?:
-    | { kind: 'play'; game: string; durationMs: number; chess?: ChessReplayData }
+    | {
+        kind: 'play';
+        game: string;
+        durationMs: number;
+        chess?: ChessReplayData;
+        recap?: string;
+        lines?: Array<{ who: 'player' | 'you' | 'other'; text: string }>;
+      }
     | { kind: 'call'; durationMs: number };
 }
 
@@ -606,8 +643,11 @@ export interface ChatSendResult {
   routed?: boolean;
   launch?: {
     game: string;
-    /** 'summoning' → the bot is joining a LAN world; 'lan-not-open' → could not join. */
-    status: 'summoning' | 'lan-not-open';
+    /**
+     * 'summoning' → the bot is joining a LAN world; 'lan-not-open' → could not
+     * join; 'waiting' (261130) → no world yet, the bot joins once it opens.
+     */
+    status: 'summoning' | 'lan-not-open' | 'waiting';
   };
   /**
    * Voice calls (260705): true when the companion called end_call() this turn —
@@ -870,6 +910,19 @@ export interface AvatarManifest {
    * it). A new import replaces the manifest, which drops the link.
    */
   library?: { avatarId: string; rev: string };
+  /**
+   * Which of the model's parameters the views drive (261122,
+   * shared/live2dParams.ts): mouth, eyes, head, blink. Resolved once by main
+   * at import (and on the first read of an older store). Absent on a rig.
+   */
+  params?: Live2DParamMap;
+  /** Per-role corrections that win over `params` (null = the role is off). Nothing writes it yet. */
+  paramOverrides?: Live2DParamOverrides;
+  /**
+   * Expressions that change nothing (no parameters, or none the model has),
+   * left out of `expressions` and `emotions` so no face is a no-op (261122).
+   */
+  unusableExpressions?: string[];
 }
 
 /** One file of a Live2D model bundle, shipped renderer-ward over IPC so the
@@ -1019,6 +1072,14 @@ export interface SpokenLineContext {
    * to TTS.
    */
   ambientCapturedAt?: number;
+  /**
+   * 261123 (O5 voice latency): main's wall-clock (Date.now) stamps for the
+   * send that produced this line, set on the FIRST streamed line of a voice
+   * reply only: when the LLM request went out and when its first reply text
+   * token arrived. The renderer's reply clock turns them into the
+   * reply_latency phases (lib/voice/replyClock.ts). Never sent to TTS.
+   */
+  replyTiming?: { llmStartAt?: number; firstTokenAt?: number };
 }
 
 /**
@@ -1436,7 +1497,8 @@ export type PortraitRegenResult =
   | { ok: true; state: PortraitVersionsState }
   | {
       ok: false;
-      code: 'not_signed_in' | 'limit' | 'not_found' | 'generation_failed' | 'network';
+      /** 'content_blocked' = the image failed the proxy's content check twice (261130). */
+      code: 'not_signed_in' | 'limit' | 'not_found' | 'generation_failed' | 'network' | 'content_blocked';
       message: string;
     };
 
@@ -2015,7 +2077,20 @@ export const ProxyConfigureArgsSchema = z.object({
  */
 export const CreditsCheckoutArgsSchema = z.object({
   kind: z.string().min(1).max(64),
+  /**
+   * 261122: the app surface the purchase started from (CheckoutSource), sent
+   * to the proxy (Polar checkout metadata) and on checkout_opened /
+   * checkout_open_failed. A short slug; optional so older callers still parse.
+   */
+  source: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/).optional(),
 });
+
+/**
+ * 261122: where a checkout started, i.e. how the user reached the plan page
+ * (or its top up packages): the usage-limit popup, Settings, the rail, or
+ * anything else ('pricing_page').
+ */
+export type CheckoutSource = 'cap_popup' | 'settings' | 'nav' | 'pricing_page';
 /**
  * 260724: change the tier of an EXISTING subscription (a Polar subscription
  * update, not a fresh checkout). Upgrades additionally reset weekly usage
@@ -2281,6 +2356,10 @@ export interface RendererApi {
     replyTo?: ChatReplyRef;
     voicePeers?: string[];
     interrupted?: { line: string };
+    /** 261124: typed in the chat composer (not a transcribed utterance). On a
+     *  call the player's line stays visible (ChatMessage.typed); the reply is
+     *  spoken and hidden. */
+    typed?: boolean;
   }): Promise<ChatSendResult>;
   /**
    * Multi-companion voice (260706): silently record a line spoken on the call
@@ -2652,6 +2731,9 @@ export interface RendererApi {
    *  the window's current title, or for a whole-screen share the title of
    *  whatever is frontmost. Null when it cannot be read. */
   backseatShareLabel(sourceId: string): Promise<string | null>;
+  /** 261123: whether a window source is minimized right now (Windows only;
+   *  null anywhere it cannot be read). Asked only after capture refused it. */
+  backseatWindowMinimized(sourceId: string): Promise<boolean | null>;
   /** Abort the in-flight backseat turn (the player barged in over it). */
   backseatInterrupt(characterId: string): Promise<void>;
   /** 260925 act: whether the line pushed with SpokenLineContext.confirmId played to its end. */
@@ -2663,7 +2745,7 @@ export interface RendererApi {
   backseatRevealClip(clipPath: string): Promise<void>;
   /** `reason` (261023): why the share ended, for backseat_ended. Main
    *  validates it (callEndReasons.ts); a missing one is 'unspecified'. */
-  backseatEnd(characterId: string, reason?: BackseatEndReasonArg): Promise<void>;
+  backseatEnd(characterId: string, reason?: BackseatEndReasonArg, captureDetail?: CaptureFailDetail): Promise<void>;
   onBackseatState(cb: (state: BackseatState) => void): Unsubscribe;
   onBackseatLine(cb: (l: BackseatLine & { characterId: string }) => void): Unsubscribe;
   onBackseatClipRequest(cb: (r: { characterId: string; requestId: string }) => void): Unsubscribe;
@@ -2786,9 +2868,13 @@ export interface RendererApi {
    * 261101: plus `minWordLogprob`, Scribe's confidence in its least sure word,
    * when the upstream reports it (direct ElevenLabs always; the proxy once it
    * relays `min_word_logprob`). The barge check reads it on a burst.
+   *
+   * 261127: plus `audioEvent: 'laugh'` when Scribe heard nothing but a
+   * laughter tag (main voice/stt.ts laughEventOnly). The renderer keeps that
+   * "haha" only when the clip had a voice in it (dictation.ts laughHasVoice).
    */
   voiceStt(args: { pcm: ArrayBuffer }): Promise<
-    | { text: string; minWordLogprob?: number }
+    | { text: string; minWordLogprob?: number; audioEvent?: 'laugh' }
     | { unavailable: true; reason?: 'no-credentials' | 'upstream' }
   >;
   /**
@@ -2825,6 +2911,13 @@ export interface RendererApi {
    */
   voiceSttPrewarm(): Promise<void>;
   /**
+   * 261125 (O5): fire-and-forget connection prewarm for typed chat, called
+   * while the player types in the composer so the send's LLM request reuses a
+   * warm pooled connection to the proxy (cloud backend), or finds the ChatGPT
+   * plan's model catalog cached. Throttled in main.
+   */
+  chatPrewarm(): Promise<void>;
+  /**
    * Mark a voice call open (active:true) or hung up (active:false) for a
    * character. Main records it (voice/callState) so idle-chat prompts carry
    * the voice-call primer, and forwards {type:'voice-call'} into a live game
@@ -2852,6 +2945,9 @@ export interface RendererApi {
     /** Hang-up only (261030): this companion's interrupt counts for
      *  voice_call_ended (shared/callInterrupts.ts). */
     interrupts?: CallInterruptCounts;
+    /** Hang-up only (261127): the dialed companion's connect timing for
+     *  voice_call_ended (shared/callConnect.ts). */
+    connect?: CallConnectTiming;
   }): Promise<void>;
   /**
    * The call pipeline just went LIVE — ask the companion to speak first (like
@@ -3300,6 +3396,7 @@ export interface RendererApi {
    */
   creditsOpenCheckout: (
     kind: string,
+    source?: CheckoutSource,
   ) => Promise<{ ok: true } | { ok: false; code: string }>;
   /**
    * Change the tier of an EXISTING subscription (Polar subscription update, not
@@ -3549,6 +3646,12 @@ export interface RendererApi {
    * renderer only ever compares it against `'darwin'`.
    */
   platform: string;
+  /**
+   * 261123: when main's process started (epoch ms), passed to the main window
+   * as `--sei-process-start=` (windowChrome.ts). The boot splash fades its mark
+   * in on that clock (renderer lib/bootMark.ts). Absent in other windows.
+   */
+  launchStartedAt?: number;
   /** Frameless window controls (Windows/Linux custom titlebar). */
   windowMinimize(): Promise<void>;
   /** Toggle maximize/restore for the focused window. */
@@ -4021,6 +4124,9 @@ export const IpcChannel = {
     /** Pull: the page of rows before a given message id (infinite scrollback). */
     historyBefore: 'chat:history-before',
     send: 'chat:send',
+    /** Invoke, fire-and-forget (261125): the player is typing; warm the chat
+     * upstream connection so the send does not pay TCP+TLS setup. */
+    prewarm: 'chat:prewarm',
     /** Pull: the chat surface was opened. Main decides (kind 'unique', empty
      * transcript, never chatted) whether the companion speaks first and returns
      * any greeting replies; a no-op returns []. */
@@ -4101,6 +4207,8 @@ export const IpcChannel = {
     audioStop: 'backseat:audio-stop',
     /** What is on the shared surface right now, as one short line (260804). */
     shareLabel: 'backseat:share-label',
+    /** 261123: is this window source minimized (Windows, after a busy refusal). */
+    windowMinimized: 'backseat:window-minimized',
     /** Abort the in-flight turn: the player started talking over it. */
     interrupt: 'backseat:interrupt',
     /** 260925 act: a confirmId line finished playing (or was cut off). */
@@ -4334,6 +4442,10 @@ export const IpcChannel = {
     // 261031 (T277): the main window's React tree mounted (send, renderer →
     // main). The boot guard counts a start as good a few seconds after it.
     rendererReady: 'app:renderer-ready',
+    // 261123 launch speed: invoke, renderer → main. Answers once main has
+    // registered its IPC handlers; the preload holds every call until then
+    // (src/preload/mainReadyGate.ts), so the window can load before they exist.
+    ipcReady: 'app:ipc-ready',
     // ── In-app updater (quick/260604-uoy) ────────────────────────────────────
     // Push (main → renderer):
     updateAvailable: 'app:update-available',       // optional update detected

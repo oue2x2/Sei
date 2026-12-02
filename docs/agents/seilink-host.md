@@ -332,6 +332,34 @@ Shots: `scripts/seilink-host-shots.mjs --shots host-expression --facepacks ...`.
   seilinkPlace regions, the bubble and the click mask follow. The room
   editor keeps whole-room `cover` (everything stays editable), so opening it
   from the desktop zooms out. On macOS the Dock may cover her lower chest.
+- **Seat fit (261121, product call 261121: "the couch is way too far, it
+  doesn't look like she's sitting on it").** The packs' slot (720 canvas px)
+  and chairs were painted around the seated chibi Sui. A head-and-shoulders
+  picture (portrait, cloud cut-out, an anima face set, Live2D, the
+  silhouette) in the same slot is about 1.4x too big for the chair: in cozy
+  her hair top was at 720 and the chair back at 767, so the chair read as far
+  behind her. She keeps her size and place; instead the pack's
+  `avatar.fit.bust` (`seilinkRoom.ts` `RoomSeatFit`: `slots`, `scale`,
+  `origin`) redraws the chair larger around her: cozy 1.43 about (1300, 940),
+  gamer 1.43 about (1300, 191) (back tops land at about 693 and 640, arms
+  beside her shoulders). Forest has none (the log carries item tops; the
+  validator refuses a fit on a slot whose parts have surfaces).
+  RoomAvatar reports its figure through `slot.onFigure` (`roomFigureOf`: a
+  chibi rig and a face set that is one, `facepackFigure` = manifest `figure`
+  or method `vector`, are 'seated', everything else 'bust'); RoomCanvas hands
+  it to the renderer (`setFigure`) and to `onFigure` (the editor's
+  RoomPicker, so picks and outlines follow the bigger chair). So the
+  wallpaper, the editor, decorate-together and the intro all fit the same way
+  with no call-site changes; the editor's glass figure reports 'bust'.
+  `roomDrawPlan(..., {figure})` scales the fitted slots' boxes (`fitted`);
+  the renderer draws them from `loadRoomImageClean` (alpha under 90 dropped,
+  a 3x3 opening takes off one-pixel nicks, the edge softened inward only: the
+  matte's faint dark halo showed as specks once enlarged), and glows of parts
+  behind them are cut by their pixels (`GlowLayer.occluders`; cozy's lamp
+  light on the floor and wall showed through the bigger chair). Placement
+  areas (`blocks`) and look() keep the painted chair. Shots:
+  `seilink-room-shots.mjs --query 'stage=desktop&portrait=...'`
+  (`data-figure` on the RoomCanvas root, `data-avatar-figure` on her).
 - **Motion** (`lib/motion/organic.ts`, pure, tested): critically damped
   springs (`springStep`, exact for any dt), minimum-jerk saccades,
   `Wander` (incommensurate sines), `Blinker` (65 ms close, 45 ms hold,
@@ -355,14 +383,31 @@ Shots: `scripts/seilink-host-shots.mjs --shots host-expression --facepacks ...`.
     the opaque patches showed the iris through the lid). No WebGL2, a failed
     setup or a lost context falls back to the old 2D renderer.
     `data-renderer="webgl"|"2d"` on the canvas says which.
-  - Live2D: `updateFocus` is replaced so eyes (ParamEyeBallX/Y) and head
-    (ParamAngleX/Y/Z, ParamBodyAngleX) move apart; EyeBlink set to the lid
-    timing. Cubism 2 models get the gaze through the focusController.
+  - Live2D: `updateFocus` is replaced so eyes and head move apart. The
+    ids are the model's own, resolved per model (`shared/live2dParams.ts`,
+    261122): the model3 LipSync/EyeBlink groups first, then the standard
+    ids, then the moc3 parameter table and cdi3 display names scored with
+    multilingual words (ParamBocca, PARAM_EYE_BALL_X, 口 開閉, Auge offen).
+    Main stores the map in the manifest (`params`, computed at import, healed
+    once for older stores) and fills an empty EyeBlink/LipSync group, so a
+    VTube Studio export with empty groups blinks and lip-syncs. Writes are
+    scaled to each parameter's real range; the mouth closes to its rest
+    value. A model with no eye or head parameter leans the whole figure
+    toward her gaze (`LEAN_DEG`). Cubism 2 models get the gaze through the
+    focusController. `paramOverrides` on the manifest (role -> id or null)
+    wins over the resolver; nothing writes it yet. Note the SDK rolls focus
+    and blink writes back after each frame (`loadParameters` at the end of
+    update), so read them on `beforeModelUpdate`, not between frames.
+    Some VTube Studio models key their faces (and a background card) on one
+    stepped parameter set by VTS hotkeys and ship empty exp3 files; those
+    expressions are dropped (`unusableExpressions`) and the rest pose is
+    whatever the moc default is.
   - rig: head translation from the GazeDriver's head, Blinker lids (no
     separate irises).
   - portrait cutout and silhouette: no eyes; breathing (now also widening
     the shoulders, `BREATH_WIDTH`), sway, a weight shift at least 9 s apart (about every 35 s
-    on average), and a slight lean toward where she would look (`gazeLean`).
+    on average), and a slight lean toward where she would look (`gazeLean`),
+    which follows the cursor feed while it is fresh (261122).
 - **Cursor.** The host's hover poll feeds her gaze (`CH.cursor`, see "The
   dock" above; it used to have none). The harness makes the same feed from
   the page's pointer with `&cursorfeed=1`.
@@ -461,6 +506,23 @@ Shots: `scripts/seilink-host-shots.mjs --shots host-expression --facepacks ...`.
   `seilink:anima-prepare|status`, push `seilink:anima-changed`) drives the
   quiet "Preparing {name}'s look…" line in the move-in sheet and the
   editor's avatar panel. Account switch: `anima.reset()` stops every poll.
+- **Download only what is needed (261124, storage egress, product call
+  261124).** The move-in sheet is bake only: it starts her bake so it is
+  done by the time she moves in, but a ready look is downloaded only for a
+  fetch trigger (`editor`, `host_start`, `host_restore`) or when she already
+  has a look on disk (an update of a look in use). A bake-only run that finds
+  her ready sends `seilink_anima` phase `held` and leaves the stage at none.
+  Two runs for the same pack share one download (`fetchOnce`). Packs that no
+  character points at any more are kept as spares (newest 4, 30 days, 200 MB;
+  `SPARE_PACKS` in animaPacks.ts), so switching her avatar or portrait back
+  installs from disk instead of downloading again. Pack format 2: the app
+  sends `pack_format: 2` (request body and status query); the proxy then
+  offers `pack2-<sha>.zip` when one exists (frames in AVIF, about half the
+  bytes, same manifest otherwise) with `format: 2` and `alt_sha256` (the
+  format 1 pack.zip of the same bake, kept when it is already on disk).
+  `isSafePackPath` accepts `.avif`; the renderer serves it as `image/avif`
+  (Chromium decodes it). 0.7.0 and older never send pack_format and keep
+  getting pack.zip.
 
 ### Uploaded pictures (261116, product call 261116)
 

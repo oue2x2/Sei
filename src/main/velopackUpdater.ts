@@ -64,6 +64,7 @@ import {
 } from './velopackFastApply';
 import { closeSplashWindow, createSplashWindow, renderSplashFrames } from './windowChrome';
 import { hasPassingVerdict, verifyPackage } from './velopackVerify';
+import { noteApplyLaunched, noteCheckHeld, noteUpdaterFailure, noteUpdaterHealthy, repairHoldsUpdates } from './velopackRepair';
 import { normalizeUiLanguage } from '../shared/uiLanguage';
 
 /** The feed: releases.<channel>.json plus packages, served from R2 behind dl.sei.gg. */
@@ -331,8 +332,10 @@ async function showScreenAndApply(
   log(`apply ${targetVersion} with restart, overlay=${overlay ? 'yes' : 'no'}`);
   ciMark('apply-launch', { restart: true, overlay: Boolean(overlay) });
   st.spawned = await startDetached(p.updateExe, args, p.root);
+  if (st.spawned) noteApplyLaunched(targetVersion);
   if (!st.spawned) {
     ciMark('apply-spawn-failed', { restart: true });
+    void noteUpdaterFailure('apply-spawn', { target: targetVersion, detail: 'Update.exe did not start' });
     await restoreWindows(st);
     return false;
   }
@@ -416,6 +419,7 @@ function stage(p: VelopackPaths, packagePath: string, waitMs: number): Promise<v
     child.on('exit', finish);
     child.on('error', (err) => {
       log(`stage failed to start: ${err.message}`);
+      void noteUpdaterFailure('stage-spawn', { detail: err.message });
       finish(null);
     });
   });
@@ -485,11 +489,20 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
         events.emit('update-not-available');
         return null;
       }
+      if (repairHoldsUpdates()) {
+        // A reinstall is due or under way (velopackRepair.ts): nothing to apply meanwhile.
+        log('a repair is due or running; not checking');
+        ciMark('check-held-by-repair');
+        noteCheckHeld();
+        events.emit('update-not-available');
+        return null;
+      }
       ciMark('check-start', { feed: feedOverride ?? (useGithub ? GITHUB_REPO : DEFAULT_FEED), channel: channel() });
       try {
         const info = await manager().checkForUpdatesAsync();
         if (!info) {
           ciMark('check-none');
+          noteUpdaterHealthy();
           events.emit('update-not-available');
           return null;
         }
@@ -506,6 +519,7 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
           events.emit('update-not-available');
           return null;
         }
+        noteUpdaterHealthy('found');
         if (pending?.TargetFullRelease.Version !== version) downloaded = false;
         pending = info;
         ciMark('check-found', {
@@ -516,6 +530,11 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
         events.emit('update-available', { version });
         return { updateInfo: { version } };
       } catch (err) {
+        void noteUpdaterFailure('check', {
+          detail: (err as Error)?.message,
+          probe: { url: `${feedUrl()}/releases.${channel()}.json`, json: true },
+          viaGithub: useGithub,
+        });
         events.emit('error', err);
         throw err;
       }
@@ -524,15 +543,29 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
       const info = pending;
       if (!info) throw new Error('no update to download');
       ciMark('download-start');
+      // The bytes this download fetches (the deltas, else the full package),
+      // for update_downloaded's download_mb. A failed delta chain that falls
+      // back to the full package is reported at the delta size.
+      const deltaBytes = info.DeltasToTarget.reduce((n, d) => n + (Number(d.Size) || 0), 0);
+      const total = info.DeltasToTarget.length > 0 && deltaBytes > 0 ? deltaBytes : Number(info.TargetFullRelease.Size) || 0;
       try {
         await manager().downloadUpdateAsync(info, (percent) => {
-          events.emit('download-progress', { percent });
+          events.emit('download-progress', { percent, total });
         });
       } catch (err) {
+        void noteUpdaterFailure('download', {
+          detail: (err as Error)?.message,
+          target: info.TargetFullRelease.Version,
+          probe: { url: `${feedUrl()}/${encodeURIComponent(path.basename(info.TargetFullRelease.FileName))}` },
+          viaGithub: useGithub,
+        });
         events.emit('error', err);
         throw err;
       }
       ciMark('download-done');
+      noteUpdaterHealthy('downloaded');
+      // Stage (pre-extract) + signature check + overlay frames: prepare_ms.
+      const prepareStart = Date.now();
       // CI only: SEI_VELOPACK_CI_NOSTAGE exercises the stock extraction path.
       if (!(process.env.SEI_VELOPACK_CI === '1' && process.env.SEI_VELOPACK_CI_NOSTAGE === '1')) {
         await stage(p, packagePath(info.TargetFullRelease), STAGE_OFFER_WAIT_MS);
@@ -552,7 +585,7 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
       if ('skipped' in sig) log('signature check off: this build is unsigned');
       await prerenderOverlayFrames(p);
       downloaded = true;
-      events.emit('update-downloaded', { version: info.TargetFullRelease.Version });
+      events.emit('update-downloaded', { version: info.TargetFullRelease.Version, prepareMs: Date.now() - prepareStart });
       return [];
     },
     quitAndInstall: () => {
@@ -578,6 +611,11 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
 
   function channel(): string {
     return self.allowPrerelease ? BETA_CHANNEL : STABLE_CHANNEL;
+  }
+
+  /** The dl.sei.gg feed folder (or CI's), which the repair probes before it counts a failure. */
+  function feedUrl(): string {
+    return (feedOverride && /^https?:\/\//i.test(feedOverride) ? feedOverride : DEFAULT_FEED).replace(/\/+$/, '');
   }
 
   function manager(): VelopackUpdateManager {
@@ -682,6 +720,7 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
         });
         log(`apply ${pending.TargetFullRelease.Version} on quit`);
         ciMark('apply-launch', { restart: false });
+        noteApplyLaunched(pending.TargetFullRelease.Version);
         const child = spawn(p.updateExe, args, { detached: true, stdio: 'ignore', cwd: p.root });
         child.on('error', (err) => log(`Update.exe failed to start on quit: ${err.message}`));
         child.unref();
@@ -737,6 +776,7 @@ function clearLaunchApplyStateIfCurrent(): void {
 export async function applyPendingAtLaunch(splash: BrowserWindow | null): Promise<boolean> {
   if (process.platform !== 'win32' || !velopackInstalled()) return false;
   if (process.env.SEI_VELOPACK_CI === '1' && process.env.SEI_VELOPACK_CI_MODE === 'none') return false;
+  if (repairHoldsUpdates()) return false;
   const vp = velopackModule();
   const p = velopackPaths();
   if (!vp || !p) return false;

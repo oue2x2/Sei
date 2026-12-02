@@ -56,6 +56,8 @@ function makeSupervisor(): ReturnType<typeof createBotSupervisor> {
     getSkinServerBaseUrl: () => null,
     cloudOverLimit: vi.fn(async () => false),
     emitHardStop: vi.fn(),
+    // No LAN world here: assert the gate order, not the world wait.
+    worldWaitMs: 0,
   });
 }
 

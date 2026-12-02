@@ -19,7 +19,8 @@
 import React from 'react';
 import { effectiveStardewName } from '../../lib/stardewName';
 import { useDataStore } from '../../lib/stores/useDataStore';
-import { attemptSummon } from '../../lib/summonFlow';
+import { attemptSummon, stopSummonNow } from '../../lib/summonFlow';
+import { isWaitingForWorld } from '../../lib/summonProgress';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { ERROR_COPY } from '../../lib/errors';
 import { useT } from '../../lib/i18n';
@@ -75,6 +76,7 @@ export function StardewLaunchPanel({ characterId }: StardewLaunchPanelProps): Re
   const win = useSetupWindow(setup.allDone);
 
   const connecting = summon?.kind === 'connecting';
+  const waiting = isWaitingForWorld(summon);
   const summonFail = summon?.kind === 'error' ? (ERROR_COPY[summon.error] ?? ERROR_COPY.BOT_CRASH) : null;
   const inGameName = character ? effectiveStardewName(character) : '';
 
@@ -101,9 +103,16 @@ export function StardewLaunchPanel({ characterId }: StardewLaunchPanelProps): Re
             label={t('{game} setup steps', { game: 'Stardew Valley' })}
           />
         ) : null}
-        <button type="button" className={`${styles.btn} ${styles.btnBig}`} disabled={bigDisabled} onClick={showSetUp ? win.openSetup : summonNow}>
-          {connecting ? t('Connecting...') : showSetUp ? t('Set up') : t('Launch')}
+        {/* 261130 (T595): while waiting for the farm the big button stops the wait. */}
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.btnBig}`}
+          disabled={bigDisabled && !waiting}
+          onClick={waiting ? () => stopSummonNow(characterId) : showSetUp ? win.openSetup : summonNow}
+        >
+          {waiting ? t('Stop waiting') : connecting ? t('Connecting...') : showSetUp ? t('Set up') : t('Launch')}
         </button>
+        {waiting ? <p className={styles.nameLine} role="status">{t('Waiting for your world...')}</p> : null}
         {inGameName && setup.complete ? <p className={styles.nameLine}>{t('In game as {name}', { name: inGameName })}</p> : null}
         {summonFail ? (
           <p className={styles.failLine} role="alert">{t(summonFail)}</p>

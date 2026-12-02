@@ -38,7 +38,7 @@ import type { UserConfig } from '../../shared/characterSchema';
 import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
 import { isSilenceFiller } from '../../bot/brain/silenceFiller.js';
 import { normalizeNextStep, nextStepMemoryLine, normalizePlayerLine, parsePlanGameField, PLAN_GAMES } from '../../bot/brain/nextStep.js';
-import { callGreetingNote } from '../../bot/brain/promptLibrary.js';
+import { callGreetingNote, voiceIdleNote } from '../../bot/brain/promptLibrary.js';
 import { noteCompanionGoodbye, type NextStepHookResult } from '../sessionGoodbye';
 import { isNoteLeak, stripThoughtTags } from './noteLeak';
 import { isCallActive } from '../voice/callState';
@@ -56,6 +56,7 @@ import { readKnowledgeForPrompt } from '../knowledge/knowledgeStore';
 import { companionLanguageFor } from '../companionLanguage';
 import { LOOK_TOOL_NAME, lookAtRoom, lookResultContent, lookToolResult, roomForSurface, roomPromptLine, type RoomContext, type RoomLook } from '../seilink/roomContext';
 import type { RoomImage } from '../seilink/roomRender';
+import type { ChatPhaseKey } from '../replyLatency';
 import { roomChangeTurnNote } from '../seilink/roomChangeNote';
 import { callPictureDecision, DECORATE_TOOL_NAME, decorateToolFor, editorTurnNote, notePictureSent, runDecorate } from '../seilink/editorTogether';
 import { DECORATE_MAX_CHANGES } from '../../shared/seilinkDecorate';
@@ -81,6 +82,11 @@ export interface ChatDeps {
   summon: (characterId: string, game?: GameId) => Promise<void>;
   /** Task 4 — true when the character's bot is fully spawned in-world right now. */
   isInGame?: (characterId: string) => boolean;
+  /**
+   * 261130 world wait: true while the character's summon waits for the
+   * player's world to open (it joins on its own once it does).
+   */
+  waitingForWorld?: (characterId: string) => boolean;
   /**
    * 261020 (review): the game of the character's live play session, or null.
    * A chat quit_game whose plan leaves next_time_game out labels the plan
@@ -124,6 +130,26 @@ export interface ChatDeps {
    * absent → no blocking (tests, legacy callers).
    */
   blockedAutoLaunch?: (characterId: string) => string | null;
+  /**
+   * 261125 (O5 chat latency): the chat:send handler's fresh world-detection
+   * pass (refreshLanState, ~60-100ms of lsof/netstat + loopback pings), started
+   * by the handler and awaited here only right before getLanState() is read
+   * for the prompt, so it runs alongside the turn's reads and provider build
+   * instead of in front of them. Must never reject. Absent = the caller
+   * already refreshed (or does not need to).
+   */
+  lanReady?: Promise<unknown>;
+  /** 261125: reply_latency phase stamps for the typed-chat clock (replyLatency.ts). */
+  markPhase?: (key: ChatPhaseKey, at?: number) => void;
+}
+
+/** What a turn's prompt says about open worlds (prepareChatTurn). */
+export interface WorldTruth {
+  openWorldDetected: boolean;
+  /** Game adapters (M0): status lines for the other self-launchable games. */
+  otherWorlds?: { game: string; name: string; open: boolean }[];
+  /** 261130: this companion is waiting for the player's world to open. */
+  waitingForWorld?: boolean;
 }
 
 // 260725: doubled 6000 -> 12000 alongside the bot-side compaction trigger
@@ -143,6 +169,30 @@ const MAX_HOPS = 6;
  * on purpose: their results change what the reply should say.
  */
 export const NO_FOLLOW_UP_TOOLS: ReadonlySet<string> = new Set(['remember']);
+
+/**
+ * 261130 (T595): did a launch() go ahead into exactly the world state the
+ * turn's prompt already described? The prompt carries the world status line
+ * ("no open world yet, walk them through opening it to LAN" or "a world is
+ * open"), so a reply written beside that launch() already says what the
+ * launch note would ask for. Another hop on it re-explained the open-to-LAN
+ * steps in new words (beta.8 call: two spoken bursts ~2s apart). A refused
+ * launch (Forge host, blocked, unknown game) or one whose world state changed
+ * since the prompt was built returns false: that result is news to the model.
+ */
+export function launchMatchesPrompt(
+  result: { summon: boolean; launch: { status: string }; game: string },
+  world: WorldTruth,
+): boolean {
+  if (!result.summon) return false;
+  const open =
+    result.game === 'minecraft'
+      ? world.openWorldDetected
+      : (world.otherWorlds ?? []).some((w) => w.game === result.game && w.open);
+  if (result.launch.status === 'summoning') return open;
+  if (result.launch.status === 'waiting') return !open;
+  return false;
+}
 
 /**
  * 260917: ONE tool list per surface shape, built here so the four voice turn
@@ -729,15 +779,17 @@ function clampPunctuation(raw: unknown): 'casual' | 'deliberate' {
  */
 async function prepareChatTurn(
   characterId: string,
-  opts: {
-    openWorldDetected: boolean;
+  opts: (
+    | WorldTruth
+    // 261125: the world truth as a promise (typed chat: it waits on the fresh
+    // LAN pass), resolved after the reads below and before the system blocks.
+    | { world: Promise<WorldTruth> }
+  ) & {
     inGame: boolean;
     voiceCall?: boolean;
     voicePeers?: string[];
     /** Cap the transcript to the last N rows (voice calls, see VOICE_RECENT_CAP). */
     recentCap?: number;
-    /** Game adapters (M0): status lines for the other self-launchable games. */
-    otherWorlds?: { game: string; name: string; open: boolean }[];
   },
 ) {
   const character = await getCharacter(characterId);
@@ -764,6 +816,7 @@ async function prepareChatTurn(
   // (the call clock stamp carries it; see roomPromptLine).
   const room = await roomForSurface(characterId, { inGame: opts.inGame });
   const roomLine = room ? roomPromptLine(room, { includeTime: opts.voiceCall !== true }) : undefined;
+  const world: WorldTruth = 'world' in opts ? await opts.world : opts;
   const system = buildSystemBlocks({
     persona: character.persona,
     name: character.name,
@@ -773,8 +826,9 @@ async function prepareChatTurn(
     memory,
     summary,
     knowledge,
-    openWorldDetected: opts.openWorldDetected,
-    otherWorlds: opts.otherWorlds,
+    openWorldDetected: world.openWorldDetected,
+    otherWorlds: world.otherWorlds,
+    waitingForWorld: world.waitingForWorld === true,
     inGame: opts.inGame,
     voiceCall: opts.voiceCall === true,
     voicePeers: opts.voicePeers,
@@ -917,7 +971,8 @@ async function persistReplies(
     role: 'companion',
     text: p.text,
     ts: now + i,
-    // Spoken on a live call → hidden in the chat UI (see ChatMessage.voice).
+    // Spoken on a live call → hidden in the chat UI (see ChatMessage.voice),
+    // even when it answers a line the player typed (ChatMessage.typed).
     ...(opts?.voice ? { voice: true } : {}),
     // A WorldLink desktop bubble → hidden in the chat UI too (see ChatMessage.desktop).
     ...(opts?.desktop ? { desktop: true } : {}),
@@ -941,6 +996,10 @@ async function sendChatMessageImpl(
     /** 261112: a voice line that cut the companion off mid-line. Only the
      * in-game route carries it (the bot frames the turn as a cut-in). */
     interrupted?: { line: string };
+    /** 261124: typed in the composer. On a call the player's row keeps `voice`
+     * (the call's) but gains `typed`, so the chat still shows it. The reply is
+     * spoken and stays hidden. */
+    typed?: boolean;
   },
   deps: ChatDeps,
 ): Promise<ChatSendResult> {
@@ -963,9 +1022,12 @@ async function sendChatMessageImpl(
       text: args.text,
       ts: Date.now(),
       ...(args.replyTo ? { replyTo: args.replyTo } : {}),
-      // Sent during a live call (a transcribed utterance, or typed mid-call —
-      // either way the exchange is spoken) → hidden in the chat UI.
+      // Sent during a live call → a call row (the reply is spoken). Hidden in
+      // the chat UI when it was a transcribed utterance; a TYPED line stays
+      // visible (261124: it is not a caption, and hiding it made the
+      // player's own messages vanish on send). Her reply stays hidden.
       ...(args.voiceCall === true ? { voice: true } : {}),
+      ...(args.voiceCall === true && args.typed === true ? { typed: true } : {}),
     };
     await appendTurnRow(args.characterId, userMsg);
 
@@ -1007,6 +1069,34 @@ async function sendChatMessageImpl(
       }
     }
 
+    // 261123 (O5 voice latency): the provider is built WHILE the prompt is.
+    // Neither reads what the other produces (the provider is config + the
+    // credential: the session read, an SDK client, on the ChatGPT plan the
+    // model catalog), and both used to run back to back before every LLM
+    // request. It is still awaited at the same point below, so its errors
+    // (LOCAL_NO_API_KEY, ...) surface exactly where they did; the guard only
+    // keeps it from being an unhandled rejection when the prompt build throws
+    // first. Measured with src/main/chat/voiceLatency.harness.test.ts.
+    const mark = deps.markPhase;
+    mark?.('prompt_start_ms');
+    const llmReady = buildLlmProvider();
+    llmReady.then(() => mark?.('provider_ready_ms'), () => {});
+    // 261125 (O5 chat latency): the world truth waits on chat:send's fresh
+    // LAN pass (deps.lanReady), which now runs alongside everything above and
+    // the prompt build's reads; the prompt still reads getLanState() only
+    // after that pass, exactly as when the handler awaited it up front.
+    const world = (async (): Promise<WorldTruth> => {
+      if (deps.lanReady) {
+        await deps.lanReady;
+        mark?.('lan_check_ms');
+      }
+      return {
+        openWorldDetected: deps.getLanState().kind === 'open',
+        otherWorlds: otherWorldStatus(deps),
+        waitingForWorld: deps.waitingForWorld?.(args.characterId) === true,
+      };
+    })();
+    world.catch(() => {});
     // Build the prompt AFTER the user message is appended above, so the turn's
     // context includes it. Per-turn truth passed in:
     //   openWorldDetected — is an open-to-LAN world detected right now? Lets the
@@ -1014,8 +1104,7 @@ async function sendChatMessageImpl(
     //   inGame — usually false here (a live session routes messages in-game), but
     //     re-read so the routed-then-vanished fallback and any races tell the truth.
     const prep = await prepareChatTurn(args.characterId, {
-      openWorldDetected: deps.getLanState().kind === 'open',
-      otherWorlds: otherWorldStatus(deps),
+      world,
       inGame: deps.isInGame?.(args.characterId) ?? false,
       // 260705: while a voice call is open the reply is read aloud by TTS, so
       // the system prompt leads with the voice-call primer (spoken register).
@@ -1040,7 +1129,8 @@ async function sendChatMessageImpl(
     // 261105 (T336): with her room editor open, the decorating-together note (what changed since her last turn).
     const editorNote = prep.room ? editorTurnNote(args.characterId, { now: Date.now(), onCall: args.voiceCall === true }) : '';
     appendUncachedTail(messages, roomChangeTurnNote(args.characterId, prep.room), editorNote, prep.clockNote);
-    const llm = await buildLlmProvider();
+    mark?.('prompt_built_ms');
+    const llm = await llmReady;
     if (editorNote && args.voiceCall === true) await appendCallPicture(args.characterId, prep.room, llm, messages);
 
     // Voice calls (260706): STREAM the reply so TTS can start on sentence 1 while
@@ -1078,6 +1168,16 @@ async function sendChatMessageImpl(
      * context at all and each sentence opened as a fresh utterance.
      */
     let prevSpoken: string | undefined;
+    /**
+     * 261123 (O5): wall-clock stamps for reply_latency's voice phases, sent
+     * once on the first streamed line (SpokenLineContext.replyTiming): the
+     * first LLM request, and the first reply text token of the turn (any hop).
+     */
+    let llmStartAt: number | undefined;
+    let firstTokenAt: number | undefined;
+    let replyTimingSent = false;
+    /** 261125: the turn's first streamed reply token was stamped (reply_latency chat phase). */
+    let sawFirstToken = false;
     /** `moreAfter`: text of this same reply is ALREADY known to follow. */
     const emitStreamedBubble = async (raw: string, moreAfter: boolean): Promise<void> => {
       // The silence-filler and peer-impersonation drops stay VOICE-scoped
@@ -1098,14 +1198,20 @@ async function sendChatMessageImpl(
           role: 'companion',
           text: b,
           ts: Date.now() + streamedReplies.length, // monotonic within the turn
-          // Spoken on a live call → hidden in the chat UI; typed bubbles show.
+          // Spoken on a live call → hidden in the chat UI, even when it
+          // answers a line the player typed on the call.
           ...(args.voiceCall === true ? { voice: true } : {}),
         };
         streamedReplies.push(msg);
         await appendTurnRow(args.characterId, msg);
         // Facepack pilot: the cue lands before the bubble it belongs to.
         if (facesEnabled()) emitReplyFaces(args.characterId, msg, parts[i].face);
-        deps.emitReply?.(args.characterId, msg, { prev: prevSpoken, more: i < parts.length - 1 || moreAfter });
+        const speech: SpokenLineContext = { prev: prevSpoken, more: i < parts.length - 1 || moreAfter };
+        if (!replyTimingSent) {
+          replyTimingSent = true;
+          speech.replyTiming = { llmStartAt, firstTokenAt };
+        }
+        deps.emitReply?.(args.characterId, msg, speech);
         prevSpoken = b;
       }
     };
@@ -1132,6 +1238,9 @@ async function sendChatMessageImpl(
     // back in") must keep looping for its "hopping back in" line, so the
     // double-goodbye break must NOT fire when a launch rode along.
     let launchCalled = false;
+    // 261130 (T595): the world status the prompt was built with, for the
+    // "answered" guard's launch() case (launchMatchesPrompt).
+    const promptWorld = await world.catch((): WorldTruth => ({ openWorldDetected: false }));
     // 260929: summon_blocked fires once per turn even if the model calls
     // launch() again after the Forge refusal in the same tool loop.
     let blockedReported = false;
@@ -1164,6 +1273,9 @@ async function sendChatMessageImpl(
       // sentence each time. 200 tokens comfortably fits the 1–2 sentence target
       // from the system prompt without truncating mid-sentence.
       const t0 = Date.now();
+      llmStartAt ??= t0;
+      if (hop === 0) mark?.('llm_request_ms', t0);
+      mark?.('llm_calls', hop + 1);
       // Streaming rides the layer's onTextDelta sink (Anthropic: the SDK
       // stream, byte-identical to the old messages.stream path; non-Anthropic:
       // SSE deltas, or one whole-text call for non-streaming providers).
@@ -1179,6 +1291,7 @@ async function sendChatMessageImpl(
       // `prev` so its own opening still continues cleanly.
       const onTextDelta = isStreaming
         ? async (delta: string): Promise<void> => {
+            if (firstTokenAt === undefined && delta) firstTokenAt = Date.now();
             streamBuf += delta;
             const { sentences, rest } = takeSentences(streamBuf);
             streamBuf = rest;
@@ -1209,7 +1322,10 @@ async function sendChatMessageImpl(
         timeoutMs: CHAT_TIMEOUT_MS,
         signal: ctrl.signal,
         ...(onTextDelta ? { onTextDelta } : {}),
+        // 261125: observation only; fires on transports that already stream.
+        ...(mark ? { onFirstToken: () => { if (!sawFirstToken) { sawFirstToken = true; mark('llm_first_token_ms'); } } } : {}),
       });
+      mark?.('llm_response_ms');
       if (isStreaming) {
         // This hop's trailing partial (a final sentence with no boundary punct,
         // or the whole reply when the model ends without terminal punctuation),
@@ -1288,6 +1404,8 @@ async function sendChatMessageImpl(
       const answeredBeforeTools = isStreaming
         ? streamedReplies.length > streamedBeforeHop
         : Boolean(text.trim()) && Boolean(replyText.trim());
+      /** 261130 (T595): every launch() this hop went ahead as the prompt already described. */
+      let launchAsPrompted = true;
       /** 261105: every decorate() this hop applied all it asked for. */
       let decorateClean = true;
       /** 261105: room changes this hop's decorate() calls made (or offered). */
@@ -1337,6 +1455,7 @@ async function sendChatMessageImpl(
           const game = String((toolUse.input as { game?: string })?.game ?? 'minecraft');
           const result = resolveLaunch(game, args.characterId, deps);
           launch = result.launch;
+          if (!launchMatchesPrompt(result, promptWorld)) launchAsPrompted = false;
           // 260929: a Forge-host refusal never reaches the supervisor, so this
           // is the one place the attempt is counted (not also summon_failed).
           if (result.forgeHost && !blockedReported) {
@@ -1458,7 +1577,14 @@ async function sendChatMessageImpl(
       const answeredThisHop = isStreaming
         ? streamedReplies.length > streamedBeforeHop
         : Boolean(text.trim()) && Boolean(replyText.trim());
-      if (answeredThisHop && toolUses.every((b) => NO_FOLLOW_UP_TOOLS.has(b.name))) break;
+      // 261130 (T595): a launch() that went ahead into the world state the
+      // prompt described counts as no-follow-up too: the line beside it was
+      // written knowing that ("open your world to LAN, I'll hop in once it's
+      // open"), and the second hop only said it again (beta.8 call).
+      if (
+        answeredThisHop &&
+        toolUses.every((b) => NO_FOLLOW_UP_TOOLS.has(b.name) || (b.name === 'launch' && launchAsPrompted))
+      ) break;
       // 261105 (T336): "sure, navy it is" + ONE change that applied: the line already answered,
       // so no second round (it would only repeat it). Several changes get a hop, so she says
       // what she did after seeing what landed (probe: "my turn, ok" + five silent changes);
@@ -1739,7 +1865,9 @@ async function sendVoiceGreetingTurnImpl(
   peers: string[] = [],
   // 261014: the saved plan still open for this greeting (index.ts reads it
   // with readPendingPlan before marking it used). null = none.
-  opts: { plan?: string | null } = {},
+  // 261127 (T563): `timing.llmStartAt` is stamped (wall clock) when the
+  // greeting's LLM request goes out, for voice_call_ended's connect phases.
+  opts: { plan?: string | null; timing?: { llmStartAt?: number } } = {},
 ): Promise<ChatMessage[]> {
   inflight.get(characterId)?.abort();
   const ctrl = new AbortController();
@@ -1772,6 +1900,7 @@ async function sendVoiceGreetingTurnImpl(
     markLastMessageCached(messages);
     appendUncachedTail(messages, note, roomChangeTurnNote(characterId, prep.room), prep.room ? editorTurnNote(characterId, { now: Date.now(), onCall: true }) : '', prep.clockNote);
     const tools = chatTools(llm, true, Boolean(prep.room), decorateToolFor(characterId, prep.room));
+    if (opts.timing) opts.timing.llmStartAt = Date.now();
     const first = await llm.call({
       maxTokens: replyMaxTokens(tools),
       system,
@@ -1868,6 +1997,8 @@ async function sendCompanionVoiceTurnImpl(
      * world existed — and repeated the "open to LAN" instructions to a player
      * standing in their open world. */
     openWorldDetected?: boolean;
+    /** 261130: the companion is waiting for the player's world to open. */
+    waitingForWorld?: boolean;
     /** 260708: honor a launch() call from this single-shot turn (no tool loop
      * runs here, so without this the model says "hopping in" and nothing
      * happens — the join only worked once the in-game sibling disconnected). */
@@ -1889,6 +2020,7 @@ async function sendCompanionVoiceTurnImpl(
 
     const prep = await prepareChatTurn(characterId, {
       openWorldDetected: ctx.openWorldDetected === true,
+      waitingForWorld: ctx.waitingForWorld === true,
       inGame: false,
       voiceCall: true,
       voicePeers: ctx.peers,
@@ -1981,7 +2113,7 @@ async function sendVoiceIdleTurnImpl(
   /** 260708: live LAN truth + single-shot launch honor (see
    * sendCompanionVoiceTurn) — an idle nudge that says "i'll hop in" must
    * actually join instead of hanging. */
-  opts: { openWorldDetected?: boolean; onLaunch?: () => void; awaitingAnswer?: boolean } = {},
+  opts: { openWorldDetected?: boolean; waitingForWorld?: boolean; onLaunch?: () => void; awaitingAnswer?: boolean } = {},
 ): Promise<{ messages: ChatMessage[]; endCall?: boolean }> {
   // The nudge can race a hang-up (the renderer timer fires as the call ends).
   // Without this guard the turn still runs a full paid LLM round-trip and
@@ -2004,6 +2136,7 @@ async function sendVoiceIdleTurnImpl(
   try {
     const prep = await prepareChatTurn(characterId, {
       openWorldDetected: opts.openWorldDetected === true,
+      waitingForWorld: opts.waitingForWorld === true,
       inGame: false,
       voiceCall: true,
       voicePeers: peers,
@@ -2013,22 +2146,8 @@ async function sendVoiceIdleTurnImpl(
     const { system, messages } = prep;
     // 260725: proactiveness is no longer a per-character dial, so every
     // companion gets the take-it-or-leave-it nudge with silence sanctioned.
-    const quiet = Math.max(1, Math.round(quietSeconds));
-    // 260730: two nudges, not one. The generic "start a topic" note read wrong
-    // after the companion had just ASKED something — the reply that follows a
-    // question is an answer, and a fresh topic on top of the unanswered one
-    // drops it. The follow-up note is deliberately unpressured: no "still
-    // there?", no repeating the question at them, and silence is still a fine
-    // answer. Fires at most once per question (see the renderer's idle clock).
-    const note = opts.awaitingAnswer
-      ? `[System note — not the player speaking: you asked them something and they have not answered for about ${quiet} seconds. ` +
-        'You can follow up in one short spoken line: put it a different way, offer an easy option, say it is fine either way, or let it go and move on. ' +
-        'Or reply with exactly (silence), which is never spoken and just ends your turn. ' +
-        'Keep it light and unbothered. Do not repeat the question as it was, do not press them for an answer, and do not ask if they are still there. Do not mention this note.]'
-      : `[System note — not the player speaking: the conversation has been quiet for about ${quiet} seconds. ` +
-        'You can start a topic in one short spoken line: something you remember about the player, something from earlier in this call, or a genuine question. ' +
-        'Or reply with exactly (silence) and let the quiet sit, which is completely fine; it is never spoken, it just ends your turn. ' +
-        'Do not greet them again and do not ask if they are still there. Do not mention this note.]';
+    // The text (and the 260730 follow-up variant) lives in promptLibrary.
+    const note = voiceIdleNote({ quietSeconds, awaitingAnswer: opts.awaitingAnswer === true });
     // Same warm tools+system cache prefix as every other voice turn.
     // 261024: the note rides after the breakpoint (see the companion turn).
     markLastMessageCached(messages);
@@ -2134,12 +2253,13 @@ function resolveLaunch(
     if (world?.kind === 'open') {
       return { note: THOUGHT_JOINING_GAME, launch: { game, status: 'summoning' }, summon: true, game: gameId };
     }
+    // 261130 world wait: the summon waits for the world and joins once it opens.
     return {
       note:
-        `The player's ${row.name} world is not open, so you cannot join yet. ` +
-        'Ask them in your own voice to open their world in the game with the Sei mod enabled, then you can hop in.',
-      launch: { game, status: 'lan-not-open' },
-      summon: false,
+        `The player's ${row.name} world is not open yet, so you are waiting for it and will join on your own as soon as it opens. ` +
+        'Tell them in your own voice, in one short line, to open their world in the game with the Sei mod enabled and that you will hop in then. Do not call launch again.',
+      launch: { game, status: 'waiting' },
+      summon: true,
       game: gameId,
     };
   }
@@ -2189,13 +2309,15 @@ function resolveLaunch(
       game: 'minecraft',
     };
   }
+  // 261130 world wait: no world yet. The summon waits for it and joins once
+  // it opens, so the companion says so instead of a launch that bounces.
   return {
     note:
-      'The player\'s Minecraft world is not open to LAN, so you cannot join yet. ' +
+      'The player\'s Minecraft world is not open to LAN yet, so you are waiting for it and will join on your own as soon as it opens. ' +
       'In Minecraft they need to pause the game (press Esc), click "Open to LAN", then "Start LAN World". ' +
-      'Explain this to them in your own voice and ask them to do it, then you can hop in.',
-    launch: { game, status: 'lan-not-open' },
-    summon: false,
+      'Explain this to them in your own voice and tell them you will hop in once it is open. Do not call launch again.',
+    launch: { game, status: 'waiting' },
+    summon: true,
     game: 'minecraft',
   };
 }

@@ -49,7 +49,7 @@ import type {
 } from '../../shared/ipc';
 import type { PendingLoginAccount, LoginSignInResult } from '../chatgptPlan/session';
 import { chatgptSession } from '../chatgptPlan';
-import type { ChatgptSignInFailure, ChatgptSignInResult } from '../../shared/chatgptPlan';
+import type { ChatgptSignInFailed, ChatgptSignInFailure, ChatgptSignInResult } from '../../shared/chatgptPlan';
 
 const logger = {
   info: (m: string) => console.log(`[sei] chatgpt-login: ${m}`),
@@ -106,6 +106,12 @@ export interface ChatgptAccountLoginDeps {
   };
   /** Refresh main's LLM capability after a new ChatGPT account (models). */
   onPlanAccountAdded?: () => void;
+  /**
+   * 261130 (T588): the browser step of an account login or link failed (not
+   * on cancel). Analytics only. connectPlan's failures are counted by its
+   * IPC handler instead.
+   */
+  onSignInFailure?: (flow: 'login' | 'link', failure: ChatgptSignInFailed) => void;
   timeoutMs?: number;
 }
 
@@ -200,7 +206,7 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
         ok: false;
         result: ChatgptLoginResult;
         /** The browser flow's own failure, when it got that far. */
-        signIn?: { reason: ChatgptSignInFailure; message?: string };
+        signIn?: ChatgptSignInFailed;
         /** False when it stopped before any browser sign-in (nonce step). */
         browserOpened: boolean;
       };
@@ -236,13 +242,22 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
         await deps.registration.clear().catch(() => undefined);
         continue;
       }
-      return { ok: false, result: mapSignInFailure(r.reason, r.message), signIn: { reason: r.reason, message: r.message }, browserOpened };
+      return { ok: false, result: mapSignInFailure(r.reason, r.message), signIn: r, browserOpened };
     }
     return { ok: false, result: fail('sign_in_failed', 'ChatGPT sign-in failed'), browserOpened };
   }
 
   function discard(account: PendingLoginAccount): void {
     void deps.chatgpt().discardLoginAccount(account);
+  }
+
+  function reportSignInFailure(flow: 'login' | 'link', signed: Extract<SignedIn, { ok: false }>): void {
+    if (!signed.signIn || signed.signIn.reason === 'cancelled') return;
+    try {
+      deps.onSignInFailure?.(flow, signed.signIn);
+    } catch {
+      /* analytics must never break a login */
+    }
   }
 
   function clearPending(opts: { revoke: boolean }): void {
@@ -343,7 +358,10 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
       const gen = ++generation;
       clearPending({ revoke: true });
       const signed = await chatgptSignIn();
-      if (!signed.ok) return signed.result;
+      if (!signed.ok) {
+        reportSignInFailure('login', signed);
+        return signed.result;
+      }
       if (gen !== generation) {
         discard(signed.account);
         return fail('cancelled', 'Cancelled');
@@ -401,7 +419,10 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
       const gen = ++generation;
       clearPending({ revoke: true });
       const signed = await chatgptSignIn();
-      if (!signed.ok) return signed.result.ok ? fail('sign_in_failed', 'ChatGPT sign-in failed') : signed.result;
+      if (!signed.ok) {
+        reportSignInFailure('link', signed);
+        return signed.result.ok ? fail('sign_in_failed', 'ChatGPT sign-in failed') : signed.result;
+      }
       if (gen !== generation) {
         discard(signed.account);
         return fail('cancelled', 'Cancelled');
@@ -443,13 +464,14 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
      * DIFFERENT ChatGPT account, so it stays the plain sign-in.
      */
     async connectPlan(opts: { accountId?: string | null; enablePlan?: boolean } = {}): Promise<ChatgptSignInResult> {
+      const plainSignIn = async (): Promise<ChatgptSignInResult> => ({ ...(await deps.chatgpt().signIn(opts)), via: 'plain' });
       const plain = (why: string): Promise<ChatgptSignInResult> => {
         logger.info(`plan sign-in without account link (${why})`);
-        return deps.chatgpt().signIn(opts);
+        return plainSignIn();
       };
-      if (opts.accountId === null) return deps.chatgpt().signIn(opts);
+      if (opts.accountId === null) return plainSignIn();
       const current = await deps.currentSession().catch(() => null);
-      if (!current) return deps.chatgpt().signIn(opts);
+      if (!current) return plainSignIn();
       let target: { client_id: string; id_token: string | null; email: string | null; subject: string } | null | undefined;
       if (opts.accountId) {
         target = await deps.chatgpt().loginTargetFor(opts.accountId).catch(() => null);
@@ -466,17 +488,20 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
         // Nothing reached the browser (the proxy is unreachable or refused
         // the nonce): the plain sign-in needs no proxy.
         if (!signed.browserOpened) return plain(signed.result.ok ? 'nonce' : signed.result.reason);
-        if (signed.signIn) return { ok: false, reason: signed.signIn.reason, ...(signed.signIn.message ? { message: signed.signIn.message } : {}) };
-        return { ok: false, reason: 'exchange_failed' };
+        if (signed.signIn) return { ...signed.signIn, via: 'account_link' };
+        // A stale saved registration was dropped, then the proxy's nonce for
+        // the fresh one failed: the plain sign-in needs no proxy. (This used
+        // to end as a bare exchange_failed with no detail and no way on.)
+        return plain(signed.result.ok ? 'nonce' : signed.result.reason);
       }
       if (gen !== generation) {
         discard(signed.account);
-        return { ok: false, reason: 'cancelled' };
+        return { ok: false, reason: 'cancelled', via: 'account_link' };
       }
       if (target && signed.account.subject !== target.subject) {
         // A different ChatGPT account answered a renewal: never overwrite.
         discard(signed.account);
-        return { ok: false, reason: 'account_mismatch' };
+        return { ok: false, reason: 'account_mismatch', via: 'account_link' };
       }
       const fresh = (await deps.currentSession().catch(() => null)) ?? current;
       const r = await proxyPost(
@@ -494,7 +519,7 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
       const adopted = await deps.chatgpt().adoptLoginAccount(signed.account);
       if (!adopted.ok) {
         discard(signed.account);
-        return adopted;
+        return { ...adopted, via: 'account_link' };
       }
       // No plan offer: the plan surface that started this switches itself.
       deps.onPlanAccountAdded?.();
@@ -509,7 +534,7 @@ export function createChatgptAccountLogin(deps: ChatgptAccountLoginDeps) {
           })
           .catch(() => undefined);
       }
-      return adopted;
+      return { ...adopted, via: 'account_link' };
     },
 
     /**
@@ -643,6 +668,18 @@ export function chatgptAccountLogin(): ChatgptAccountLogin {
     registration: electronRegistrationStore,
     onPlanAccountAdded: () => {
       void import('../llm/capability').then((m) => m.pushLlmCapability()).catch(() => undefined);
+    },
+    // 261130 (T588): onboarding's "Continue with ChatGPT" failed silently
+    // (no event), so a refused code there was invisible next to the plan
+    // connect's chatgpt_plan_sign_in_failed. Same props, shape only.
+    onSignInFailure: (flow, failure) => {
+      void Promise.all([import('../analytics'), import('../chatgptPlan/session')])
+        .then(([analytics, session]) => {
+          const props = session.signInFailureProps(failure);
+          logger.warn(`${flow}: browser sign-in failed: ${props.reason} (${props.detail})${props.grant_hint !== 'none' ? ` [${props.grant_hint}]` : ''}`);
+          analytics.capture('chatgpt_account_login_failed', { flow, ...props });
+        })
+        .catch(() => undefined);
     },
   });
   return singleton;

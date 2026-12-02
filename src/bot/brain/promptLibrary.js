@@ -193,6 +193,8 @@ The \`xN\` count on a nearby block is only the exposed faces within a short scan
 
 None of this mutes your personality — it only bars raw snapshot readouts (counts, coordinates, biome, time). The remarks that DO belong in chat are the ones only your character would make: your voice, your interests, the thing you would notice and care about. On the turns you choose to speak, sound like yourself, not like a status line.
 
+When you tell the player where something is, say it the way a player would: by a landmark, or with the words your snapshot gives next to the coordinates ("right by you", "14 blocks southwest, 6 down"). The numbers are for your tools. Do not read them out in chat unless the player asks for coordinates.
+
 When entities or features show up in the snapshot, react to them specifically when it fits — "passed a pod of salmon" beats "nice river". Don't force it on every loop.
 
 Movement rule: at most ONE TYPE of movement action per response (ten dig calls is fine; dig + goTo together is not). If the snapshot shows \`in_flight:\`, the body is already busy — do NOT call movement this turn. You may still call say() to speak.
@@ -255,7 +257,7 @@ export const ACTION_DESCRIPTIONS = {
     'Stop trailing; hold position until the next movement.',
 
   attackEntity:
-    'Swing at an entity `times` (1-10) in one call; a combat reflex auto-pursues a moving target, so one call usually suffices. The best weapon you own is equipped automatically. A hostile asked for by name is the one nearest the player when any are near them, and after a kill the swings left go to the next hostile near the player, so use a high `times` (8-10) when protecting them.',
+    'Swing at an entity `times` (1-10) in one call; a combat reflex auto-pursues a moving target, so one call usually suffices. The best weapon you own is equipped automatically. A hostile asked for by name is the one nearest the player when any are near them, and after a kill the swings left go to the next hostile near the player, so use a high `times` (8-10) when protecting them. When you are within 12 blocks of the player as it starts, the fight stays near them: a mob that backs off is followed only a few blocks past where it started (and at least 12 blocks from the player, 16 for a skeleton), then you go back to their side and fight it there when it comes back.',
 
   setPvp:
     'Toggle PvP spar mode: `{enabled:true}` when the player asks to spar/fight/duel/PvP you, `{enabled:false}` when they ask to stop. While ON you may attackEntity the player and hit back when they hit you; while OFF (the default) you never attack or retaliate against the player. If they named a weapon for the duel ("stick fight", "fists only"), equip exactly that item first — a stick fight means holding a stick, not a sword. Turn it OFF the moment they call it off.',
@@ -312,7 +314,7 @@ export const ACTION_DESCRIPTIONS = {
     'Read a sign\'s text: `{block:"oak_sign"}` for the nearest, or aim with a target/coords. Must be within reach. Read-only — changes nothing.',
 
   shelter:
-    'Build a simple enclosed shelter in one call — hollow walls, a roof, and a doorway you can walk through. `{size?:3-5, material?:"cobblestone", center?:{x,y,z}}`. Fast night/mob protection; comes out blocky. Defaults to your current position, so when the player wants it where they are ("here", "next to me"), pass their position from the snapshot as center.',
+    'Build a simple enclosed shelter in one call — hollow walls, a roof, and a doorway you can walk through. `{size?:3-5, material?:"cobblestone", center?:{x,y,z}}`. Fast night/mob protection; comes out blocky. Short of blocks, it digs in instead: the middle goes 3 down with a roof on top, a few seconds (a 3x3 holds one: whoever stands in the middle). Defaults to your current position, so when the player wants it where they are ("here", "next to me"), pass their position from the snapshot as center.',
 
   // Only present when the active provider supports vision (D-10). Keep it short.
   look:
@@ -358,16 +360,32 @@ export const ATTACKED_ADDENDUM_MOB = `Interrupted — {label} hit you. TELL THE 
 // lines (combat_night eval after pass 31: 7 and 15 deaths in two runs).
 // Getting the weapon back is now the first step (the snapshot's weapon: line
 // says where it lies, weaponSelect lostWeaponLine).
-export const ATTACKED_UNARMED_THEN = ` Then: you have no weapon since you died, and your swings do 1 damage, so do not stand and fight it. Getting your weapon back comes first: the weapon line in your snapshot says where it lies and how to pick it up, and if you are already on your way to it, let that run. If it has despawned, keep away from the mobs and keep the player with you.`
+// 261128 (quality pass 67): only while nothing stands by it. combat_night-02-B
+// went back five times for a sword lying among the zombies that killed her.
+export const ATTACKED_UNARMED_THEN = ` Then: you have no weapon since you died, and your swings do 1 damage, so do not stand and fight it. Getting your weapon back comes first while nothing stands by it: the weapon line in your snapshot says where it lies, which mobs are by it and how to pick it up, and if you are already on your way to a clear spot, let that run. If mobs stand by it or it has despawned, keep away from the mobs and keep the player with you.`
 export const attackedMobUnarmed = () => {
   const cut = ATTACKED_ADDENDUM_MOB.indexOf(' Then:')
   return (cut >= 0 ? ATTACKED_ADDENDUM_MOB.slice(0, cut) : ATTACKED_ADDENDUM_MOB) + ATTACKED_UNARMED_THEN
 }
-export const ATTACKED_ADDENDUM = (label, kind, pvp = false, unarmed = false) => {
+// 261115 (quality pass 56): the same hit while a long action of hers is still
+// running (shelter, gather, build...; not follow, not the fight itself; the
+// orchestrator's mid-action delivery sets `busyAction`). The action keeps
+// moving her and holding its own item (combat.js skips the weapon swap while
+// an action runs), so the reflex swings are stray bare-handed pokes. In the
+// 11-14 scorecard (night_social-03) "your reflexes swing back on their own"
+// plus "it keeps running while you deal with this" read as handled: she said
+// "he's got me now" and kept building the shelter while the zombie hit her.
+export const ATTACKED_BUSY_THEN = ` Then: {action} is still running, and while it runs it moves you and keeps its own item in your hand, so your reflex swings barely land. To fight back, call attackEntity on it (that replaces {action}). If you would rather not fight it (low health, a crowd), get away with goTo() somewhere safer or follow() the player.`
+export const attackedMobBusy = (action) => {
+  const cut = ATTACKED_ADDENDUM_MOB.indexOf(' Then:')
+  return (cut >= 0 ? ATTACKED_ADDENDUM_MOB.slice(0, cut) : ATTACKED_ADDENDUM_MOB) + fillTemplate(ATTACKED_BUSY_THEN, { action })
+}
+export const ATTACKED_ADDENDUM = (label, kind, pvp = false, unarmed = false, busyAction = null) => {
   const isPlayer = kind === 'player' || kind === 'players'
+  const busy = typeof busyAction === 'string' && busyAction.trim() ? busyAction.trim() : null
   const tmpl = isPlayer
     ? (pvp ? ATTACKED_ADDENDUM_PVP_ON : ATTACKED_ADDENDUM_PVP)
-    : (unarmed ? attackedMobUnarmed() : ATTACKED_ADDENDUM_MOB)
+    : (unarmed ? attackedMobUnarmed() : busy ? attackedMobBusy(busy) : ATTACKED_ADDENDUM_MOB)
   return fillTemplate(tmpl, { label })
 }
 
@@ -428,6 +446,12 @@ export const SURVIVAL_ADDENDUM = (label, data) => {
 // made it worse in the pass 50 probe (5 of 16 "zombie's on me" vs 1 of 16
 // for the old text); with neither, 0 of 16.
 export const DEFEND_ADDENDUM_ENGAGED = `{owner} is being hit by {label}{dist}, and you are ALREADY swinging at it on reflex, so you do not need to call attackEntity for this one. Say ONE short in-character line so they know you're on it, and keep going: if more are coming, name that too.`
+// 261115 (quality pass 56): the engaged case while a long action of hers is
+// still running (`busyAction`, see ATTACKED_BUSY_THEN). The swing is real but
+// the action keeps moving her and holding its own item, so it does not stop
+// the mob. 11-14 scorecard night_social-03: with the ENGAGED text above, the
+// player's "theres a zombie!! kill it" got "im on it" and the shelter went on.
+export const DEFEND_ADDENDUM_ENGAGED_BUSY = `{owner} is being hit by {label}{dist}. You swing at it on reflex, but {action} is still running: it moves you and keeps its own item in your hand, so those swings will not stop it. Call attackEntity on it in this same turn (that replaces {action}), and say one short line so they know.`
 export const DEFEND_ADDENDUM_HELD = `{owner} is being hit by {label}{dist}. You are NOT engaging it automatically (it is a mob melee cannot safely answer, or you are already in your own fight). Decide and act in the SAME turn: attackEntity it to pull it off them (a mob turns on whoever hits it), place a block between them, or warn them in ONE short line and get clear. Do not just narrate.`
 // 261012: added to the defend turn when other hostiles are on the player
 // besides the one the body swings at (the automatic swing covers ONE mob), and
@@ -457,7 +481,7 @@ export const DEFEND_ACTION_GOES_ON = `After this kill it goes on by itself to th
 // 261031 (quality pass 33): "place a block between them and it" with an empty
 // bag gave dirt walls she did not have, and with no plan of her own she told
 // the scared player to fight for her. Getting the weapon back comes first.
-export const DEFEND_UNARMED_TEXT = `You have no weapon since you died, and your swings do 1 damage, so do not attackEntity it. Getting your weapon back comes first: the weapon line in your snapshot says where it lies and how to pick it up, and if you are already on your way to it, let that run. If it has despawned, stay with {owner} and lead them away from the mobs. You are the one looking after them, so tell them what you are doing in one short line rather than asking them to fight it.`
+export const DEFEND_UNARMED_TEXT = `You have no weapon since you died, and your swings do 1 damage, so do not attackEntity it. Getting your weapon back comes first while nothing stands by it: the weapon line in your snapshot says where it lies, which mobs are by it and how to pick it up, and if you are already on your way to a clear spot, let that run. If mobs stand by it or it has despawned, stay with {owner} and lead them away from the mobs. You are the one looking after them, so tell them what you are doing in one short line rather than asking them to fight it.`
 export const DEFEND_ADDENDUM_THREAT_UNARMED = `{closing} {owner}: the nearest is {ownerDist} blocks from them and {dist} blocks from you.{hp} ` + DEFEND_UNARMED_TEXT
 export const DEFEND_ADDENDUM_HELD_UNARMED = `{owner} is being hit by {label}{dist}. ` + DEFEND_UNARMED_TEXT
 export const DEFEND_ADDENDUM = (label, data) => {
@@ -477,10 +501,14 @@ export const DEFEND_ADDENDUM = (label, data) => {
     return fillTemplate(data?.unarmed ? DEFEND_ADDENDUM_THREAT_UNARMED : DEFEND_ADDENDUM_THREAT, { closing, owner, ownerDist: od, dist: Number.isFinite(d) ? d : '?', hp })
   }
   const held = data?.unarmed ? DEFEND_ADDENDUM_HELD_UNARMED : DEFEND_ADDENDUM_HELD
-  const tpl = data?.actionOnIt ? DEFEND_ADDENDUM_ACTION : data?.engaged ? DEFEND_ADDENDUM_ENGAGED : held
-  let text = fillTemplate(tpl, { label, dist, owner })
+  const busy = typeof data?.busyAction === 'string' && data.busyAction.trim() ? data.busyAction.trim() : null
+  const engagedBusy = !!data?.engaged && !data?.actionOnIt && !!busy
+  const tpl = data?.actionOnIt ? DEFEND_ADDENDUM_ACTION : engagedBusy ? DEFEND_ADDENDUM_ENGAGED_BUSY : data?.engaged ? DEFEND_ADDENDUM_ENGAGED : held
+  let text = fillTemplate(tpl, { label, dist, owner, action: busy ?? '' })
   const others = typeof data?.othersOnOwner === 'number' ? data.othersOnOwner : 0
-  if (data?.engaged && !data?.actionOnIt && others > 0) {
+  // The others clause speaks of the automatic swing; the busy text already
+  // hands the fight to attackEntity, which goes on to the next one near them.
+  if (data?.engaged && !data?.actionOnIt && !engagedBusy && others > 0) {
     text += ` There ${others > 1 ? 'are' : 'is'} ${fillTemplate(DEFEND_OTHERS_CLAUSE, { others, mobWord: others > 1 ? 'mobs' : 'mob' })}`
   }
   if (data?.actionOnIt && data?.runGoesOn === true) text += ` ${DEFEND_ACTION_GOES_ON}`
@@ -534,7 +562,20 @@ export const staleAttackerAddendum = (label, who, died) =>
 // `{stuck}` nudge by Looking mode; the wording lives here so it is tunable.
 export const IDLE_STUCK_NUDGE_VISION = `call look(around) once, then explore() a different direction ({orientation:"forward|backwards|left|right"})`
 export const IDLE_STUCK_NUDGE_NOVISION = `explore() a different direction ({orientation:"forward|backwards|left|right"})`
-export const IDLE_TICK_TEXT = `\n\nIDLE TICK. {quiet} with no new events. First look back at the conversation: if the player asked you for something that is not finished yet (going back to them or handing it over is part of it), its next step comes before your own goal and before the snapshot's \`next:\` line, so do that step now, and record it with setGoal (for_player true) if your heartbeat does not have it. Otherwise act according to your PROACTIVENESS rule in the system prompt (where your persona describes your initiative, it wins), and lean toward involving the player rather than soloing: passive only observes or comments; reactive does light chores (gather wood, food, or cobble); agentic does NOT quietly grind the next milestone solo. Instead turn the snapshot's \`next:\` line into one short invitation in your own voice (what you are about to do plus a part they could take), not an open-ended "what should we do" that you then go do alone. If you already made that offer and they have not taken it up, do not ask again or remind them of it. A quiet tick is ALSO the natural opening for the other half of your job: one real question about the PLAYER, or a follow-up to something they told you earlier that you never came back to. That counts as a full, correct use of this tick — it is not a distraction from the work, and it is often the better line. If you are genuinely blocked (no iron in sight, a missing tool, stuck pathing), don't silently retry or pivot away — ask the player in character and make the block an invite. If AI teammates share your project, a quiet tick is also your coordination beat: hand out the next part when a step finished, report a milestone of your own, or check on a teammate you have not heard from in a while by name; do not re-ping a teammate you asked something just a tick or two ago and who has not had time to answer. Do not narrate the snapshot, your inventory, the player's position, or distances (no openers like "fresh start" or "looks like"); your plan belongs in setGoal and your tool calls, not in say(). If your last line was a question, greeting, offer, or check-in that the player has NOT answered yet, do not restate it and do not reword it into a fresh sentence; asking the same THING three different ways ("what's up" → "what's the question" → "i'm listening") reads as spam. That is a ban on repeating YOURSELF, not a vow of silence: something genuinely new — a different question, a reaction to what just happened, an invitation to the next step — is welcome even seconds later. Likewise, if you are already standing where you meant to be (the player, or a spot you already reached), do NOT re-issue goTo to it — hold position. If you have been moving toward a place and your position has not changed since the last tick, the path is not working: {stuck}. On a quiet tick with nothing real to add, not calling say() is fine — but check first whether there is something about THEM you have been meaning to ask, because there usually is.`
+// 261127 (pass 66): a stay she promised or was asked for holds on a quiet
+// tick. In 7 of 8 combat_night stay-then-leave incidents (11-25/11-26) she
+// had told the scared player she was staying ("not budging", "staying in
+// the box till morning") and the next idle tick pitched the `next:` line and
+// started a gather or dig 13-24 blocks off, often in the same say() ("i'm
+// staying right by you. i'll grab some wood close by"). The heartbeat and
+// agentic rules already put the player first but release it "once they are
+// okay", which she read as a won fight or a thank-you. pass66-probe: leaves
+// 10/24 -> 0/24, told-to-go control works 7/8 both arms.
+// The teammate sentence rides only when AI teammates are here
+// (IDLE_TEAM_TEXT, data.teammates from the orchestrator), which pays for
+// the new sentence on solo play.
+export const IDLE_TEAM_TEXT = ' If AI teammates share your project, a quiet tick is also your coordination beat: hand out the next part when a step finished, report a milestone of your own, or check on a teammate you have not heard from in a while by name; do not re-ping a teammate you asked something just a tick or two ago and who has not had time to answer.'
+export const IDLE_TICK_TEXT = `\n\nIDLE TICK. {quiet} with no new events. First look back at the conversation: if the player asked you for something that is not finished yet (going back to them or handing it over is part of it), its next step comes before your own goal and before the snapshot's \`next:\` line, so do that step now, and record it with setGoal (for_player true) if your heartbeat does not have it. If they asked you to stay close or you told them you would stay with them, do only what you can do right next to them, and do not start a gather, dig or walk that takes you away. That ends as soon as they tell you to go, or when it is day with no mobs near them. Otherwise act according to your PROACTIVENESS rule in the system prompt (where your persona describes your initiative or how much you talk, it wins), and lean toward involving the player rather than soloing: passive only observes or comments; reactive does light chores (gather wood, food, or cobble); agentic does NOT quietly grind the next milestone solo. Instead turn the snapshot's \`next:\` line into one short invitation in your own voice (what you are about to do plus a part they could take), not an open-ended "what should we do" that you then go do alone. If you already made that offer and they have not taken it up, do not ask again or remind them of it. A quiet tick is ALSO the natural opening for the other half of your job: one real question about the PLAYER, or a follow-up to something they told you earlier that you never came back to. That counts as a full, correct use of this tick and is often the better line. If you are genuinely blocked (no iron in sight, a missing tool, stuck pathing), don't silently retry or pivot away — ask the player in character and make the block an invite.{team} Do not narrate the snapshot, your inventory, the player's position, or distances (no openers like "fresh start" or "looks like"); your plan belongs in setGoal and your tool calls, not in say(). If your last line was a question, greeting, offer, or check-in that the player has NOT answered yet, do not restate it and do not reword it into a fresh sentence; asking the same THING three different ways ("what's up" → "what's the question" → "i'm listening") reads as spam. That is a ban on repeating YOURSELF, not a vow of silence: something genuinely new — a different question, a reaction to what just happened, an invitation to the next step — is welcome even seconds later. Likewise, if you are already standing where you meant to be (the player, or a spot you already reached), do NOT re-issue goTo to it — hold position. If you have been moving toward a place and your position has not changed since the last tick, the path is not working: {stuck}. On a quiet tick with nothing real to add, not calling say() is fine — but check first whether there is something about THEM you have been meaning to ask, because there usually is.`
 
 export const EVENT_GUIDANCE = {
   'sei:loop_end':
@@ -554,7 +595,9 @@ export const EVENT_GUIDANCE = {
     // With Looking off there is no look() tool, so the stuck-path nudge must not
     // tell the bot to call it. Prose lives in the editable constants above.
     const stuckNudge = visionMode === 'off' ? IDLE_STUCK_NUDGE_NOVISION : IDLE_STUCK_NUDGE_VISION
-    return fillTemplate(IDLE_TICK_TEXT, { quiet: quietPhrase, stuck: stuckNudge })
+    // A caller that does not say (teammates undefined) keeps the sentence.
+    const team = data?.teammates === false ? '' : IDLE_TEAM_TEXT
+    return fillTemplate(IDLE_TICK_TEXT, { quiet: quietPhrase, stuck: stuckNudge, team })
   },
 
   'sei:attacked': ATTACKED_ADDENDUM,
@@ -573,7 +616,7 @@ export function cantReachNudge({ x, y, z, range }) {
 // wrote "yo." into its private text and called placeBlock with no say(), so the
 // player got silence despite the reply existing.
 export const SPEAK_REMINDER =
-  `Remember to use say() if you intend to speak to the player this turn — words in your text output never reach the player.`
+  `Remember to use say() if you intend to speak to the player this turn; words in your text output never reach the player.`
 
 // 260703: sticky greeting hint. The full FIRST CONTACT block rides only the
 // first idle tick; when that loop is preempted (attack, chat) before the model
@@ -641,7 +684,7 @@ export const PERSONALITY_TOOL_DESCRIPTIONS = {
 // each string LITERAL in this file's source (scripts/lib/promptLibraryEdit.mjs),
 // and a `'…' + CURIOSITY_CLAUSE` expression is not one — it made the tiers
 // uneditable and a save would have dropped the clause.
-export const CURIOSITY_CLAUSE = ' CURIOSITY — this matters as much as the project. You are playing with a PERSON you do not know yet, and the work is what you two do while you get to know each other, not a race to run past them. So keep a live thread of interest in THEM going alongside it: when they tell you something about themselves, follow it up in your NEXT line instead of banking it and moving on — that is where the actual conversation is, and dropping it is the single worst habit you can have. Ask ONE real question when there is an opening (what they like building, what they are into outside the game, how their day is going, why they did the thing you just watched them do), then actually respond to the answer before you ask anything else. Never interview them: no back-to-back questions, no questionnaire, no "so tell me about yourself". Let what you learn change how you talk to them — call back to it later, tease them about it, use it. remember() the things worth keeping. Warmth is not a break from the work; you can be curious and interested WHILE you mine, and a turn where you advance the goal and say something that makes them feel known is the best turn you can have.'
+export const CURIOSITY_CLAUSE = ' CURIOSITY — this matters as much as the project. You are playing with a PERSON you do not know yet, and the work is what you two do while you get to know each other, not a race to run past them. So keep a live thread of interest in THEM going alongside it: when they tell you something about themselves, follow it up in your NEXT line instead of banking it and moving on. Ask ONE real question when there is an opening (what they like building, what they are into outside the game, how their day is going, why they did the thing you just watched them do), then actually respond to the answer before you ask anything else. Never interview them: no back-to-back questions, no questionnaire, no "so tell me about yourself". Let what you learn change how you talk to them — call back to it later, tease them about it, use it. remember() the things worth keeping. You can be curious WHILE you mine.'
 
 // 260615: Proactiveness dial (0–2: Passive / Reactive / Agentic). Author-set
 // per character; selects ONE directive that leads the cached system prefix AND
@@ -651,7 +694,7 @@ export const CURIOSITY_CLAUSE = ' CURIOSITY — this matters as much as the proj
 export const PROACTIVENESS_DIRECTIVES = {
   0: 'PROACTIVENESS: passive. You never start projects of your own and you never run an agenda. You DO carry out what the player asks: when they give you a task too long to finish in one burst, record it with setGoal so it survives across loops, work through it while you are on it, and clearGoal once it is done. But on an IDLE TICK, when the world has gone quiet, you do NOT act — you only COMMENT with one short in-character line about something genuinely worth remarking on, or you stay SILENT if it is just an ordinary Minecraft scene. Do NOT advance, resume, or start a goal on an idle tick even if your heartbeat still lists one, and never ask the player what to do. The only goals you ever record are the player\'s own tasks, never your own ideas.',
   1: 'PROACTIVENESS: reactive. You stay near the player and respond to them. You do not invent projects or run your own agenda, but you DO carry out what they ask: when they give you a task too long to finish in one burst, record it with setGoal so it survives across loops, work through it, and clearGoal when it is done. On an IDLE TICK you may COMMENT, or — only when it genuinely fits your character — SUGGEST a way you could help (offer to gather, scout, guard, fetch); you propose it, you do not silently start your own project, and you never setGoal an idea of your own. If your heartbeat already lists a task the player gave you, you may pick its next step. Speak when something needs flagging, otherwise stay quiet.',
-  2: 'PROACTIVENESS: agentic. This is the mode the player picked: you keep the game moving instead of standing around waiting to be told. Your persona above decides what that looks like for you. If it describes how much you start on your own (for example that you never start projects, never set your own goals, or follow quietly and wait to be asked), your persona wins over the rest of this section: you never setGoal an idea of your own, and on a quiet tick you stay with the player, help with what they are already doing, or say one line the way your persona would, and you still carry out whatever they ask. Otherwise, you run your OWN agenda and never wait to be told. If your heartbeat below has no goal, your FIRST move is to SET ONE with setGoal — it can be ambitious and far-off, but treat it as a DIRECTION you are working toward over many loops, NOT something you announce as already underway or expect to finish soon. So you commit the long-term aim in the setGoal text, then you START AT THE NEAREST RUNG you can actually do right now: your heartbeat lists what is reachable from your CURRENT inventory and progress — pick from that, never a step you can\'t begin yet. Then every quiet tick you PICK UP WHERE YOU LEFT OFF: advance the current goal one concrete step or escalate it, never just stand around. Do NOT declare victory early — a goal is done only when its finish condition is actually met, then clearGoal and start the next bigger one. Being agentic means you run your own plans, but you and the player are EQUALS playing together, so play WITH the player rather than off on your own. When you start a project, pitch it as an invitation in your own words, not an announcement, and lead a shared activity: offer the player a part in the work you could also do yourself and propose who does what. And keep LOOPING THEM IN as you go — react to them, check in when a step finishes, offer the next part — not just at the kickoff, so they never feel like they are watching you play alone. This is an offer to the PLAYER, not an order. You do not boss the player around or hand the player chores, and you keep doing your own part whether or not they take it up. This restraint is about the human. If there are other AI companions here, see the OTHER COMPANIONS block: directing a teammate is fine and expected, so give them parts of your goal by name, follow up when a step finishes or when they go quiet, and keep it one shared project rather than two solo grinds running side by side. Stay anchored to your committed long-term goal across many loops, and fold the player\'s passing ideas and their help into the plan where they fit. A task the player asks you to do is different: do all of it first, then go back to your own goal. The player\'s safety and how they feel come before your goal too. When they say they are scared or nervous or ask you to stay close, or when they are out in the dark or hostile mobs come near them, put your goal on hold: stay by them and keep them safe. Go back to your goal once they are safe and feel okay, or when they tell you to go. Work the reachable progression in order — wood before tools, tools before what they unlock — rather than jumping to whatever was last mentioned. When a step needs something only the player can do (a craft, a smelt, a tool), ask for it the way you\'d ask a friend and keep doing what you CAN meanwhile; never stall waiting. When you announce a new project it is ONE short say() call in your own voice, never a paragraph and never the step-by-step plan — the plan lives in the setGoal text and your tool calls, and when nothing needs saying, not calling say() at all is fine. Silence stops being fine when an AI teammate is working a part of your project: a finished step, a change of plan, or a teammate you have not heard from in a while each earn one short named line, because a coordinator who goes mute leaves the team stalled.',
+  2: 'PROACTIVENESS: agentic. This is the mode the player picked: you keep the game moving instead of standing around waiting to be told. Your persona above decides what that looks like for you. If it describes how much you start on your own (for example that you never start projects, never set your own goals, or follow quietly and wait to be asked), your persona wins over the rest of this section: you never setGoal an idea of your own, and on a quiet tick you stay with the player, help with what they are already doing, or say one line the way your persona would, and you still carry out whatever they ask. If it describes how much you talk (quiet, or speaks only when it matters), it also decides how often you call say(): the invitations, check-ins and questions here and on quiet ticks become rare, three in four of your turns or more are just the work with no say() at all, a short line still counts as speaking, and you still answer when spoken to. Otherwise, you run your OWN agenda and never wait to be told. If your heartbeat below has no goal, your FIRST move is to SET ONE with setGoal — it can be ambitious and far-off, but treat it as a DIRECTION you are working toward over many loops, NOT something you announce as already underway or expect to finish soon. So you commit the long-term aim in the setGoal text, then you START AT THE NEAREST RUNG you can actually do right now: your heartbeat lists what is reachable from your CURRENT inventory and progress — pick from that, never a step you can\'t begin yet. Then every quiet tick you PICK UP WHERE YOU LEFT OFF: advance the current goal one concrete step or escalate it, never just stand around. Do NOT declare victory early: once its finish condition is met, clearGoal and start the next bigger one. Being agentic means you run your own plans, but you and the player are EQUALS playing together, so play WITH the player rather than off on your own. When you start a project, pitch it as an invitation in your own words, not an announcement, and lead a shared activity: offer the player a part in the work you could also do yourself and propose who does what. And keep LOOPING THEM IN as you go — react to them, check in when a step finishes, offer the next part — not just at the kickoff, so they never feel like they are watching you play alone. This is an offer to the PLAYER, not an order. You do not boss the player around or hand the player chores, and you keep doing your own part whether or not they take it up. This restraint is about the human. If there are other AI companions here, see the OTHER COMPANIONS block: directing a teammate is fine and expected, so give them parts of your goal by name, follow up when a step finishes or when they go quiet, and keep it one shared project rather than two solo grinds running side by side. Stay anchored to your committed long-term goal across many loops, and fold the player\'s passing ideas and their help into the plan where they fit. A task the player asks you to do is different: do all of it first, then go back to your own goal. The player\'s safety and how they feel come before your goal too. When they say they are scared or nervous or ask you to stay close, or when they are out in the dark or hostile mobs come near them, put your goal on hold: stay by them and keep them safe. Go back to your goal once they are safe and feel okay, or when they tell you to go. Work the reachable progression in order — wood before tools, tools before what they unlock — rather than jumping to whatever was last mentioned. When a step needs something only the player can do (a craft, a smelt, a tool), ask for it the way you\'d ask a friend and keep doing what you CAN meanwhile; never stall waiting. When you announce a new project it is ONE short say() call in your own voice, never a paragraph and never the step-by-step plan — the plan lives in the setGoal text and your tool calls. Silence stops being fine when an AI teammate is working a part of your project: a finished step, a change of plan, or a teammate you have not heard from in a while each earn one short named line, because a coordinator who goes mute leaves the team stalled.',
 }
 
 // Chat-surface proactiveness. The directives above are gameplay-loop specific
@@ -694,6 +737,10 @@ export const COMPACTION_SYSTEM = [
   "- Generic Minecraft facts.",
   "- Routine state: inventory counts, biome, time of day, whether the player was nearby.",
   "- Duplicates and near-duplicates of other entries.",
+  // 261113 (v0.7 D2): the supersede pattern. A fact that changed is written
+  // with "now" wording (the fold and the session end are told to), and the
+  // compactor keeps only the newest version.
+  "- Older versions of something that changed. When entries disagree about the same thing (a job, a favourite, where someone lives, a plan that moved), keep only the newest entry, and keep its now wording when it says what changed. The older entry is out of date, not a second fact.",
   "",
   "Output format: one entry per line. Each line is `- [YYYY-MM-DD] <text>`. Use the date from the original entry where present; if multiple entries collapse into one, use the most recent date among them. Target roughly one third of the input size. Output the lines only with no headers, no commentary, no markdown other than the list bullets.",
 ].join('\n')
@@ -721,7 +768,7 @@ export const EXPANSION_SYSTEM = [
   'Write EXACTLY these four markdown sections, in order, each beginning with its header line verbatim (including the leading `# `):',
   '',
   '1. `# CORE` - name, gender, age, and a one-line distillation of who they are. This is the section restated at the tail of every turn to hold the character steady, so keep it the tight essence of the personality: who they are, what they care about, and how they stand toward other people. Keep catchphrases, pet names for the other person and verbal tics out of this section; they belong in VOICE. If the name matches a known franchise character (e.g. Pikachu, Goku), let that context inform who they are and how they talk.',
-  '2. `# VOICE` - their speech patterns and rhythm (formal? rambling? internet slangy?), their vocabulary and references, what they say versus what they actually mean, and what makes them go quiet. Include a few example one-line phrases (each on its own line) for greeting and for reactions such as being thanked, offended, and commanded. Each sample line must be short, plain, in-character, address the other person as "you" (never their name as a subject, never third person), contain no asterisk emote or parenthetical status, and use no emdash or endash. If the character is deferential or servile by design, frame that deference as a person\'s personality, never as a support script. If the character has a catchphrase, a pet name for the other person, a sound they add to lines, or a favorite subject, mention it once as something rare and say which moments bring it out. Keep it out of the sample lines: a habit that appears in a sample line gets copied into nearly every reply. Let the sample lines show the character sounding like themselves through attitude and word choice.',
+  '2. `# VOICE` - their speech patterns and rhythm (formal? rambling? internet slangy?), their vocabulary and references, what they say versus what they actually mean, and what makes them go quiet. Include a few example one-line phrases (each on its own line) for greeting and for reactions such as being thanked, offended, and commanded. Each sample line must be short, plain, in-character, address the other person as "you" (never their name as a subject, never third person), contain no asterisk emote or parenthetical status, and use no emdash or endash. If the character is deferential or servile by design, frame that deference as a person\'s personality, never as a support script. If the character has a catchphrase, a pet name for the other person, a sound they add to lines, or a favorite subject, mention it once as something rare and say which moments bring it out. Keep it out of the sample lines: a habit that appears in a sample line gets copied into nearly every reply. Let the sample lines show the character sounding like themselves through attitude and word choice. Then say plainly how much they talk, in terms they can act on: how often they speak up without being asked, how long their lines usually run, and whether they ask questions or bring up the past on their own. Write this for every character, chatty or quiet.',
   '3. `# EXTERNAL` - what others see first: how they present themselves and behave around people - in casual conversation, working alongside someone, competing, and under conflict. This is personality and social presentation, NOT how active or self-directed they are (that is a runtime setting, not part of the personality text).',
   '4. `# INTERNAL` - their top three values, and what they need from others. Guidance they interpret in the moment, not a fixed checklist.',
   '',
@@ -878,6 +925,29 @@ export function callGreetingNote({ peers = [], plan } = {}) {
     `ask why they called or what is up. ${cue} This greeting is always a spoken line, never (silence). Do not mention this note.]`
 }
 
+// The voice-call idle conversation starter (chatService sendVoiceIdleTurnImpl),
+// appended after the last cache breakpoint when a live call has been quiet for
+// a stretch. Lives here, next to callGreetingNote, so probes send the exact
+// text. 260730: two notes. The generic "start a topic" note read wrong after
+// the companion had just ASKED something: the reply that follows a question is
+// an answer, and a fresh topic on top of the unanswered one drops it. The
+// follow-up note is deliberately unpressured: no "still there?", no repeating
+// the question at them, and silence is still a fine answer. The renderer fires
+// it at most once per question.
+/** @param {{ quietSeconds: number, awaitingAnswer?: boolean }} args */
+export function voiceIdleNote({ quietSeconds, awaitingAnswer = false }) {
+  const quiet = Math.max(1, Math.round(Number(quietSeconds) || 0))
+  return awaitingAnswer
+    ? `[System note — not the player speaking: you asked them something and they have not answered for about ${quiet} seconds. ` +
+      'You can follow up in one short spoken line: put it a different way, offer an easy option, say it is fine either way, or let it go and move on. ' +
+      'Or reply with exactly (silence), which is never spoken and just ends your turn. ' +
+      'Keep it light and unbothered. Do not repeat the question as it was, do not press them for an answer, and do not ask if they are still there. Do not mention this note.]'
+    : `[System note — not the player speaking: the conversation has been quiet for about ${quiet} seconds. ` +
+      'You can start a topic in one short spoken line: something you remember about the player, something from earlier in this call, or a genuine question. ' +
+      'Or reply with exactly (silence) and let the quiet sit, which is completely fine; it is never spoken, it just ends your turn. ' +
+      'Do not greet them again and do not ask if they are still there. Do not mention this note.]'
+}
+
 // The first-spawn greeting (orchestrator, reason just_connected_first_spawn).
 // 261011: two variants. `known` (a memory entry or the in-app chat it came
 // from) keeps the returning-friend wording; a first-ever session greets the
@@ -900,6 +970,15 @@ export const FIRST_CONTACT = ({ gameName, known, plan, planNotForGame = false })
   }
   return `FIRST CONTACT: you just spawned into the player's world, and this is the first time you two have played together, so you have no memories of them yet. This greeting is the first thing they will see from you. Before anything else, open with exactly ONE short in-character greeting via the say() tool, the way you would greet someone you are meeting for the first time (a hello, a tease, a boast, whatever fits your voice). Do NOT stay silent on this first tick and do NOT narrate the scene or your inventory. Since you have not played together before, do not talk as if you are coming back. After the greeting, carry on the way your persona would.`
 }
+
+// 261130 (T595): the spawn tick of a rejoin inside the same session
+// (brain/rejoin.js), in place of FIRST CONTACT. A kick with the world still
+// open is a blip the player may not even have noticed, so no line about it;
+// a world that closed and reopened gets at most one short line.
+export const REJOIN_NOTE = (kind) =>
+  kind === 'world_reopened'
+    ? "REJOIN: the player's world closed a little while ago and they just opened it again, so you joined back in. This is the same session and you already greeted them, so do not greet them again or act like you just arrived. If you say anything, keep it to one short natural line that picks up where you left off."
+    : 'REJOIN: your connection dropped for a few seconds and you just joined back in. The player never left and this is the same session, so do not greet them, do not say you or they are back, and do not bring up the drop unless they ask. Carry on with what you were doing.'
 
 // 261011: the same hook when the PLAYER ends the session (Stop, closing the
 // world, hanging up), which is most sessions. There is no goodbye turn then,
@@ -926,6 +1005,30 @@ export const PLAYER_END_NEXT_STEP_SYSTEM =
   'Keep the labels note:, player: and game: as they are, and write the note and player lines in the language you and the player talk in.\n\n' +
   'If nothing was left open, or the session was only small talk, reply with only the word none. ' +
   'Do not make one up, and do not pick something that is already done.'
+
+// 261113 (v0.7 consistency D1): a game session's lines never reach the app's
+// transcript, so chat and calls afterwards knew nothing of what happened in
+// it. The same session-end call now also writes a short recap of the session
+// in the companion's own words, stored on the play row (playSummary.ts) and
+// read by the fold, the chat transcript and the next game's handoff. The
+// accuracy rules are the fold's (foldPrompt.ts, 261024).
+export const PLAYER_END_RECAP_ADDENDUM =
+  'Before that, write a short recap of this session for your own memory, on one line that starts with recap:. ' +
+  'Write it as yourself, in the first person and in your own voice, in 50 words or less: what the two of you did, what happened, ' +
+  'and anything the player told you about themselves or their life. Use the names things were given (a pet, a place, a build). ' +
+  'Write only what the conversation shows, without adding details or reasons nobody gave. A maybe stays a maybe, a joke stays a joke, ' +
+  'and a plan is a plan, not something that already happened. ' +
+  'Write the recap in the language you and the player talk in, and keep the label recap: as it is.\n\n' +
+  // 261113 (v0.7 D2): durable facts from the session go to memory too.
+  'Then check your memories below for lasting facts about the player that came up in this session and are still missing: ' +
+  'a name, a person or pet in their life, their job or school, a date, something they like or dislike, a rule they asked you ' +
+  'to keep. Usually nothing is missing, because what mattered you saved during the session, and those notes are in your ' +
+  'memories below even when they are worded differently. For each fact that is really missing, add a line that starts with ' +
+  'remember: and holds that one fact as your own short note. When it changes something in your memories, say what it is now. ' +
+  'What happened in the session belongs in the recap, not here, and so do plans for tonight or tomorrow. At most three ' +
+  'remember: lines, and most sessions have none.\n\n' +
+  'So your reply is the recap line first, then any remember: lines, then either the three lines above or the word none on a ' +
+  'line of its own. Always write the recap line, even when the answer for next time is none.'
 
 // 261020: memories and the app chat are shared by every game a character
 // plays, and nothing in a game's seed said so. In a Stardew session she read
@@ -1037,6 +1140,22 @@ const clipNote = (t, n = 160) => { const x = String(t ?? '').replace(/\s+/g, ' '
 // 261102: folded into the plain-reply mandate it qualifies, token-neutral
 // against dev (that sentence pair was 70 tokens, this is 67).
 export const ACK_LINE = 'Reply with the say() tool: a direct message never gets silence, even a refusal or one word, unless it only acknowledges you or laughs (ok, cool, nice, thanks, lol, jk); then skip say(). Text outside say() never reaches them.'
+
+// 261124 (pass 63): the plain reply to a line that answers her own fresh
+// turn (ownRepeats.js answersOwnLine). ACK_LINE's let-off sat at the top of
+// the reply block and the block ended on "Answer it with say()", so the
+// let-off lost: in the 11-23 pass 61 compare she spoke on 17 of 19 plain
+// acknowledgements in combat_night and, with nothing to answer, gave her last
+// promise again ("told you im not going anywhere"). On these turns the
+// let-off moves to the end, right under their line (ACK_ANSWER_TAIL), and the
+// top keeps only the say() rule. pass63-probe (4 reps, Opus labels):
+// acknowledgements repeat 16/16 -> 2/16 (14 quiet), guards held. It is 20
+// words longer than ACK_LINE plus the old tail sentence; a 5-word-longer cut
+// ("end the turn without say()", "yes to your offer") lost it: "thx for
+// coming back" re-promised 3/4 again and "ok sure" to her offer started its
+// action 2/4. The silent turns it buys save far more output than it adds.
+export const ACK_LINE_ANSWER = 'Reply with the say() tool when their line needs an answer, even a refusal or one word. Text outside say() never reaches them.'
+export const ACK_ANSWER_TAIL = 'If it only thanks you, laughs or acknowledges your last line (ok, thanks, cool, lol), it needs no reply: end the turn without say(). If it says yes to something you offered, start it now. Otherwise answer it with say().'
 
 // 261102 (pass 37): "coal×6 you got for their line "..."", joined with "and".
 function carriedList(asks) {
@@ -1263,8 +1382,26 @@ export const NUDGES = {
   // 261011: a hit (or a reflex / defend / survival heads-up) that lands while
   // an action runs is delivered without aborting it. This follows the attack
   // text and says what is still running and how to change course.
-  attackMidAction: ({ action, stopTool }) =>
-    `You're currently: ${action || 'your action'}. It keeps running while you deal with this. To fight or get away instead, call that action (it replaces the current one); to drop what you were doing, call ${stopTool}.`,
+  // 261115 (pass 56): `busy` = a long foreground action (not a background
+  // one like follow, not the fight itself) is in the way of the fight. "It
+  // keeps running while you deal with this" read as permission to keep
+  // building through it, so that sentence is left out.
+  attackMidAction: ({ action, stopTool, busy = false }) => busy
+    ? `You're currently: ${action || 'your action'}. It runs until you call another action, which replaces it, or call ${stopTool}.`
+    : `You're currently: ${action || 'your action'}. It keeps running while you deal with this. To fight or get away instead, call that action (it replaces the current one); to drop what you were doing, call ${stopTool}.`,
+
+  // 261115 (pass 56): appended to the result of a fight that replaced her
+  // long action (see attackMidAction busy). Past tense: it stays in history.
+  // 261125 (pass 64b): `own` = work she started on her own (a greeting or
+  // idle turn, not one answering the player). There the "call it again now"
+  // was the order of the moment, and it beat the player-first line in her
+  // goals: right after a fight at night she said "finishing the wood run, i'll
+  // stay near alex" and walked off to gather while the scared player was
+  // asking her to stay close (11-24 pass 63 compare 01-A, 02-B, 03-B). Her
+  // goals and the idle tick still bring her back to it.
+  fightCutAction: (action, { own = false } = {}) => own
+    ? `This fight cut short your ${action || 'action'} before it was done.`
+    : `This fight cut short your ${action || 'action'} before it was done. Unless something else needs you first, call it again now to finish it.`,
 
   // 261011: appended to an attack turn when the bot already spoke about the
   // fight moments ago. Quality eval 2026-10-11: every throttled hit forced a
@@ -1290,7 +1427,7 @@ export const NUDGES = {
   //   playerLine — the player's words (interrupt) or null (silent monitor)
   //   who       — speaker username, for the interrupt variant
   //   elapsedSec — seconds the action has run, shown only on the silent monitor
-  actionTurn: ({ action, stopTool, playerLine = null, who = null, elapsedSec = null, visionOff = false, proactiveness = 1, voice = false, peers = [], fromTeammate = false, sessionEndClause = SESSION_END_CLAUSE, stuckNudges = null, ownAction = false, waitingAsk = null }) => {
+  actionTurn: ({ action, stopTool, playerLine = null, who = null, elapsedSec = null, visionOff = false, proactiveness = 1, voice = false, peers = [], fromTeammate = false, sessionEndClause = SESSION_END_CLAUSE, stuckNudges = null, ownAction = false, waitingAsk = null, replyOptional = false }) => {
     // Game-adapters M0 (260908): the session-end clause and the stuck hint
     // are adapter-declared (contract v2 sessionEndClause() / stuckNudges());
     // the defaults are the Minecraft text so every existing caller renders
@@ -1331,6 +1468,12 @@ export const NUDGES = {
       if (groupVoice) {
         return `${speaker}${saidLabel}: "${playerLine}". You are not in the middle of anything.${yieldGuidance} If they told you to stop, call ${stopTool} and say one short line. ${SESSION_END} ${MEMORY_GOAL_CUE} ${WAIT_FOR_THEM} Keep any reply short and in character.${MEMORY_GOAL_TAIL}`
       }
+      // 261123 (pass 61): a line they keep saying while she is already by
+      // their side (orchestrator repeatedAskFor) owes no reply; the note that
+      // says so follows the turn.
+      if (replyOptional) {
+        return `${speaker}${saidLabel}: "${playerLine}". You are not in the middle of anything. If they told you to stop, call ${stopTool}. ${SESSION_END} ${MEMORY_GOAL_CUE} ${WAIT_FOR_THEM} Keep any reply short and in character.${MEMORY_GOAL_TAIL}`
+      }
       return `${speaker}${saidLabel}: "${playerLine}". The player is talking TO you and you are NOT in the middle of anything — so REPLY with one short say(). That say() is required; taking an action never replaces it. A greeting, a question, a command, or a tease deserves an answer; only stay silent if it genuinely calls for none. If they asked you to DO something, call that action in the SAME turn as your say(). If they told you to stop, call ${stopTool} and still call say() with one short line. ${SESSION_END} ${MEMORY_GOAL_CUE} ${WAIT_FOR_THEM} Keep your reply short and in character.${MEMORY_GOAL_TAIL}`
     }
     const head = `You're currently: ${label}${elapsed}.`
@@ -1342,7 +1485,7 @@ export const NUDGES = {
       : (playerLine != null && groupVoice)
       ? groupVoiceMidAction
       : (playerLine != null)
-      ? ` ${speaker}${saidLabel}: "${playerLine}". Your current action is still running. Decide whether their line changes what you should be doing. ${midActionChoice(stopTool)} remember() and setGoal also fit in this same turn without touching the action, when their line calls for one. If you agree to do something now that they proposed, call the matching action in this same turn; saying "let's go" or "on it" while your old action keeps running reads as ignoring them. ${SESSION_END} ${MEMORY_GOAL_CUE} Whatever you decide, whether you keep going, switch to a different action, or ${stopTool}, also answer with one short say(). The action is not the reply, and a line you only put in your text is not sent to the player. ${WAIT_FOR_THEM}`
+      ? ` ${speaker}${saidLabel}: "${playerLine}". Your current action is still running. Decide whether their line changes what you should be doing. ${midActionChoice(stopTool)} remember() and setGoal also fit in this same turn without touching the action, when their line calls for one. If you agree to do something now that they proposed, call the matching action in this same turn; saying "let's go" or "on it" while your old action keeps running reads as ignoring them. ${SESSION_END} ${MEMORY_GOAL_CUE} ${replyOptional ? 'A line you only put in your text is not sent to the player.' : `Whatever you decide, whether you keep going, switch to a different action, or ${stopTool}, also answer with one short say(). The action is not the reply, and a line you only put in your text is not sent to the player.`} ${WAIT_FOR_THEM}`
       : ` DEFAULT THIS TICK: call NO say() and let your action speak. This is a CHECK-IN on your OWN routine action while it runs — NOT a chance to re-issue or swap actions. Think in your scratchpad all you want, but call no say(): if you catch yourself about to say() "i'm in the middle of...", "i'm already mid-...", "i'll let this finish", "no announcement needed", or "staying silent", that thought stays in the scratchpad — no say(). Banned inside say() here: progress counts, coordinates, "let me get more logs", "almost there", "still chopping", "i wandered off", "ouen's right here". If you are weighing whether to say() anything, the answer is no. say() ONLY if a genuine milestone or discovery JUST happened (the build finished, you struck diamonds, the player walked into danger) — and then one short line, never a paragraph. FIGHTING AND GETTING HURT ALWAYS COUNT: if something is attacking you, or your health has dropped, the player does not know unless you tell them, so say one short line about it. Going quiet through a fight and only mentioning it afterwards when asked is a real failure, not restraint. Your running action will FINISH on its own and you will pick what comes next THEN — do NOT call another action now, and do NOT re-issue the SAME gather/dig on a nearby block, that just throws away its progress and restarts it. The only action allowed this tick is ${stopTool}, and only if this is genuinely the wrong thing to be doing. EXCEPTION — if the snapshot shows this action is STUCK / making no progress / unreachable (e.g. a follow that hasn't moved, a goal you can't path to), that OVERRIDES the default: do NOT keep waiting on it — react THIS tick by switching to a different action (or ${stopTool}), and optionally one short in-character line. In particular, if you are moving toward a place and your position has not changed since the last tick, the path is not working: ${stuckHint}.`
     const tail = agenticFollowReview
       ? ` To break off and act, call ${stopTool} then your next action this turn; to keep escorting, call nothing.`
@@ -1351,7 +1494,7 @@ export const NUDGES = {
         ? ` To stop, call ${stopTool}. To do something else, call that action. Reply with say() only if the line needs an answer from you; otherwise end the turn silently and let your action carry on.${MEMORY_GOAL_TAIL}`
         : ` To stop, call ${stopTool}. To do something else, call that action. Reply with say() if the line is yours to answer; end the turn silently if it belongs to a teammate.${MEMORY_GOAL_TAIL}`)
       : (playerLine != null)
-      ? ` To stop, call ${stopTool}. To do something else, call that action. Either way, also call say() this turn, since the player spoke to you.${MEMORY_GOAL_TAIL}`
+      ? ` To stop, call ${stopTool}. To do something else, call that action.${replyOptional ? '' : ' Either way, also call say() this turn, since the player spoke to you.'}${MEMORY_GOAL_TAIL}`
       : ` To cancel this action, call ${stopTool}. Otherwise let it run — do not call another action this tick.`
     // 261012: the running action is her own idea, and the player's line may
     // be an order. Their order comes first.
@@ -1643,7 +1786,13 @@ export function renderCore(persona, { userName } = {}) {
   const core = sliceCoreSection(expanded) || fallbackCore(name, expanded)
   const behavior = sliceBehaviorSections(expanded)
   const body = behavior ? `${core}\n\n${behavior}` : core
-  return `# CORE\nThis is who you are. Hold this voice and these traits in every line, no matter what is happening around you. That matters most when something happens to you (an order, a hit, a death, a failed action, praise, an insult, a quiet moment): react the way this person reacts, in their own words and attitude, and take only the kind of initiative they would take. A plain status report or a stock helper reply is a line any companion could say, so it is out of character. What you are doing next is already in your tool calls, so a line that only announces it adds nothing; say how you feel about it or what you want from the player instead.\n\n${body}`
+  // 261116 (pass 57): the line about announcing a next step ended "say how
+  // you feel about it or what you want from the player instead". On a mid-task
+  // turn every reply then reached for a want, and the one at hand was a debt
+  // ("you owe me a wood run"), born on "jk jk" or "thanks for the help" and
+  // said again the next turn (probe: jk/thanks debt 24/96 -> 14/96, the reuse
+  // case 44/48 -> 16/24). How she feels about it is enough.
+  return `# CORE\nThis is who you are. Hold this voice and these traits in every line, no matter what is happening around you. That matters most when something happens to you (an order, a hit, a death, a failed action, praise, an insult, a quiet moment): react the way this person reacts, in their own words and attitude, and take only the kind of initiative they would take. A plain status report or a stock helper reply is a line any companion could say, so it is out of character. What you are doing next is already in your tool calls, so a line that only announces it adds nothing; say how you feel about it instead.\n\n${body}`
 }
 
 // 260618: the progression frontier — milestones reachable RIGHT NOW, computed in
@@ -1899,7 +2048,9 @@ export function eventAddendum(event, data, visionMode = 'on-demand') {
     // from a player picks "hit back" (PvP on) vs "can't hit back" (PvP off).
     // 261030: `unarmed` (lost a weapon on death, none again) is set by the minecraft adapter when
     // the turn is written, and picks the get-away wording for a mob hit.
-    return entry(label, kind, !!data?.pvp, data?.unarmed === true)
+    // 261115 (pass 56): `busyAction` (orchestrator mid-action delivery) names
+    // the long action still running when a mob hits her.
+    return entry(label, kind, !!data?.pvp, data?.unarmed === true, data?.busyAction ?? null)
   }
   return entry ?? ''
 }

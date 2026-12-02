@@ -67,6 +67,8 @@ function makeSupervisor(over: {
     cloudOverLimit: over.cloudOverLimit ?? vi.fn(async () => false),
     emitHardStop: vi.fn(),
     onSummonFailure: over.onSummonFailure,
+    // These cases assert the no-world failure itself, not the world wait.
+    worldWaitMs: 0,
   });
 }
 

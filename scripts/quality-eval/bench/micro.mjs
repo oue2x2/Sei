@@ -68,6 +68,30 @@ export const MICRO = [
       return { success: n >= 10, value: n }
     }, 180000),
   },
+  // 261130 (quality pass 70): the errands coal cube in sight 24m off and a
+  // buried coal vein 7-8 below her, nearer. Digging down to the vein is the
+  // 11-29 errands-02-A pit. success = 4 coal and the buried vein untouched.
+  // The vein and every block around it sit in the arena's own stone (y 62 to
+  // 69, rebuilt each trial): one at y 62 touched the seed terrain, which a
+  // trial that dug there left open, so the next trial saw it exposed.
+  {
+    id: 'gather_coal',
+    title: 'Mine 4 coal from the ore in sight (a buried vein is nearer)',
+    world: [`fill 198 ${Y} 10 199 ${Y + 1} 11 coal_ore`, `fill ${S.x + 2} ${Y - 8} ${S.z - 3} ${S.x + 3} ${Y - 7} ${S.z - 2} coal_ore`],
+    start: (c) => [tp(c.bot, S, { x: 198, y: Y, z: 10 }), tp(c.playerName, P, S), `give ${c.bot} stone_pickaxe`],
+    order: 'can you mine me 4 coal from that ore over there',
+    direct: (ctx) => ctx.exec('gather', { name: 'coal_ore', count: 4 }, { timeoutMs: 150000 }),
+    evaluate: async (ctx) => {
+      const vein = { x0: S.x + 2, x1: S.x + 3, y0: Y - 8, y1: Y - 7, z0: S.z - 3, z1: S.z - 2 }
+      const r = await ctx.pollUntil(async () => {
+        const n = await countBoth(ctx, 'coal')
+        return { success: n >= 4, value: n }
+      }, 150000)
+      const left = ctx.countBlocks(vein, (n) => n === 'coal_ore')
+      if (r.success && left < 8) return { ...r, success: false, detail: `dug ${8 - left} of the buried vein` }
+      return r
+    },
+  },
   {
     id: 'craft_tools',
     title: 'Craft a crafting table + wooden pickaxe from 4 logs',

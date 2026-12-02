@@ -167,6 +167,10 @@ Do all three, in this order:
 Each takes effect within about a minute (client cache). Installs that already
 took the version keep it.
 
+The self-repair (below) follows step 1: it never installs a version whose
+update rollout is 0 for the install, and falls back to an older Setup it has
+seen that is still allowed (never below the running version).
+
 ## Rollback means roll forward
 
 There is no downgrade. Velopack only moves forward, `setup.<channel>.json`
@@ -174,11 +178,98 @@ never moves backwards, and electron-updater does not downgrade either. To
 undo a bad version: kill it (above), fix, ship X.Y.(Z+1), and open the
 rollout for that. Installs on the bad version update to the fix like any
 other update, provided the bad version can still start and check for
-updates. If it cannot, see below.
+updates. If it cannot update, it repairs itself (below).
 
-## A broken Velopack copy: the user's way out
+## A broken Velopack copy: Sei repairs itself
 
-If a Velopack install cannot start or update:
+Since product call (261120) a Velopack install that cannot update reinstalls
+itself from the newest full Setup, with no action from the user
+(`src/main/velopackRepair.ts`, rules in `velopackRepairPolicy.ts`, the
+runner in `velopackRepairRunner.ts`). It runs in normal mode and in safe mode.
+
+**When.** State lives in `%APPDATA%\Sei\velopack-repair.json` (written and
+fsynced like the boot guard's). Each launch counts at most one failure:
+
+- `update-exe-missing` (Update.exe gone): decisive, the repair is due on that
+  launch;
+- `not-installed` (Velopack's module or `UpdateManager` throws on this
+  layout; the error goes to the log);
+- `check`, `download` failures, counted only when the feed answers (the
+  releases file or the package), so offline or a broken feed never counts.
+  Never counted either: errors on the network path (timeouts, DNS, connect,
+  TLS, proxy, HTTP status), failures while the updater is on its GitHub
+  fallback, and failures when the system proxy for the feed is not DIRECT
+  (Velopack's HTTP client ignores the proxy that the probe follows). A
+  reinstall cannot fix a network path;
+- `stage-spawn`, `apply-spawn` (Update.exe would not start);
+- `apply-no-effect`: Update.exe was started to apply a version and the next
+  launch is still on the old one.
+
+Three failing launches in a row make it due; a streak whose first failure
+is older than 14 days starts over. A check that finds nothing, or an update
+that lands, clears the count. A check that finds an update clears a `check`
+streak, a finished download clears `check` and `download`; neither clears
+an apply that did not take. A newer version reached by a normal update also
+resets the attempts.
+
+**What.** The repair reads `repair.<channel>.json`, `setup.<channel>.json` and
+`rollout.<channel>.json`, picks the newest Setup the rollout allows for this
+install (never below the running version, never a version whose rollout is
+0 for this install's bucket), downloads it to `%TEMP%\sei-repair-<hex>`,
+checks size and sha256, then Authenticode (fail closed), and hands off:
+
+- **safe mode:** at once;
+- **normal mode:** the "Update Sei" button installs it now, otherwise the
+  next launch installs it before the app boots. If that Setup was downloaded
+  for a missing Update.exe that is back by then (an antivirus restored it)
+  and fewer than 3 launches failed, it is dropped instead.
+
+The hand-off writes a small PowerShell runner and its `runner.json` (ASCII,
+non-ASCII path characters escaped as `\uXXXX`, read as UTF-8 so user names
+like `José` or `测试` survive Windows PowerShell 5.1) and quits. A safe-mode
+hand-off asks for a normal start next, so a same-version repair does not
+come back in safe mode. The runner waits for
+Sei to exit, checks the sha256 again and runs
+`Setup.exe --silent --installto %LOCALAPPDATA%\Sei --log <dir>\setup.log`.
+Velopack's Setup stops anything running from that folder, renames it aside,
+installs fresh, and deletes the old copy (or renames it back if the install
+fails). It never touches `%APPDATA%\Sei`. The runner then starts the
+repaired `current\Sei.exe` (without safe mode). The next launch reads the
+result, keeps the old `packages\.betaId` (same rollout bucket) and reports.
+The update progress window shows while Setup works.
+
+**Guard rails.** At most 3 attempts per epoch; a launch that sees another
+repair's runner alive (its pid running `powershell.exe`, within 20 minutes)
+leaves at once, as a neutral exit for the boot guard; a failed attempt
+releases the updater again and reruns a startup check it held. While a
+repair is due or downloaded, the Velopack updater does not check or apply,
+and electron-updater never takes over a broken Velopack copy. A due repair
+that was already refused in this epoch (switched off, capped, held by the
+rollout) does not hold the startup check. A runner that starts after Sei
+gave up on it finds its `cancel` file (or no `runner.json`) and exits.
+`%TEMP%\sei-repair-<hex>` folders older than a day that no hand-off points
+at are removed at startup.
+
+**Kill switch:** `repair.<channel>.json` (`{percent, epoch}`; a 404 means on
+at 100%). Off for everyone:
+`gh workflow run velopack-rollout.yml -f channel=<win|beta> -f kind=repair -f percent=0 -f dry_run=false`.
+A Setup downloaded before the switch went off is dropped at the next launch
+(the switch of the channel the decision read, also if the update channel
+changed since).
+Raising `epoch` gives every install 3 new attempts (after a fix to the
+Setup or the repair itself).
+
+**Analytics:** `velopack_repair` with `phase` = `triggered` (attempt,
+trigger, streak, mode, to), `repaired` (attempt, recover_ms, trigger, mode,
+same_version, from, to), `failed` (stage, class, attempt, mode), `held`
+(reason: disabled, rollout-held, rollout-unreadable, no-target, low-disk,
+unsupported-layout, ...), `gave_up` (attempts).
+
+**What it cannot fix:** a Sei that crashes before `boot.ts` runs (the boot
+guard and safe mode still start), an install outside `%LOCALAPPDATA%\Sei`
+(`unsupported-layout`), no network or no reachable feed, a Setup that keeps
+failing 3 times in an epoch, and a machine whose policy blocks PowerShell or
+running a downloaded Setup (`runner-blocked`). For those, the manual way out:
 
 1. **Install the newest NSIS build from sei.gg.** It writes its shortcuts
    over the Velopack ones and Sei retargets the taskbar pin. An NSIS build
@@ -203,20 +294,43 @@ that touch the updater code (and on dispatch):
 - **scenarios** (Velopack 0.6.90 to 0.6.91 on a clean runner): restart,
   restart-defender-off, restart-norec, restart-unstaged, rollback-swap1,
   rollback-swap2, launch-during-apply, quit, next-launch, low-disk, rollout,
-  sig-reject, sig-accept, restart-spawn-fail, session-end (header of
+  sig-reject, sig-accept, restart-spawn-fail, session-end, and the
+  self-repair ones: repair-update-missing (and -safe), repair-update-corrupt,
+  repair-packages-corrupt, repair-apply-fails (and -safe) (header of
   `scripts/velopack-ci/scenario.ps1`);
 - **migrate** (a real older NSIS release to Velopack): peruser-default,
   peruser-custom, peruser-unicode (`C:\游戏\Sei 测试`), permachine,
-  setup-killed, sig-reject, nsis-newer (`scripts/velopack-ci/migrate.ps1`);
+  setup-killed, sig-reject, nsis-newer, update-exe-missing (a migrated
+  copy whose Update.exe is deleted repairs itself instead of handing off to
+  the root stub) (`scripts/velopack-ci/migrate.ps1`);
 - **authenticode**: the client's signature check against signed, unsigned,
   tampered, someone-else-signed and decoy files and packages, in a folder and
   TEMP with Chinese characters, plus the real CI package as built and
   re-signed (`scripts/velopack-ci/authenticode.ps1`).
 
-Positive signature cases use a throwaway certificate trusted only on the
-runner (`testsign.ps1`). The real Azure certificate has not been through the
-in-app check end to end: the first signed release is that test. Watch its
-`velopack_verify` and `velopack_smoke` steps.
+- **e2e-signed** (dispatch only, 261126): the beta path on REAL signed
+  releases with the real publisher check, nothing built:
+  `gh workflow run velopack-update.yml --ref <branch> -f suite=e2e-signed -f e2e_base_tag=v0.7.0 -f e2e_from_tag=<beta N-1> -f e2e_target_tag=<beta N>`.
+  NSIS install of the base, `advanced_updates` on, the NSIS update to
+  `from` (variant nsis-update) or none (variant delta), migration to the
+  `from` Velopack Setup at 100% from a local feed, a Velopack update to
+  `target` (Full, or the release's own delta, which is built against the
+  live feed's newest version at release time), then Update.exe deleted and a
+  launch that must repair itself. github.com and dl.sei.gg are blocked on the
+  runner so a publish during the run cannot interfere. Draft releases work
+  (the job downloads by asset id). `result.json` and the step summary carry
+  the timings (`scripts/velopack-ci/e2e-signed.ps1`).
+
+- **mac-spike** (dispatch only, 261126, measures only): Velopack on macOS
+  against two real signed mac releases on an Apple Silicon runner:
+  `gh workflow run velopack-update.yml --ref <branch> -f suite=mac-spike -f e2e_base_tag=v0.7.0 -f e2e_target_tag=<newer tag>`.
+  Today's Squirrel.Mac differential, unzip and code-sign check vs the vpk
+  delta, UpdateMac's rebuild from it and its bundle swap (vpk packs unsigned
+  there: no Developer ID on the runner).
+
+Positive signature cases in the other jobs use a throwaway certificate
+trusted only on the runner (`testsign.ps1`); e2e-signed covers the real
+Azure certificate through the in-app check.
 
 `release.yml` with `-f dry_run=true` runs the Windows leg unsigned, packs
 against the live feed, smoke-launches it, and dry-runs the mirror (prints

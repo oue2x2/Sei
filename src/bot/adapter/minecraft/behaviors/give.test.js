@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { Vec3 } from 'vec3'
-import { giveAction, resolveRecipient, HAND_RANGE, TOSS_RANGE } from './give.js'
+import { giveAction, resolveRecipient, HAND_RANGE, TOSS_RANGE, TOSS_AIM_Y } from './give.js'
 import { createMinecraftAdapter } from '../index.js'
 
 function makeBot({ at = new Vec3(0, 64, 0), player = new Vec3(2, 64, 0), inv = [{ name: 'coal', count: 8 }], players } = {}) {
@@ -53,6 +53,14 @@ describe('giveAction', () => {
     expect(d.dropped).toEqual([{ item: 'coal', count: 8 }])
     expect(looks.length).toBe(1)
     expect(r).toBe('gave 8 coal to Alex, tossed at their feet; you have 0 coal left')
+  })
+
+  // 261130 (pass 70): a level toss flew past the player and out of reach.
+  it('aims the toss at their feet', async () => {
+    const { bot, items, looks } = makeBot()
+    await giveAction({ item: 'coal' }, bot, cfg, deps(bot, items))
+    expect(looks[0].y - 64).toBeCloseTo(TOSS_AIM_Y)
+    expect(TOSS_AIM_Y).toBeLessThan(0.5)
   })
 
   // 261018 (pass 17): work_session-02. The give still happens; the result

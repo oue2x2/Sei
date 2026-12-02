@@ -42,10 +42,11 @@ import {
 } from '../shared/ipc';
 import { GAME_IDS, isGameId, type GameId, type WorldState, type WorldStates } from '../shared/gameIpc';
 import type { HomeNextStep } from '../shared/homeNextStep';
-import { UI_LANGUAGES, normalizeUiLanguage } from '../shared/uiLanguage';
+import { UI_LANGUAGES, normalizeUiLanguage, uiLocaleTag } from '../shared/uiLanguage';
 import { localTtsModel } from '../shared/ttsEngine';
 import { BACKSEAT_START_TRIGGERS, CALL_END_REASONS } from '../shared/callEndReasons';
 import type { CallInterruptCounts } from '../shared/callInterrupts';
+import { sanitizeCallConnect, type CallConnectTiming } from '../shared/callConnect';
 import type { FishAudioResult, FishOverrideResult } from '../shared/fishVoices';
 import { CharacterSchema, UserConfigSchema, UserPreferencesSchema, MAX_COMPANION_SLOTS, type Character, type UserConfig } from '../shared/characterSchema';
 import { SHOWN_PROVIDERS, GRANDFATHERED_PROVIDERS, type ProviderKind } from '../shared/llmCatalog';
@@ -71,6 +72,7 @@ import {
   onAiBackendKindChanged,
 } from './apiKeyStore';
 import { capture as trackAnalytics, getAnalyticsOptOut, setAnalyticsOptOut } from './analytics';
+import { FIRST_VIEW_EVENT, firstViewProps } from './startupMarks';
 import {
   REPLY_LATENCY_EVENT,
   recordReplyLatency,
@@ -78,6 +80,7 @@ import {
   startChatReplyClock,
   type ChatReplyClock,
 } from './replyLatency';
+import { BACKSEAT_PERF_EVENT } from '../shared/backseatPerf';
 import { blockedAutoSummon, clearSummonBlock } from './summonGuard';
 import { noteCreditWall, type CreditWallContext } from './creditWall';
 import {
@@ -244,6 +247,7 @@ export interface IpcHandlerDeps {
     connectedMs: number,
     reason: string,
     interrupts?: CallInterruptCounts,
+    connect?: CallConnectTiming,
   ) => void;
   /**
    * Voice calls (260705): the call pipeline went live — make the companion
@@ -1426,6 +1430,15 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     return await readBefore(args.characterId, args.beforeId, CHAT_HISTORY_PAGE);
   });
 
+  // 261125 (O5 chat latency): the player is typing. Warm the proxy connection
+  // so the send's LLM request does not open a fresh TCP+TLS connection (fetch
+  // drops idle ones after 4s); on the ChatGPT plan, prefetch the model
+  // catalog the turn would otherwise fetch first. proxyPrewarm.ts throttles.
+  ipcMain.handle(IpcChannel.chat.prewarm, async (): Promise<void> => {
+    const { prewarmChatUpstream } = await import('./proxyPrewarm');
+    await prewarmChatUpstream();
+  });
+
   ipcMain.handle(IpcChannel.chat.send, async (_event, argsRaw: unknown) => {
     // 261106 reply_latency: the player's wait starts when the send arrives
     // (the world-detection pass below is part of it). replyLatency.ts.
@@ -1443,6 +1456,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         voicePeers: z.array(z.string()).optional(),
         // 261112: the voice line cut the companion off mid-line (bargeCut.ts).
         interrupted: z.object({ line: z.string().max(CHAT_TEXT_MAX).catch('') }).optional(),
+        // 261124: typed in the composer; on a call the player's row stays visible (the reply stays hidden).
+        typed: z.boolean().optional(),
       })
       .parse(argsRaw);
     const { sendChatMessage } = await import('./chat/chatService');
@@ -1484,9 +1499,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // "is my world open?" answer must not come from a stale poll. ~60-100ms.
     // Skipped mid-call — a live voice call cannot be opening a world, and this
     // ran on the latency-critical path before every spoken reply (260706).
-    if (!inCall) {
-      try { await deps.refreshLanState?.(); } catch { /* chat proceeds on cache */ }
-    }
+    // 261125 (O5 chat latency): started here, awaited inside the turn
+    // (ChatDeps.lanReady) right before the prompt reads getLanState(), so it
+    // overlaps the transcript write, the prompt reads and the provider build
+    // instead of running in front of them. A routed (in-game) send never
+    // reads it, so it no longer waits for it either.
+    const lanReady = inCall
+      ? undefined
+      : (async () => {
+          try { await deps.refreshLanState?.(); } catch { /* chat proceeds on cache */ }
+        })();
     // Analytics (260801): the ONLY chat-session choke point. Everything routed
     // above this line belongs to another surface that emits its own timed
     // event — chess and Draw! have already declined, and a mid-call line is
@@ -1510,6 +1532,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         voiceCall: inCall,
         voicePeers: args.voicePeers,
         interrupted: args.interrupted,
+        typed: args.typed,
       },
       {
         getLanState: deps.getLanState,
@@ -1518,9 +1541,14 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         // 260828 retry-loop guard: launch() refuses (and tells the model not
         // to retry) while a summon pre-gate refusal is still standing.
         blockedAutoLaunch: (id) => blockedAutoSummon(id),
+        ...(lanReady ? { lanReady } : {}),
+        // 261125: reply_latency phases for this turn's clock (replyLatency.ts).
+        ...(replyClock ? { markPhase: replyClock.mark } : {}),
         // Task 4 — when the character is already in-game (spawned), route this
         // message into that live session instead of the standalone chat brain.
         isInGame: (id) => deps.isSessionOnline(id),
+        // 261130: the summon is waiting for the player's world to open.
+        waitingForWorld: (id) => deps.supervisor.isWaitingForWorld?.(id) === true,
         liveGame: (id) => deps.sessionGame?.(id) ?? null,
         routeToBot: (id, payload) => deps.supervisor.sendSeiChat(id, payload),
         onLaunchFailed: (id, reason) => deps.notifyLaunchFailed(id, reason),
@@ -1810,6 +1838,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
             shareVoice: z.boolean().nullable().optional(),
           })
           .optional(),
+        // 261124: a typed line's renderer-minted row id (BackseatTick.lineId).
+        lineId: z.string().uuid().optional(),
       })
       .parse(tickRaw);
     const backseat = await import('./backseat/backseatService');
@@ -1885,16 +1915,27 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     if (!resolved.startsWith(nodePath.resolve(root) + nodePath.sep)) return;
     shell.showItemInFolder(resolved);
   });
-  ipcMain.handle(IpcChannel.backseat.end, async (_event, idArg: unknown, reasonArg: unknown) => {
+  // 261123: after a busy capture refusal, is the picked window minimized?
+  // Shape only (a boolean), Windows only; see backseat/windowState.ts.
+  ipcMain.handle(IpcChannel.backseat.windowMinimized, async (_event, idRaw: unknown) => {
+    const sourceId = z.string().max(300).parse(idRaw);
+    const { isWindowSourceMinimized } = await import('./backseat/windowState');
+    return await isWindowSourceMinimized(sourceId);
+  });
+  ipcMain.handle(IpcChannel.backseat.end, async (_event, idArg: unknown, reasonArg: unknown, detailArg?: unknown) => {
     const id = IdSchema.parse(idArg);
     // 261023: why it ended, validated against a fixed vocabulary (an unknown
     // or missing reason becomes 'unspecified'). Only a stop the player chose
     // runs the player-end "next time" check; a lost window or a failed
     // capture is not the player leaving.
-    const { normalizeBackseatEndReason, isPlayerEndedReason } = await import('../shared/callEndReasons');
+    const { normalizeBackseatEndReason, isPlayerEndedReason, normalizeCaptureFailDetail } = await import(
+      '../shared/callEndReasons'
+    );
     const reason = normalizeBackseatEndReason(reasonArg);
+    // A failed capture start also says how it failed (shape only, validated).
+    const extraProps = reason.startsWith('capture_failed:') ? normalizeCaptureFailDetail(detailArg) : {};
     const backseat = await import('./backseat/backseatService');
-    await backseat.endBackseat(id, reason, { playerEnded: isPlayerEndedReason(reason) });
+    await backseat.endBackseat(id, reason, { playerEnded: isPlayerEndedReason(reason), extraProps });
   });
 
   // ── Minecraft dashboard (260721) ──────────────────────────────────────────
@@ -2017,7 +2058,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       _event,
       argsRaw: unknown,
     ): Promise<
-      { text: string; minWordLogprob?: number } | { unavailable: true; reason?: 'no-credentials' | 'upstream' }
+      | { text: string; minWordLogprob?: number; audioEvent?: 'laugh' }
+      | { unavailable: true; reason?: 'no-credentials' | 'upstream' }
     > => {
       const args = z
         .object({
@@ -2033,6 +2075,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         return {
           text: res.text,
           ...(res.minWordLogprob !== undefined ? { minWordLogprob: res.minWordLogprob } : {}),
+          ...(res.audioEvent ? { audioEvent: res.audioEvent } : {}),
         };
       }
       return res;
@@ -2299,8 +2342,15 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
             no_word: z.number().int().nonnegative().default(0),
             // 261112: absent from an older renderer = 0.
             cut_lines: z.number().int().nonnegative().default(0),
+            // 261127: laugh-only STT passes kept / dropped (callInterrupts.ts).
+            laugh_kept: z.number().int().nonnegative().default(0),
+            laugh_dropped: z.number().int().nonnegative().default(0),
           })
           .optional(),
+        // Hang-up only (261127): connect timing for voice_call_ended. Read
+        // field by field (sanitizeCallConnect) so a bad value is dropped
+        // alone and can never fail the report that posts the call row.
+        connect: z.unknown().optional(),
       })
       .parse(argsRaw);
     // The state transition and its account-switch cases live in callState
@@ -2309,7 +2359,13 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const fx = applyCallReport(args);
     if (fx.voiceCall !== null) deps.supervisor.setVoiceCall(args.characterId, fx.voiceCall);
     if (fx.endedMs !== null) {
-      deps.notifyCallEnded?.(args.characterId, fx.endedMs, args.reason ?? 'unspecified', args.interrupts);
+      deps.notifyCallEnded?.(
+        args.characterId,
+        fx.endedMs,
+        args.reason ?? 'unspecified',
+        args.interrupts,
+        sanitizeCallConnect(args.connect),
+      );
     }
     if (!fx.stamp) return;
     // Presence (260707): a call is a real interaction, so stamp last_chatted at
@@ -2349,6 +2405,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     return await sendVoiceIdleTurn(args.characterId, args.quietSeconds, args.peers, {
       awaitingAnswer: args.awaitingAnswer,
       openWorldDetected: idleWorldOpen,
+      waitingForWorld: deps.supervisor.isWaitingForWorld?.(args.characterId) === true,
       onLaunch: idleLaunchable
         ? () => {
             void deps.supervisor.summon(args.characterId).catch((e) => {
@@ -2397,13 +2454,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // launch() the way chat:send does, gated on the world actually being open.
     const reactWorldOpen = deps.getLanState().kind === 'open';
     // 260828 retry-loop guard — same as the idle-nudge honor above.
-    const reactLaunchable = reactWorldOpen && blockedAutoSummon(args.characterId) === null;
+    // 261130 world wait: a player on the call asking to play with no world
+    // open yet is honored too: the summon waits and joins once it opens.
+    const reactLaunchable = blockedAutoSummon(args.characterId) === null;
     return await sendCompanionVoiceTurn(args.characterId, {
       speakerName: args.speakerName,
       text: args.text,
       peers: args.peers,
       depth: args.depth,
       openWorldDetected: reactWorldOpen,
+      waitingForWorld: deps.supervisor.isWaitingForWorld?.(args.characterId) === true,
       onLaunch: reactLaunchable
         ? () => {
             void deps.supervisor.summon(args.characterId).catch((e) => {
@@ -3524,6 +3584,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     .object({ accountId: z.string().max(400).nullable().optional(), enablePlan: z.boolean().optional() })
     .default({});
   const ChatgptAccountArg = z.object({ accountId: z.string().max(400) });
+  /** Failed plan connects since the last success, this app run (analytics). */
+  let chatgptConnectFailures = 0;
   ipcMain.handle(IpcChannel.chatgpt.status, async () => {
     const { chatgptSession } = await import('./chatgptPlan');
     return await chatgptSession().status();
@@ -3535,20 +3597,33 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // without one, or when the link cannot run, it is the plain sign-in.
     const { chatgptAccountLogin } = await import('./auth/chatgptAccountLogin');
     const r = await chatgptAccountLogin().connectPlan(args);
+    // 261123 (T-A): the connect funnel. Shape only: success rate =
+    // connected / (connected + failed), and prior_failures says whether a
+    // connect came after failed tries in this app run.
+    const funnel = {
+      renewal: typeof args.accountId === 'string',
+      enable_plan: args.enablePlan === true,
+      prior_failures: Math.min(chatgptConnectFailures, 5),
+      retried_issued_client: r.retriedIssuedClient === true,
+      // 261130 (T588): the account-link path (signed in to Sei) or the plain one.
+      via: r.via ?? 'plain',
+    };
     // A new account brings a new model catalog (default model + vision).
-    if (r.ok) void import('./llm/capability').then((m) => m.pushLlmCapability());
-    else if (r.reason !== 'cancelled') {
+    if (r.ok) {
+      chatgptConnectFailures = 0;
+      void import('./llm/capability').then((m) => m.pushLlmCapability());
+      trackAnalytics('chatgpt_plan_connected', { ...funnel, plan_enabled: r.planEnabled });
+    } else if (r.reason !== 'cancelled') {
       // 261107 (T363): failures after the browser step were invisible (the
       // renderer shows one generic line, nothing was logged or counted).
-      const { signInFailureDetail } = await import('./chatgptPlan/session');
-      const detail = signInFailureDetail(r.message);
-      console.warn(`[chatgpt] plan sign-in failed: ${r.reason}${detail ? ` (${detail})` : ''}`);
-      trackAnalytics('chatgpt_plan_sign_in_failed', {
-        reason: r.reason,
-        detail: detail ?? 'none',
-        renewal: typeof args.accountId === 'string',
-        enable_plan: args.enablePlan === true,
-      });
+      const { signInFailureProps } = await import('./chatgptPlan/session');
+      const props = signInFailureProps(r);
+      console.warn(
+        `[chatgpt] plan sign-in failed: ${r.reason}${props.detail !== 'none' ? ` (${props.detail})` : ''}` +
+          `${props.grant_hint !== 'none' ? ` [${props.grant_hint}]` : ''} via ${funnel.via}`,
+      );
+      chatgptConnectFailures += 1;
+      trackAnalytics('chatgpt_plan_sign_in_failed', { ...funnel, ...props });
     }
     return r;
   });
@@ -3590,7 +3665,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     event: z.string().min(1).max(80),
     props: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
   });
-  ipcMain.on(IpcChannel.analytics.track, (_event, raw: unknown) => {
+  ipcMain.on(IpcChannel.analytics.track, (event_, raw: unknown) => {
     try {
       const { event, props } = TrackArgsSchema.parse(raw);
       // 261106: the renderer's voice reply clock. Rebuilt from closed enums
@@ -3598,6 +3673,32 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       if (event === REPLY_LATENCY_EVENT) {
         const sample = sanitizeRendererReplyLatency(props);
         if (sample) recordReplyLatency(sample);
+        return;
+      }
+      // 261123: Backseat capture cost. Main adds CPU/memory for the sending
+      // renderer (backseat/perfSample.ts); the 'start' marker only sets the
+      // baseline and is never sent.
+      if (event === BACKSEAT_PERF_EVENT) {
+        const sender = event_.sender;
+        void import('./backseat/perfSample')
+          .then(({ handleBackseatPerf }) => {
+            const perf = handleBackseatPerf(sender, props);
+            if (perf) trackAnalytics(event, perf);
+          })
+          .catch(() => {});
+        return;
+      }
+      // 261123: launch timing (startupMarks.ts). Main stamps the time on arrival.
+      if (event === FIRST_VIEW_EVENT) {
+        const fv = firstViewProps(props);
+        // A hidden login launch loads its view long before anyone sees it.
+        try {
+          fv.window_visible = BrowserWindow.fromWebContents(event_.sender)?.isVisible() ?? false;
+        } catch {
+          /* shape only; leave it out */
+        }
+        console.log(`[sei] startup: first_view ${String(fv.view_kind)} +${String(fv.ms_since_process_start)}ms (auth wait ${String(fv.waited_auth_ms ?? 0)}ms)`);
+        trackAnalytics(event, fv);
         return;
       }
       // 261104: setup steps are rebuilt from closed enums (shape only).
@@ -4641,10 +4742,29 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // push (no success-detection wiring needed).
   ipcMain.handle(IpcChannel.credits.openCheckout, async (_e, argsRaw: unknown) => {
     const parsed = CreditsCheckoutArgsSchema.parse(argsRaw);
-    trackAnalytics('checkout_opened', { kind: String(parsed.kind) });
+    // 261122: `source` (which app surface) on both events, and checkout_opened
+    // now fires only once the session exists and the browser was handed the
+    // URL, with Polar's checkout_id so it joins the proxy's webhook funnel
+    // events (checkout_session_*, purchase_completed). A failed mint used to
+    // be invisible (the event fired first); it is checkout_open_failed now.
+    // Attempts = checkout_opened + checkout_open_failed.
+    const source = parsed.source ?? 'unknown';
+    const failed = (code: string, status?: number): { ok: false; code: string } => {
+      trackAnalytics('checkout_open_failed', {
+        kind: String(parsed.kind),
+        source,
+        code,
+        ...(status !== undefined ? { status } : {}),
+      });
+      return { ok: false as const, code };
+    };
     const { openCheckout } = await import('./cloud/proxyClient');
-    const res = await openCheckout(parsed.kind);
-    if (!res.ok) return res;
+    const locale = await loadConfig().then(
+      (c) => uiLocaleTag(normalizeUiLanguage(c.ui_language)),
+      () => undefined,
+    );
+    const res = await openCheckout(parsed.kind, { source: parsed.source, locale });
+    if (!res.ok) return failed(res.code, res.status);
 
     // Defense in depth: the URL was already protocol-validated in proxyClient
     // before being returned, but we re-assert here before the OS handoff.
@@ -4652,11 +4772,20 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     try {
       assertSafeExternalUrl(res.url);
     } catch {
-      return { ok: false as const, code: 'PROXY_NETWORK' as const };
+      return failed('PROXY_NETWORK');
     }
 
     const { shell } = await import('electron');
-    await shell.openExternal(res.url);
+    try {
+      await shell.openExternal(res.url);
+    } catch {
+      return failed('OPEN_EXTERNAL_FAILED');
+    }
+    trackAnalytics('checkout_opened', {
+      kind: String(parsed.kind),
+      source,
+      ...(res.checkoutId ? { checkout_id: res.checkoutId } : {}),
+    });
     // Return the {ok}/{ok:false,code} contract the renderer expects (the
     // renderer's useCreditsStore.openCheckout is Promise<void> and ignores the
     // body, so dropping the URL here is fine — it stays in the main process).
