@@ -313,6 +313,22 @@ the snapshot is rebuilt every turn. The chat rule in `ACTION_RULES` says to use
 those words or a landmark and keep the numbers for tools unless the player asks
 for coordinates. Probe: `scripts/quality-eval/pass55-probe.mjs`.
 
+**Mobs asked for by name (261202, field report f385bd4a).** A player said
+"kill the skeletons", she said there were none, and the player could see
+them. `attackEntity` by name went only 16 blocks out (owner-threat pick
+aside), the snapshot's `+N more` past the 6-entity cap gave no names, and a
+miss gave no range. Now (`observers/targeting.js`): the name is normalized
+(`normalizeEntityName`: plural, spaces, `minecraft:`), the nearest within 16
+still wins, then the nearest one she can see out to
+`NAMED_ENTITY_TRACK_RANGE` (64; sight = head, middle or feet ray, terrain and
+fluids only). One fully out of sight is reported with its position, not
+chased, and a same-name mob that died near her in the last 10s still keeps
+the far pick off (the old chase-after-a-kill bug). The miss result
+(`noTargetResult` in `behaviors/attack.js`) says how far she looked and to
+tell the player and offer to look or follow; an unknown name says it is not
+a mob id. `find` on a creature takes the same names and skips corpses, and
+the snapshot's overflow line reads `+3 more: 2 skeleton, 1 cow`.
+
 **The curiosity mandate (260731).** `CURIOSITY_CLAUSE` in `promptLibrary.js` is
 appended to all three gameplay `PROACTIVENESS_DIRECTIVES`. Before it, the only
 "stay genuinely curious about the player" text in the repo lived in

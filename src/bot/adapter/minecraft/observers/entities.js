@@ -181,7 +181,10 @@ export function isDeadEntity(bot, entity) {
  * line-of-sight filter), for the mob her running attackEntity is fighting.
  *
  * @param {{ radius?:number, count?:number, pin?:string|null, pins?:string[], pinIds?:number[], requireLineOfSight?:boolean }} [opts]
- * @returns {{ entries: Array<{ entity:any, distance:number }>, more:number }}
+ * `dropped` holds the in-view entities the count cap left out, nearest first
+ * (`more` is its length).
+ *
+ * @returns {{ entries: Array<{ entity:any, distance:number }>, more:number, dropped: Array<{ entity:any, distance:number }> }}
  */
 export function nearbyEntities(bot, opts = {}) {
   const radius = opts.radius ?? 24
@@ -195,7 +198,7 @@ export function nearbyEntities(bot, opts = {}) {
   const pinIds = new Set((opts.pinIds ?? []).filter((id) => id != null))
   const isPinned = (e) => !!e && ((e.username && pinSet.has(e.username)) || pinIds.has(e.id))
   const me = bot.entity
-  if (!me) return { entries: [], more: 0 }
+  if (!me) return { entries: [], more: 0, dropped: [] }
   const all = []
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e || e === me) continue
@@ -249,6 +252,7 @@ export function nearbyEntities(bot, opts = {}) {
     }
     entries.sort((a, b) => a.distance - b.distance)
   }
-  const more = Math.max(0, all.length - entries.length)
-  return { entries, more }
+  const kept = new Set(entries.map((x) => x.entity))
+  const dropped = all.filter((x) => !kept.has(x.entity))
+  return { entries, more: dropped.length, dropped }
 }

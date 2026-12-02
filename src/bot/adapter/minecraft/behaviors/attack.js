@@ -1,6 +1,6 @@
 // src/behaviors/attack.js — multi-swing attack on an entity (D-22, Pitfall 5)
 import pkg from 'mineflayer-pathfinder'
-import { resolveEntity, isStaleHandle, nearestNamedEntityBeyondBound, handleForEntity, pickHostileForOwner, ownerEntityOf } from '../observers/targeting.js'
+import { resolveEntity, isStaleHandle, nearestNamedEntityBeyondBound, handleForEntity, pickHostileForOwner, ownerEntityOf, normalizeEntityName, isKnownEntityName, NAMED_ENTITY_MAX_DIST, NAMED_ENTITY_TRACK_RANGE } from '../observers/targeting.js'
 import { HOSTILE_MOBS, NO_AUTO_ENGAGE } from './hostiles.js'
 import { isDeadEntity, recentLossByName } from '../observers/entities.js'
 import { reason } from '../../../brain/errStrings.js'
@@ -169,19 +169,39 @@ export function fightHealthNote(taken, hp, startHp) {
 }
 
 // 261012: say where the nearest one is when a name lookup comes up empty.
-// The name lookup stays bounded at 16 blocks (targeting.js); a #N handle is
-// not, so that is the way to go after a mob that is farther out.
+// 261202: the name lookup itself now goes out to NAMED_ENTITY_TRACK_RANGE for
+// a mob she can see (targeting.js), so the one named here is usually out of
+// her sight, and the note says so. A #N handle is not bounded at all.
 export function fartherNote(asked, bot) {
   let far = null
   try { far = nearestNamedEntityBeyondBound(asked, bot) } catch { far = null }
   if (!far) return ''
   const p = far.entity.position
   const at = `${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}`
+  const hidden = far.inSight === false ? ', out of your sight (behind terrain or underground)' : ''
   const tag = handleForEntity(far.entity.id)
   const how = tag
     ? `To go after it, call attackEntity with target "${tag}"; it runs there on its own.`
     : 'To go after it, goTo near it first, then attackEntity.'
-  return `. The nearest ${asked} is ${Math.round(far.distance)} blocks away at ${at}. ${how}`
+  return `. The nearest ${asked} is ${Math.round(far.distance)} blocks away at ${at}${hidden}. ${how}`
+}
+
+// 261202 (field report f385bd4a): the player said "kill the skeletons", she
+// said there were none, and the player could see them. The result for a name
+// that found nothing says how far she looked, so she can tell the player that
+// plainly and offer to go look or follow them, instead of "there are none".
+export function noTargetResult(asked, bot) {
+  const players = Object.keys(bot?.players ?? {}).map((n) => n.toLowerCase())
+  if (players.includes(String(asked).toLowerCase())) return `no ${asked} within ${NAMED_ENTITY_TRACK_RANGE} blocks to attack`
+  const want = normalizeEntityName(asked, bot)
+  if (isKnownEntityName(bot, want) === false) {
+    return `no such mob as "${asked}" in Minecraft, so nothing was attacked. Name it by its English id, like zombie, skeleton or wither_skeleton`
+  }
+  const died = justDiedNote(want, bot)
+  if (died) return `no ${want} within ${NAMED_ENTITY_MAX_DIST} blocks to attack${died}${fartherNote(want, bot)}`
+  const far = fartherNote(want, bot)
+  if (far) return `no ${want} in sight within ${NAMED_ENTITY_TRACK_RANGE} blocks to attack${far}`
+  return `no ${want} within ${NAMED_ENTITY_TRACK_RANGE} blocks to attack. That is as far out as you can sense mobs from here, so any ${want} the player can see is farther away than that. Tell them how far you looked, and offer to go look for one or to follow them to it`
 }
 
 // 261019 (pass 18): when a mob of that name died or vanished next to her
@@ -208,7 +228,7 @@ export async function attackEntityAction(args, bot, config) {
     if (isStaleHandle(args)) return 'stale target'
     const asked = typeof args?.entity === 'string' ? args.entity : (typeof args?.target === 'string' && !args.target.startsWith('#') ? args.target : null)
     if (!asked) return 'target gone'
-    return `no ${asked} within 16 blocks to attack${justDiedNote(asked, bot)}${fartherNote(asked, bot)}`
+    return noTargetResult(asked, bot)
   }
 
   // Refuse Players unless PvP mode is ON (bot._seiPvp, toggled by the setPvp

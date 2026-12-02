@@ -244,6 +244,25 @@ export function hostileDistances(e, me, ownerEnt, ownerLabel) {
   return parts.length ? ` (${parts.join(', ')})` : ''
 }
 
+// 261202 (field report f385bd4a): what the "+N more" past the entity cap
+// are. A bare "+3 more" can hide skeletons in plain view behind closer
+// cows and drops, and read as "there are none". Names only (no
+// handles or coordinates): attackEntity and find look them up by name.
+const MORE_KINDS_MAX = 5
+export function moreEntitiesLine(dropped, more) {
+  const counts = new Map()
+  for (const x of Array.isArray(dropped) ? dropped : []) {
+    const e = x?.entity
+    if (!e) continue
+    const label = e.username ?? e.name ?? 'entity'
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  if (!counts.size) return `+${more} more`
+  const kinds = [...counts].slice(0, MORE_KINDS_MAX).map(([label, n]) => `${n} ${label}`)
+  if (counts.size > MORE_KINDS_MAX) kinds.push('others')
+  return `+${more} more: ${kinds.join(', ')}`
+}
+
 // Entity visibility radius (blocks). 64 = 4 chunks, the rough distance at
 // which a real Minecraft player can see and identify another player. Bumped
 // from 24 so the player stays visible (with coords) as they walk a few chunks
@@ -523,7 +542,7 @@ export function composeSnapshot(bot, opts = {}) {
       lines.push(`  ${tag} ${label} @${x},${y},${z}${dists}`)
       handles.push([tag, { kind: 'entity', entityId: e.id, expiresAt }])
     }
-    if (ents.more > 0) lines.push(`  +${ents.more} more`)
+    if (ents.more > 0) lines.push(`  ${moreEntitiesLine(ents.dropped, ents.more)}`)
   }
 
   // Follow status — bot's awareness of its own auto-follow behavior

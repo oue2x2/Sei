@@ -135,7 +135,7 @@ describe('attackEntity no-target result names a mob that just died (261019)', ()
   it('is unchanged when nothing of that name died', async () => {
     const bot = makeBot()
     bot.nearestEntity = () => null
-    expect(await attackEntityAction({ entity: 'zombie' }, bot, {})).toBe('no zombie within 16 blocks to attack')
+    expect(await attackEntityAction({ entity: 'zombie' }, bot, {})).toBe('no zombie within 64 blocks to attack. That is as far out as you can sense mobs from here, so any zombie the player can see is farther away than that. Tell them how far you looked, and offer to go look for one or to follow them to it')
   })
 })
 
