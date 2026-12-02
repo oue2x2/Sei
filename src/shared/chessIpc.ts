@@ -73,6 +73,13 @@ export interface ChessGameState {
   result: ChessResult | null;
   /** Elo label shown in the panel header (from the character's chess profile). */
   aiElo: number;
+  /**
+   * 261203: the companion cannot talk because no AI model is set up
+   * ('no_api_key': own-key mode with no saved key). The engine plays its
+   * moves meanwhile; the panel shows one line with the setup action. Cleared
+   * when setup changes. Absent/null = nothing to fix.
+   */
+  aiSetup?: 'no_api_key' | null;
 }
 
 /**

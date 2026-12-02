@@ -39,6 +39,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useChessStore, boardUiFor } from '../../lib/stores/useChessStore';
 import { useDataStore } from '../../lib/stores/useDataStore';
+import { useUiStore } from '../../lib/stores/useUiStore';
 import { requestGameLaunch } from '../../lib/gameLaunch';
 import { sei } from '../../lib/ipcClient';
 import { useT } from '../../lib/i18n';
@@ -454,6 +455,23 @@ export function ChessPanel({ characterId }: ChessPanelProps): React.ReactElement
             ) : null}
             {game.status === 'active' && game.drawOffer === 'player' ? (
               <div className={styles.offerNote}>{t('Draw offer sent')}</div>
+            ) : null}
+            {/* No API key (261203): the engine plays while the companion is
+                quiet. One line, with the same setup action as the usage-limit
+                popup's own-key option (Playtime, My keys). */}
+            {game.status === 'active' && game.aiSetup === 'no_api_key' && !game.drawOffer ? (
+              <div className={styles.offerBanner} role="status">
+                <span>{t('{name} is quiet until you add an API key.', { name })}</span>
+                <div className={styles.offerActions}>
+                  <Button
+                    kind="accent"
+                    size="sm"
+                    onClick={() => useUiStore.getState().navigate({ kind: 'credits', tab: 'mykeys' })}
+                  >
+                    {t('Add key')}
+                  </Button>
+                </div>
+              </div>
             ) : null}
 
             {/* Result, centered. The wrapper is passive (board scrubbing keeps

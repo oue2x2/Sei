@@ -55,6 +55,7 @@ export const ZH_GAMES: Record<string, string> = {
   'Accept': '接受',
   'Decline': '拒绝',
   'Draw offer sent': '和棋提议已发出',
+  '{name} is quiet until you add an API key.': '添加 API 密钥后，{name} 才会说话。',
   'Rematch': '再来一局',
   'Chess board': '棋盘',
   'Your move': '轮到你了',
