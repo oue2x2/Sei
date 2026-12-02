@@ -44,7 +44,7 @@ describe('mbLabel', () => {
     // The real pack sizes from src/main/speech/packs.ts.
     expect(mbLabel(82_038_311)).toBe('78'); // tts-en
     expect(mbLabel(31_559_701)).toBe('30'); // tts-zh
-    expect(mbLabel(165_783_878)).toBe('158'); // stt-sensevoice
+    expect(mbLabel(163_002_883)).toBe('155'); // stt-sensevoice
   });
   it('floors at 1 MB', () => {
     expect(mbLabel(1)).toBe('1');

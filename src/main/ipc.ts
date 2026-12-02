@@ -2068,10 +2068,20 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         })
         .parse(argsRaw);
       const { voiceStt } = await import('./voice/stt');
-      const res = await voiceStt(args);
+      // 261202: pin the decode language to the player's when it has its own
+      // script (sttPinLanguage). Read per pass, so an auto-switch mid-call
+      // applies from the next utterance. A failed read means auto-detect.
+      let pinned: string | null = null;
+      try {
+        const { sttPinLanguage } = await import('../shared/chatLanguage');
+        pinned = sttPinLanguage(await loadConfig());
+      } catch {
+        /* auto-detect */
+      }
+      const res = await voiceStt({ ...args, language: pinned });
       if ('text' in res) {
         const { noteDetectedLanguage } = await import('./voice/languageAutoSwitch');
-        void noteDetectedLanguage(res);
+        void noteDetectedLanguage(pinned ? { ...res, pinned } : res);
         return {
           text: res.text,
           ...(res.minWordLogprob !== undefined ? { minWordLogprob: res.minWordLogprob } : {}),
@@ -2345,6 +2355,9 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
             // 261127: laugh-only STT passes kept / dropped (callInterrupts.ts).
             laugh_kept: z.number().int().nonnegative().default(0),
             laugh_dropped: z.number().int().nonnegative().default(0),
+            // 261202: continuations rejoined / too late (callInterrupts.ts).
+            merged: z.number().int().nonnegative().default(0),
+            split: z.number().int().nonnegative().default(0),
           })
           .optional(),
         // Hang-up only (261127): connect timing for voice_call_ended. Read

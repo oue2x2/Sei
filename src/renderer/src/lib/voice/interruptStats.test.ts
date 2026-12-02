@@ -15,7 +15,8 @@ describe('interruptStats', () => {
     s.note('no_voice');
     s.note('cut_lines');
     s.note('laugh_dropped');
-    const rest = { laugh_kept: 0, laugh_dropped: 1 };
+    s.note('merged');
+    const rest = { laugh_kept: 0, laugh_dropped: 1, merged: 1, split: 0 };
     expect(s.take('a')).toEqual({ ducks: 2, cuts: 1, echo_rejected: 1, manual: 1, no_voice: 1, no_word: 0, cut_lines: 1, ...rest });
     expect(s.take('b')).toEqual({ ducks: 1, cuts: 1, echo_rejected: 0, manual: 1, no_voice: 1, no_word: 0, cut_lines: 1, ...rest });
   });
@@ -51,6 +52,8 @@ describe('interruptStats', () => {
         cut_lines: 7,
         laugh_kept: 8,
         laugh_dropped: 9,
+        merged: 10,
+        split: 11,
       }),
     ).toEqual({
       interrupt_ducks: 3,
@@ -62,6 +65,8 @@ describe('interruptStats', () => {
       interrupt_cut_lines: 7,
       stt_laugh_kept: 8,
       stt_laugh_dropped: 9,
+      stt_merged: 10,
+      stt_split: 11,
     });
   });
 });

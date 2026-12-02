@@ -12,6 +12,10 @@
  *     pack is already downloaded gets SenseVoice as the fallback engine
  *     (dramatically better zh accuracy, no 40MB Whisper download). Not
  *     downloaded → Whisper, exactly as before.
+ *     261202: the same preference now follows the PLAYER's language: zh, ja
+ *     or ko (SenseVoice's languages, where it beat whisper-base clearly on
+ *     the 261202 bench and runs ~10x faster) with the pack on disk get
+ *     SenseVoice, as does the zh UI as before.
  *   - local (BYOK) → always 'eager':
  *       stt_engine absent/'scribe' → Whisper local + cloud Scribe on top.
  *       'whisper'    → Whisper only.
@@ -35,6 +39,8 @@ export interface SttPolicyConfig {
 export interface SttPolicyOpts {
   /** APP UI language (UserConfig.ui_language); only 'zh' changes anything. */
   uiLanguage?: string;
+  /** 261202: the player's language (shared/chatLanguage.ts userChatLanguage). */
+  language?: string;
   /** The SenseVoice pack is downloaded and usable (speech:pack-status). */
   sensevoiceReady?: boolean;
 }
@@ -48,18 +54,25 @@ export interface SttPolicy {
   useCloud: boolean;
 }
 
+/** Player languages whose local leg is SenseVoice when its pack is ready. */
+const SENSEVOICE_PREFERRED: ReadonlySet<string> = new Set(['zh', 'ja', 'ko']);
+
 export function sttPolicy(
   cfg: SttPolicyConfig | null | undefined,
   backendKind: 'local' | 'cloud-proxy',
   opts?: SttPolicyOpts,
 ): SttPolicy {
   const sensevoiceReady = opts?.sensevoiceReady === true;
+  // The cloud local leg prefers SenseVoice where it is the better model and the
+  // pack is already on disk (260816 zh UI; 261202 the player's language).
+  const preferred: SttLocalEngine =
+    sensevoiceReady &&
+    (opts?.uiLanguage === 'zh' || SENSEVOICE_PREFERRED.has(opts?.language ?? ''))
+      ? 'sensevoice'
+      : 'whisper';
   if (backendKind === 'cloud-proxy') {
-    // The one sanctioned cloud change (260816): the local-fallback ENGINE
-    // prefers SenseVoice for zh-UI users when the pack is already on disk.
-    // Everything else about cloud behavior is byte-identical.
-    const engine: SttLocalEngine =
-      opts?.uiLanguage === 'zh' && sensevoiceReady ? 'sensevoice' : 'whisper';
+    // Everything else about cloud behavior is unchanged.
+    const engine = preferred;
     return cfg?.stt_local_fallback === true
       ? { localModel: 'eager', localEngine: engine, useCloud: true }
       : { localModel: 'none', localEngine: engine, useCloud: true };

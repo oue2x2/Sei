@@ -20,9 +20,12 @@
  *   - BYOK ('local' backend) with no key stored never falls through to the
  *     proxy: it is { unavailable } with reason 'no-credentials'.
  *
- * Language detection (260725): the request never pins a language_code —
- * Scribe auto-detects per utterance and the response's language_code +
- * language_probability come back on the success result. The voice:stt IPC
+ * Language detection (260725): Scribe auto-detects per utterance and the
+ * response's language_code + language_probability come back on the success
+ * result. 261202: the caller may pin the decode language (`language`, an ISO
+ * 639-1 code: shared/chatLanguage.ts sttPinLanguage), because auto-detect on
+ * 1-3 s clips turned Japanese into Korean, Chinese or English. A pinned pass
+ * reports the pin as its language, so the auto-switch reads the script then. The voice:stt IPC
  * handler feeds them to voice/languageAutoSwitch.ts, which persists a
  * confident, repeated detection into UserConfig.chat_language (the picker UI
  * was removed; the conversation language follows the player's voice).
@@ -291,7 +294,7 @@ async function fetchTranscript(url: string, init: RequestInit, viaProxy = false)
  * visible), the normalized transcript, the detected language, and the
  * round-trip — the visibility needed to tune the expressions mapping, the
  * arbiter race, and the language auto-switch. */
-function logSttResult(up: UpstreamTranscript, normalized: string, startedAt: number): void {
+function logSttResult(up: UpstreamTranscript, normalized: string, startedAt: number, pin?: string | null): void {
   const ms = Math.round(Date.now() - startedAt);
   // lang=? means the upstream returned no detection fields — the proxy not
   // relaying language_code (auto-switch is blind on this route), as opposed
@@ -300,9 +303,10 @@ function logSttResult(up: UpstreamTranscript, normalized: string, startedAt: num
   const lang = up.languageCode
     ? ` lang=${up.languageCode}@${(up.languageProbability ?? 0).toFixed(2)}`
     : ' lang=?';
+  const pinned = pin ? ` pin=${pin}` : '';
   const conf = up.minWordLogprob !== undefined ? ` minlp=${up.minWordLogprob.toFixed(3)}` : '';
   console.log(
-    `[sei/voice] stt ${ms}ms${lang}${conf} raw="${up.text.slice(0, 120)}" -> "${normalized.slice(0, 120)}"`,
+    `[sei/voice] stt ${ms}ms${pinned}${lang}${conf} raw="${up.text.slice(0, 120)}" -> "${normalized.slice(0, 120)}"`,
   );
 }
 
@@ -319,11 +323,12 @@ function withAudioEvent(up: UpstreamTranscript, normalized: string): UpstreamTra
 /** Why cloud STT is unavailable — see the module doc + shared/ipc.ts. */
 export type SttUnavailableReason = 'no-credentials' | 'upstream';
 
-/** Transcribe one utterance of raw Float32 16kHz mono PCM. No language is
- * pinned — Scribe detects it per utterance and the detection rides along on
- * the result for the language auto-switch. */
+/** Transcribe one utterance of raw Float32 16kHz mono PCM. `language` pins
+ * the decode language (absent: Scribe detects it per utterance, and the
+ * detection rides along on the result for the language auto-switch). */
 export async function voiceStt(args: {
   pcm: ArrayBuffer;
+  language?: string | null;
 }): Promise<
   | {
       text: string;
@@ -335,6 +340,8 @@ export async function voiceStt(args: {
   | { unavailable: true; reason: SttUnavailableReason }
 > {
   const wav = encodeWav(new Float32Array(args.pcm));
+  // ISO 639-1 only: the proxy's sttGate refuses anything else with a 400.
+  const language = args.language && /^[a-z]{2}$/.test(args.language) ? args.language : null;
   const route = await resolveElevenLabsRoute();
   const startedAt = Date.now();
   try {
@@ -344,13 +351,14 @@ export async function voiceStt(args: {
       form.set('file', new Blob([wav], { type: 'audio/wav' }), 'utterance.wav');
       // ON (260725): laughter tags map to "haha" in normalizeSttText.
       form.set('tag_audio_events', 'true');
+      if (language) form.set('language_code', language);
       const up = await fetchTranscript('https://api.elevenlabs.io/v1/speech-to-text', {
         method: 'POST',
         headers: { 'xi-api-key': route.key },
         body: form,
       });
       const normalized = normalizeSttText(up.text);
-      logSttResult(up, normalized, startedAt);
+      logSttResult(up, normalized, startedAt, language);
       return withAudioEvent(up, normalized);
     }
     // BYOK with no key stored: nothing configured to call — never fall
@@ -361,13 +369,14 @@ export async function voiceStt(args: {
     // throws instead, so it degrades for one utterance only (see getJwtOrNull).
     const jwt = await getJwtOrNull();
     if (!jwt) return { unavailable: true, reason: 'no-credentials' };
-    const up = await fetchTranscript(`${PROXY_BASE_URL}/stt/transcribe`, {
+    const query = language ? `?language=${language}` : '';
+    const up = await fetchTranscript(`${PROXY_BASE_URL}/stt/transcribe${query}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${jwt}`, 'content-type': 'audio/wav' },
       body: wav,
     }, true);
     const normalized = normalizeSttText(up.text);
-    logSttResult(up, normalized, startedAt);
+    logSttResult(up, normalized, startedAt, language);
     return withAudioEvent(up, normalized);
   } catch (err) {
     if (err instanceof SttUnavailable) return { unavailable: true, reason: 'upstream' };

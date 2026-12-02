@@ -98,13 +98,19 @@ export const SPEECH_PACKS: Record<SpeechPackId, SpeechPackDef> = {
     requiredFiles: ['model.onnx', 'lexicon.txt', 'tokens.txt'],
   },
   /** SenseVoice-small int8 STT (zh/en/ja/ko/yue). The DATED asset name is the
-   * real one on the k2-fsa asr-models release (an undated guess 404s). */
+   * real one on the k2-fsa asr-models release (an undated guess 404s).
+   * 261202: the 2024-07-17 export, the original multilingual model. The
+   * 2025-09-09 asset shipped before is a different model: its README says it
+   * is converted from ASLP-lab/WSYue-ASR sensevoice_small_yue, a Cantonese
+   * fine-tune. It tags every clip <|yue|> and turns Japanese and Korean into
+   * Chinese characters, even on its own bundled ja.wav / ko.wav. An install of
+   * it is replaced on the next pack scan (packStore.ts upgradeStalePacks). */
   'stt-sensevoice': {
     id: 'stt-sensevoice',
-    asset: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2',
-    originUrl: `${ASR_RELEASE}/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2`,
-    archiveBytes: 165_783_878,
-    dirName: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09',
+    asset: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2',
+    originUrl: `${ASR_RELEASE}/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2`,
+    archiveBytes: 163_002_883,
+    dirName: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17',
     requiredFiles: ['model.int8.onnx', 'tokens.txt'],
   },
 };

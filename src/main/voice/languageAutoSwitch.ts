@@ -21,6 +21,13 @@
  *     change up on its next summon (same fork-time bridging as vision_mode),
  *     and the local Whisper decode pin on the next call.
  *
+ * 261202 pinned passes: a call whose player language has its own script
+ * pins Scribe's decode language (sttPinLanguage), and a pinned pass reports
+ * the pin back as its language. For those passes the language is read from
+ * the transcript's script instead (languageOfScript): a ja-pinned pass that
+ * comes back in Latin letters still counts as English, in Hangul as Korean.
+ * A pass whose script says nothing leaves the streak as it is.
+ *
  * Main is the ONLY writer of chat_language; renderer wholesale saves
  * preserve whatever is on disk (configStore.saveConfigFromRenderer), so a
  * stale Settings copy cannot revert a switch that landed mid-call.
@@ -29,6 +36,7 @@ import { loadConfig, updateConfig } from '../configStore';
 import {
   userChatLanguage,
   detectedToChatLanguage,
+  languageOfScript,
   type ChatLanguage,
 } from '../../shared/chatLanguage';
 
@@ -52,18 +60,27 @@ export async function noteDetectedLanguage(detection: {
   text: string;
   languageCode?: string;
   languageProbability?: number;
+  /** 261202: the decode language the pass was pinned to, if any. */
+  pinned?: string;
 }): Promise<void> {
   // Too short to trust the detector ("ok", "si", a laugh); the streak keeps.
   if (detection.text.trim().length < MIN_TEXT_CHARS) return;
-  const lang = detectedToChatLanguage(detection.languageCode);
-  if (!lang) {
-    // No detection relayed (proxy without the field) or unsupported speech.
-    streak = null;
-    return;
+  let lang: ChatLanguage | null;
+  if (detection.pinned) {
+    // The upstream's language is the pin itself: read the script instead.
+    lang = languageOfScript(detection.text);
+    if (!lang) return;
+  } else {
+    lang = detectedToChatLanguage(detection.languageCode);
+    if (!lang) {
+      // No detection relayed (proxy without the field) or unsupported speech.
+      streak = null;
+      return;
+    }
+    // Absent probability (a proxy relaying only the code) counts as confident;
+    // the consecutive-utterance rule is the real guard.
+    if ((detection.languageProbability ?? 1) < MIN_PROBABILITY) return;
   }
-  // Absent probability (a proxy relaying only the code) counts as confident;
-  // the consecutive-utterance rule is the real guard.
-  if ((detection.languageProbability ?? 1) < MIN_PROBABILITY) return;
   streak = streak?.lang === lang ? { lang, count: streak.count + 1 } : { lang, count: 1 };
   if (streak.count < CONSECUTIVE_REQUIRED) return;
   try {
