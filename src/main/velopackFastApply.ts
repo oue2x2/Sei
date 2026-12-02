@@ -284,6 +284,30 @@ export interface LaunchApplyState {
 }
 
 /**
+ * 261202 launch speed: can the stage folder (packages\SeiStaged) hold an
+ * update this launch might apply? `entries` is its listing: [] when the
+ * folder does not exist, null when it could not be read.
+ *
+ * Velopack's getUpdatePendingRestart() opens every *-full.nupkg in packages\
+ * to read its manifest, and the installed version's own full package always
+ * sits there (~0.5 to 1 s on Windows, synchronous, in front of the window).
+ * shouldApplyAtLaunch only says yes for a version whose `v<version>.ok`
+ * marker is in this folder and that is newer than the running one, so a
+ * listing without any newer `v<version>` entry (marker, verdict or staged
+ * copy) means the full check cannot apply anything and is skipped. Anything
+ * newer, even a stage without its marker, and an unreadable folder take the
+ * full check as before.
+ */
+export function stageMayHoldUpdate(entries: readonly string[] | null, currentVersion: string): boolean {
+  if (entries === null) return true;
+  for (const name of entries) {
+    const m = /^v(.+?)(?:\.ok|\.sig)?$/i.exec(name);
+    if (m && compareVersions(m[1], currentVersion) > 0) return true;
+  }
+  return false;
+}
+
+/**
  * Should this launch apply the pending (downloaded and staged) update before
  * Sei starts? Not right after Update.exe restarted us (that apply just ran;
  * if we are still old, it failed), and not after repeated failed attempts at

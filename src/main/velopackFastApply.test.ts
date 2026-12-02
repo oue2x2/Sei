@@ -18,6 +18,7 @@ import {
   rolloutBucket,
   shouldApplyAtLaunch,
   stageArgs,
+  stageMayHoldUpdate,
   updateScreenText,
   velopackPathsFor,
 } from './velopackFastApply';
@@ -179,6 +180,42 @@ describe('staged rollout', () => {
     expect(admitted).toBeGreaterThan(300);
     expect(admitted).toBeLessThan(500);
     expect(rolloutBucket('abc', '0.7.1')).toBe(rolloutBucket('abc', '0.7.1'));
+  });
+});
+
+describe('stageMayHoldUpdate (261202 launch speed)', () => {
+  it('says no for a missing folder or one with nothing newer', () => {
+    expect(stageMayHoldUpdate([], '0.7.2')).toBe(false);
+    expect(
+      stageMayHoldUpdate(['v0.7.2', 'v0.7.2.ok', 'v0.7.2.sig', 'v0.7.1.ok', 'last-result.txt', 'applying.pid', 'relaunch'], '0.7.2'),
+    ).toBe(false);
+    expect(stageMayHoldUpdate(['v0.7.2-beta.3.ok'], '0.7.2')).toBe(false);
+  });
+
+  it('says yes for any newer marker, verdict or staged copy', () => {
+    expect(stageMayHoldUpdate(['v0.7.3.ok'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['V0.7.3.OK'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.3'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.3.sig'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.2-beta.2.ok'], '0.7.2-beta.1')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.2.ok'], '0.7.2-beta.1')).toBe(true);
+  });
+
+  it('says yes when the folder could not be read', () => {
+    expect(stageMayHoldUpdate(null, '0.7.2')).toBe(true);
+  });
+
+  it('never says no where shouldApplyAtLaunch would apply (marker v<pending>.ok present)', () => {
+    const cases: Array<[string, string]> = [
+      ['0.7.3', '0.7.2'],
+      ['0.7.2', '0.7.2-beta.4'],
+      ['1.0.0-rc.1', '0.9.9'],
+      ['0.7.10', '0.7.9'],
+    ];
+    for (const [pending, current] of cases) {
+      expect(shouldApplyAtLaunch(pending, current, true, false, null)).toBe(true);
+      expect(stageMayHoldUpdate([`v${pending}.ok`], current)).toBe(true);
+    }
   });
 });
 

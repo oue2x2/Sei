@@ -27,6 +27,12 @@ export type StartupPhase =
    * update apply) started. Up to bootstrap_start is those checks alone.
    */
   | 'launch_update_check'
+  /**
+   * 261202: the Windows pending-update apply ran Velopack's package scan
+   * (the stage folder may hold a newer staged copy). Absent when the cheap
+   * stage-folder check skipped it, the usual launch.
+   */
+  | 'velopack_pending_scan'
   /** bootstrap() started (after the Windows pending-update check). */
   | 'bootstrap_start'
   /** The data scope is known (stored session read). */

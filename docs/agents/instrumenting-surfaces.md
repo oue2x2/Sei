@@ -621,7 +621,13 @@ start, Node's performance clock): `boot_entry`, `app_import_start`,
 `window_created`, `scope`, `migrations`, `ipc_ready`, `auth_ready`,
 `bootstrap_done`, `ready_to_show`. The gap `ready` to `bootstrap_start` is the
 Windows pending-update / repair check; `window_created` to `ready_to_show` is
-the renderer bundle load. `app_first_view {view_kind, ms_since_process_start,
+the renderer bundle load. 261201 added `launch_update_check`,
+`window_create_start` and `system_proxy`; `launch_update_check` to
+`bootstrap_start` is the repair hand-off plus the pending-update apply.
+261202: that apply skips Velopack's package scan (~1 s on slow Windows
+launches) unless `packages\SeiStaged` holds something newer than the running
+version (`stageMayHoldUpdate`); `velopack_pending_scan_ms` is present only on
+launches that still ran the scan. `app_first_view {view_kind, ms_since_process_start,
 waited_auth_ms, renderer_ms, first_of_process, window_visible, <phase>_ms...}` is the first
 real view after the boot splash (renderer `lib/firstView.ts`, rebuilt in main:
 `view_kind` from a closed list, else `other`; `ms_since_process_start` stamped
