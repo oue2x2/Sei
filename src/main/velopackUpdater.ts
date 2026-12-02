@@ -30,7 +30,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, net, screen } from 'electron';
 import {
@@ -56,6 +56,7 @@ import {
   shouldApplyAtLaunch,
   stageArgs,
   stagedMarkerName,
+  stageMayHoldUpdate,
   STAGE_TIMEOUT_MS,
   updateScreenText,
   type LaunchApplyState,
@@ -66,6 +67,7 @@ import { closeSplashWindow, createSplashWindow, renderSplashFrames } from './win
 import { hasPassingVerdict, verifyPackage } from './velopackVerify';
 import { noteApplyLaunched, noteCheckHeld, noteUpdaterFailure, noteUpdaterHealthy, repairHoldsUpdates } from './velopackRepair';
 import { normalizeUiLanguage } from '../shared/uiLanguage';
+import { markStartup } from './startupMarks';
 
 /** The feed: releases.<channel>.json plus packages, served from R2 behind dl.sei.gg. */
 const DEFAULT_FEED = 'https://dl.sei.gg/velopack';
@@ -753,6 +755,15 @@ function readLaunchApplyState(): LaunchApplyState | null {
   }
 }
 
+/** The stage folder's entry names: [] when it does not exist, null when it cannot be read. */
+function stageEntries(stageDir: string): string[] | null {
+  try {
+    return readdirSync(stageDir);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : null;
+  }
+}
+
 function clearLaunchApplyStateIfCurrent(): void {
   const s = readLaunchApplyState();
   if (s && s.version === app.getVersion()) {
@@ -780,6 +791,13 @@ export async function applyPendingAtLaunch(splash: BrowserWindow | null): Promis
   const vp = velopackModule();
   const p = velopackPaths();
   if (!vp || !p) return false;
+  // 261202 launch speed: Velopack's pending check below opens every full
+  // package in packages\ (the installed version's own one is always there),
+  // ~0.5 to 1 s on Windows in front of the window. Only a staged copy newer
+  // than this version can be applied here, so without one in the stage
+  // folder the answer is already "no" (stageMayHoldUpdate).
+  if (!stageMayHoldUpdate(stageEntries(p.stageDir), app.getVersion())) return false;
+  markStartup('velopack_pending_scan');
   try {
     const um = new vp.UpdateManager(new vp.FileSource(app.getPath('temp')));
     const asset = um.getUpdatePendingRestart();
