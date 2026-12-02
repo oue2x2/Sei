@@ -1454,6 +1454,7 @@ export const RU: Record<string, string> = {
   "Accept": "Принять",
   "Decline": "Отклонить",
   "Draw offer sent": "Предложение ничьей отправлено",
+  "{name} is quiet until you add an API key.": "{name} молчит, пока вы не добавите ключ API.",
   "Rematch": "Ещё партию",
   "Chess board": "Шахматная доска",
   "Your move": "Твой ход",

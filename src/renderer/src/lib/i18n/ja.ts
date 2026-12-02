@@ -1454,6 +1454,7 @@ export const JA: Record<string, string> = {
   "Accept": "受ける",
   "Decline": "断る",
   "Draw offer sent": "引き分けを提案しました",
+  "{name} is quiet until you add an API key.": "APIキーを追加するまで{name}は話せません。",
   "Rematch": "再戦",
   "Chess board": "チェス盤",
   "Your move": "あなたの手番",

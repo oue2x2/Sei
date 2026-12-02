@@ -1282,6 +1282,7 @@ export const IT: Record<string, string> = {
   "Accept": "Accetta",
   "Decline": "Rifiuta",
   "Draw offer sent": "Proposta di patta inviata",
+  "{name} is quiet until you add an API key.": "{name} resta in silenzio finché non aggiungi una chiave API.",
   "Rematch": "Rivincita",
   "Chess board": "Scacchiera",
   "Your move": "Tocca a te",
