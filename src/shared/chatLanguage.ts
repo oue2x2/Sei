@@ -124,6 +124,70 @@ export function userChatLanguage(
 }
 
 /**
+ * 261202: conversation languages written in a script of their own. Short
+ * call clips in these were the ones Scribe's per-utterance auto-detect got
+ * wrong (Japanese came back as Korean, Chinese, English or romanized
+ * gibberish), and a transcript in one of them says by its script alone which
+ * language it is, so the language auto-switch keeps working on a pinned pass
+ * (see languageOfScript).
+ */
+const OWN_SCRIPT_LANGUAGES: ReadonlySet<ChatLanguage> = new Set<ChatLanguage>(['zh', 'ja', 'ko', 'ru']);
+
+/**
+ * The decode language a call's cloud STT pass is pinned to, or null for
+ * auto-detect. Pinned to the player's language (userChatLanguage) when that
+ * language has its own script. Pinning is safe to the player: measured
+ * 261202, Scribe pinned to ja still transcribes English, Korean and Chinese
+ * speech in their own script and words; it only stops the short-clip
+ * misdetection. Latin-script languages (en, fr, es, pt, it) stay on
+ * auto-detect: a pinned pass reports the pinned language back, and between
+ * Latin-script languages the transcript cannot tell the auto-switch which
+ * one the player spoke, so a pin there would lock the language in.
+ */
+export function sttPinLanguage(
+  config: { chat_language?: unknown; ui_language?: unknown } | null | undefined,
+): ChatLanguage | null {
+  const lang = userChatLanguage(config);
+  return OWN_SCRIPT_LANGUAGES.has(lang) ? lang : null;
+}
+
+/**
+ * Which language a transcript is in, judged by its script alone (261202), for
+ * the language auto-switch on a pinned STT pass (whose reported language is
+ * just the pin). Kana means Japanese; Hangul, Korean; Cyrillic, Russian; Han
+ * with no real share of kana, Chinese; Latin letters only, English (the Latin-script
+ * language players switch to by far most often; English is unpinned, so its
+ * auto-detect corrects a French or Spanish speaker on the next passes). Null
+ * when the text has no letters or mixes scripts with no clear majority.
+ */
+export function languageOfScript(text: string): ChatLanguage | null {
+  let kana = 0;
+  let han = 0;
+  let hangul = 0;
+  let cyrillic = 0;
+  let latin = 0;
+  for (const ch of text) {
+    if (/[\u3040-\u30ff]/u.test(ch)) kana += 1;
+    else if (/\p{Script=Han}/u.test(ch)) han += 1;
+    else if (/\p{Script=Hangul}/u.test(ch)) hangul += 1;
+    else if (/\p{Script=Cyrillic}/u.test(ch)) cyrillic += 1;
+    else if (/\p{Script=Latin}/u.test(ch)) latin += 1;
+  }
+  const total = kana + han + hangul + cyrillic + latin;
+  if (total === 0) return null;
+  // A Japanese line is mostly kanji plus a little kana, so any real share of
+  // kana decides it; a stray katakana loanword in Chinese text does not.
+  if (kana > 0 && (kana + han) / total >= 0.6 && kana >= 0.1 * (kana + han)) return 'ja';
+  const major = (n: number): boolean => n / total >= 0.8;
+  if (major(hangul)) return 'ko';
+  if (major(cyrillic)) return 'ru';
+  // Reached only when kana is under a tenth of the Han-plus-kana letters.
+  if (major(han + kana)) return 'zh';
+  if (major(latin)) return 'en';
+  return null;
+}
+
+/**
  * Did this player write this companion? Their own (or a legacy owner-less
  * local) companion, yes; a built-in (Sui, Lyra, Marv) or one added from the
  * World tab (owner is someone else), no. `viewer` is the active profile

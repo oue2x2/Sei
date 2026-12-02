@@ -140,9 +140,26 @@ describe('voiceStt', () => {
     const form = init.body as FormData;
     expect(form.get('model_id')).toBe('scribe_v1');
     expect(form.get('tag_audio_events')).toBe('true');
-    // 260725: never pinned — Scribe detects per utterance for the auto-switch.
+    // Unpinned by default: Scribe detects per utterance for the auto-switch.
     expect(form.get('language_code')).toBeNull();
     expect((form.get('file') as Blob).type).toBe('audio/wav');
+  });
+
+  it('a language pin (261202) rides as ?language= on the proxy and language_code direct', async () => {
+    fetchSpy.mockImplementation(async () => okText('こんにちは', { language_code: 'ja', language_probability: 1 }));
+    await voiceStt({ pcm: pcm(), language: 'ja' });
+    expect(fetchSpy.mock.calls[0][0]).toBe('https://api.sei.gg/stt/transcribe?language=ja');
+    mockResolveRoute.mockResolvedValue({ kind: 'direct', key: 'dev-key' });
+    await voiceStt({ pcm: pcm(), language: 'ko' });
+    expect((fetchSpy.mock.calls[1][1].body as FormData).get('language_code')).toBe('ko');
+  });
+
+  it('a malformed or null pin is dropped, never sent upstream (261202)', async () => {
+    fetchSpy.mockImplementation(async () => okText('hello'));
+    await voiceStt({ pcm: pcm(), language: 'ja&x=1' });
+    await voiceStt({ pcm: pcm(), language: null });
+    expect(fetchSpy.mock.calls[0][0]).toBe('https://api.sei.gg/stt/transcribe');
+    expect(fetchSpy.mock.calls[1][0]).toBe('https://api.sei.gg/stt/transcribe');
   });
 
   it('confidence (261101): the least sure word on the direct route, the relayed field on the proxy', async () => {

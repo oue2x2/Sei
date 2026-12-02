@@ -2345,6 +2345,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       connectClock.mark('setup_reads_ms');
       const policy = sttPolicy(callCfg, callCfg?.ai_backend_kind ?? 'cloud-proxy', {
         uiLanguage: callCfg?.ui_language,
+        language: chatLanguage,
         sensevoiceReady,
       });
       connectClock.note({ sttLocal: policy.localModel });
@@ -2374,12 +2375,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const cloudTranscribe = async (audio: Float32Array, hint?: SttHint): Promise<string | CloudPass | null> => {
         if (cloudSttOff || !sei.voiceStt) return null;
         try {
-          // No language pin (260725): Scribe auto-detects per utterance, and
-          // main persists a confident repeated detection into
-          // UserConfig.chat_language (voice/languageAutoSwitch.ts) — this is
-          // how the conversation language switches now that the picker UI is
-          // gone. The next call start re-reads the config for the local
-          // Whisper model choice below.
+          // Language (260725): main persists a confident repeated detection
+          // into UserConfig.chat_language (voice/languageAutoSwitch.ts), which
+          // is how the conversation language switches now that the picker UI
+          // is gone. 261202: main also pins the pass to the player's language
+          // when it has its own script (sttPinLanguage), read per pass. The
+          // next call start re-reads the config for the local model choice.
           const res = await sei.voiceStt({
             pcm: audio.buffer.slice(0, audio.byteLength) as ArrayBuffer,
           });
@@ -2429,6 +2430,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           onAudioEvent: (kept) => {
             if (session !== mySession) return;
             interruptStats.note(kept ? 'laugh_kept' : 'laugh_dropped');
+          },
+          // 261202: a slow speaker's pause (dictation.ts CONTINUE_MAX_GAP_MS).
+          onContinuation: (kind) => {
+            if (session !== mySession) return;
+            interruptStats.note(kind);
           },
           // Output path settled — safe to schedule the ring (see ringNow).
           onMicReady: () => {

@@ -123,5 +123,40 @@ describe('noteDetectedLanguage', () => {
     expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
     expect(mockUpdateConfig.mock.calls[0][0]({ ui_language: 'ja' })).toEqual({ ui_language: 'ja', chat_language: 'en' });
   });
+
+  // 261202: a pinned pass reports the pin, so the script decides.
+  describe('pinned passes', () => {
+    const pinnedJa = (text: string) => ({ text, languageCode: 'ja', languageProbability: 1, pinned: 'ja' });
+
+    it('a ja-pinned pass that comes back in Latin letters still switches a ja player to en', async () => {
+      mockLoadConfig.mockResolvedValue({ chat_language: 'ja' });
+      await noteDetectedLanguage(pinnedJa("let's go build a house"));
+      await noteDetectedLanguage(pinnedJa('can you get some wood'));
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+      expect(mockUpdateConfig.mock.calls[0][0]({ chat_language: 'ja' })).toEqual({ chat_language: 'en' });
+    });
+
+    it('ignores the reported code: Japanese script on a ja pin never writes', async () => {
+      mockLoadConfig.mockResolvedValue({ chat_language: 'ja' });
+      await noteDetectedLanguage(pinnedJa('一緒に家を建てようよ'));
+      await noteDetectedLanguage(pinnedJa('木を集めてきてくれる？'));
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it('a ja-pinned pass in Hangul counts as Korean', async () => {
+      mockLoadConfig.mockResolvedValue({ chat_language: 'ja' });
+      await noteDetectedLanguage(pinnedJa('같이 집을 짓자 친구야'));
+      await noteDetectedLanguage(pinnedJa('나무 좀 가져다 줄래'));
+      expect(mockUpdateConfig.mock.calls[0][0]({ chat_language: 'ja' })).toEqual({ chat_language: 'ko' });
+    });
+
+    it('a pass whose script says nothing keeps the streak', async () => {
+      mockLoadConfig.mockResolvedValue({ chat_language: 'ja' });
+      await noteDetectedLanguage(pinnedJa("let's go build a house"));
+      await noteDetectedLanguage(pinnedJa('1234567 !!'));
+      await noteDetectedLanguage(pinnedJa('can you get some wood'));
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
