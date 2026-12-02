@@ -38,6 +38,21 @@ describe('find on a creature name', () => {
     const reg = createDefaultRegistry()
     const bot = makeBot([{ name: 'sheep', position: new Vec3(100, 64, 0) }])
     const r = await reg.execute('find', { name: 'sheep', maxDistance: 32 }, bot, {})
-    expect(r).toEqual({ found: false, reason: 'no sheep within 32m' })
+    expect(r).toEqual({ found: false, reason: 'no sheep within 32 blocks' })
+  })
+
+  // 261202 (field report f385bd4a): plural names, and the range in the miss.
+  it('finds a creature asked for in the plural', async () => {
+    const reg = createDefaultRegistry()
+    const bot = makeBot([{ name: 'skeleton', position: new Vec3(40, 64, 0) }])
+    const r = await reg.execute('find', { name: 'skeletons' }, bot, {})
+    expect(r).toEqual({ found: true, id: 'skeleton', pos: { x: 40, y: 64, z: 0 }, distance: 40 })
+  })
+
+  it('says how far it looked at the default range', async () => {
+    const reg = createDefaultRegistry()
+    const bot = makeBot([{ name: 'skeleton', position: new Vec3(100, 64, 0) }])
+    const r = await reg.execute('find', { name: 'skeleton' }, bot, {})
+    expect(r).toEqual({ found: false, reason: 'no skeleton within 64 blocks, as far as you can sense mobs from here' })
   })
 })

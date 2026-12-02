@@ -128,10 +128,13 @@ export function segmentIntersectsEntityAABB(from, to, e) {
  *
  * @param {import('mineflayer').Bot} bot
  * @param {import('prismarine-entity').Entity} targetEntity
- * @param {{ stepsPerBlock?: number, maxRange?: number, entitiesOcclude?: boolean }} [opts]
+ * `aimFrac` is the point on the target the ray goes to, as a fraction of its
+ * height from the feet (default 0.85, near the head).
+ *
+ * @param {{ stepsPerBlock?: number, maxRange?: number, entitiesOcclude?: boolean, aimFrac?: number }} [opts]
  * @returns {boolean}
  */
-export function hasClearLineOfSight(bot, targetEntity, { stepsPerBlock = 4, maxRange = MAX_RANGE_BLOCKS, entitiesOcclude = true } = {}) {
+export function hasClearLineOfSight(bot, targetEntity, { stepsPerBlock = 4, maxRange = MAX_RANGE_BLOCKS, entitiesOcclude = true, aimFrac = 0.85 } = {}) {
   const me = bot?.entity
   if (!me?.position || !targetEntity?.position) return false
 
@@ -140,7 +143,7 @@ export function hasClearLineOfSight(bot, targetEntity, { stepsPerBlock = 4, maxR
   // Aim near the target's head (0.85 of its height) rather than its feet, so a
   // half-height wall doesn't read as clear LOS to a standing player.
   const targetHeight = typeof targetEntity.height === 'number' ? targetEntity.height : 1.8
-  const to = targetEntity.position.offset(0, targetHeight * 0.85, 0)
+  const to = targetEntity.position.offset(0, targetHeight * aimFrac, 0)
 
   const dir = to.minus(from)
   const dist = dir.norm()

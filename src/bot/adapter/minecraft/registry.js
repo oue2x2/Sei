@@ -17,7 +17,8 @@ import { resolveTerm } from './loose-terms.js'
 import { gatherAction } from './behaviors/mineVein.js'
 import { getHealedPos } from './observers/posHealer.js'
 import { setFollowTarget, getFollowTargetLabel } from './behaviors/follow.js'
-import { resolveEntity } from './observers/targeting.js'
+import { resolveEntity, normalizeEntityName, NAMED_ENTITY_TRACK_RANGE } from './observers/targeting.js'
+import { isDeadEntity } from './observers/entities.js'
 import { digToolAction } from './behaviors/digTool.js'
 import { pickBlock } from './behaviors/blockPick.js'
 import { exploreAction } from './behaviors/explore.js'
@@ -156,11 +157,14 @@ function findEntity(bot, name, maxDistance) {
   let best = null
   let bestD = Infinity
   for (const e of Object.values(bot.entities ?? {})) {
-    if (!e || e === bot.entity || e.name !== name || !e.position) continue
+    if (!e || e === bot.entity || e.name !== name || !e.position || isDeadEntity(bot, e)) continue
     const d = here && typeof e.position.distanceTo === 'function' ? e.position.distanceTo(here) : Infinity
     if (d <= maxDistance && d < bestD) { bestD = d; best = e }
   }
-  if (!best) return { found: false, reason: `no ${name} within ${maxDistance}m` }
+  if (!best) {
+    const sensed = maxDistance >= NAMED_ENTITY_TRACK_RANGE ? ', as far as you can sense mobs from here' : ''
+    return { found: false, reason: `no ${name} within ${maxDistance} blocks${sensed}` }
+  }
   const p = best.position
   return {
     found: true,
@@ -590,7 +594,9 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
         const idNums = ids.map(n => mcData.blocksByName[n]?.id).filter(v => v != null)
         if (idNums.length === 0) {
           // 261011: a creature name ("sheep") used to answer "no known IDs".
-          if (mcData.entitiesByName?.[ids[0]]) return findEntity(bot, ids[0], args.maxDistance)
+          // 261202: "skeletons", "wither skeleton" and the like name a mob too.
+          const ent = mcData.entitiesByName?.[ids[0]] ? ids[0] : normalizeEntityName(args.name, bot)
+          if (mcData.entitiesByName?.[ent]) return findEntity(bot, ent, args.maxDistance)
           return { found: false, reason: `no known IDs for ${args.name}` }
         }
         matching = idNums
