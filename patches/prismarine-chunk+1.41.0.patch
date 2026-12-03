@@ -117,3 +117,50 @@ index 8d40c9d..9134ea8 100644
    static or (a, b) {
      const long = a.data.length > b.data.length ? a.data : b.data
      const short = a.data.length > b.data.length ? b.data : a.data
+diff --git a/node_modules/prismarine-chunk/src/pc/common/PaletteBiome.js b/node_modules/prismarine-chunk/src/pc/common/PaletteBiome.js
+index d38896e..5432415 100644
+--- a/node_modules/prismarine-chunk/src/pc/common/PaletteBiome.js
++++ b/node_modules/prismarine-chunk/src/pc/common/PaletteBiome.js
+@@ -80,9 +80,11 @@ class BiomeSection {
+     if (bitsPerBiome > constants.MAX_BITS_PER_BIOME) {
+       return new BiomeSection({
+         noSizePrefix,
++        // Sei (261203): the server's biome registry is dynamic (mods add
++        // biomes), so decode with the width it sent.
+         data: new DirectPaletteContainer({
+           noSizePrefix,
+-          bitsPerValue: maxBitsPerBiome,
++          bitsPerValue: bitsPerBiome,
+           capacity: constants.BIOME_SECTION_VOLUME
+         }).readBuffer(smartBuffer, bitsPerBiome)
+       })
+diff --git a/node_modules/prismarine-chunk/src/pc/common/PaletteChunkSection.js b/node_modules/prismarine-chunk/src/pc/common/PaletteChunkSection.js
+index 26ef5d8..bac74bf 100644
+--- a/node_modules/prismarine-chunk/src/pc/common/PaletteChunkSection.js
++++ b/node_modules/prismarine-chunk/src/pc/common/PaletteChunkSection.js
+@@ -140,7 +140,10 @@ module.exports = Block => {
+         fluidCount = smartBuffer.readInt16BE()
+       }
+       const bitsPerBlock = smartBuffer.readUInt8()
+-      if (bitsPerBlock > 16) throw new Error(`Bits per block is too big: ${bitsPerBlock}`)
++      // Sei (261203): a modded server (Fabric registry sync) can have more
++      // block states than vanilla, so its global palette can be wider than
++      // 16 bits. BitArrayNoSpan handles up to 31.
++      if (bitsPerBlock > 31) throw new Error(`Bits per block is too big: ${bitsPerBlock}`)
+       // Case 1: Single Value Container (all blocks in the section are the same)
+       if (bitsPerBlock === 0) {
+         const section = new ChunkSection({
+@@ -162,9 +165,12 @@ module.exports = Block => {
+           hasFluidCount,
+           solidBlockCount,
+           fluidCount,
++          // Sei (261203): decode with the width the server sent, not the one
++          // computed from minecraft-data. They differ when the server has more
++          // block states than the registry (modded blocks appended by Fabric).
+           data: new DirectPaletteContainer({
+             noSizePrefix,
+-            bitsPerValue: maxBitsPerBlock,
++            bitsPerValue: bitsPerBlock,
+             capacity: constants.BLOCK_SECTION_VOLUME
+           }).readBuffer(smartBuffer, bitsPerBlock)
+         })

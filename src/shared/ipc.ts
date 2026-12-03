@@ -1147,6 +1147,18 @@ export interface LogBatch {
 }
 
 /**
+ * 261203 (T615): how the Minecraft bot's Fabric API registry sync went.
+ * 'joined' = synced and spawned; 'accepted' = synced, the join failed later;
+ * 'refused' = the mods moved vanilla ids, so the bot turned the world down;
+ * 'n/a' = the server never asked (vanilla, Forge, older Fabric API).
+ * `namespaces` = how many mod namespaces the server's id map named.
+ */
+export interface FabricSyncOutcome {
+  status: 'joined' | 'accepted' | 'refused' | 'n/a';
+  namespaces: number | null;
+}
+
+/**
  * Internal main↔utilityProcess MessagePort message vocabulary.
  * Renderer never sees these directly — main translates to BotStatus.
  */
@@ -1162,6 +1174,8 @@ export type BotLifecycle =
       /** 260929: set by the Minecraft runtime on a post-spawn terminal drop. */
       endReason?: SessionEndReason;
       kickCode?: string;
+      /** 261203: Minecraft Fabric registry sync outcome (summon_failed). */
+      fabricSync?: FabricSyncOutcome;
     }
   | { type: 'chat'; from: string; text: string }
   /**
@@ -1170,7 +1184,7 @@ export type BotLifecycle =
    * renderer maps name+args to a verb line ("gathering wood…").
    */
   | { type: 'action'; name: string | null; args?: Record<string, unknown> }
-  | { type: 'summon-ready' }
+  | { type: 'summon-ready'; fabricSync?: FabricSyncOutcome }
   // 260929: `reason` 'quit' = the companion called quit() and left on its own.
   // 261008: `nextStepHook` = that quit's goodbye carried a next_time hook.
   // 261014: `nextStepLine` = that hook written to the player (Home card).

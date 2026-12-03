@@ -27,7 +27,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { readdir, stat, unlink } from 'node:fs/promises';
-import type { LanState } from '../shared/ipc';
+import type { FabricSyncOutcome, LanState } from '../shared/ipc';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -87,6 +87,26 @@ export interface SummonFailureInfo {
   playerNames?: string[];
   /** 261031 (T278): which game the summon was for. Stardew and DST failures used to read as Minecraft. */
   game?: string;
+  /** 261203 (T615): the bot's Fabric registry sync outcome, when it reported one. */
+  fabricSync?: unknown;
+}
+
+const FABRIC_SYNC_STATUSES = new Set<FabricSyncOutcome['status']>(['joined', 'accepted', 'refused', 'n/a']);
+
+/**
+ * 261203 (T615): `fabric_sync` + `fabric_mod_namespaces` for a Minecraft
+ * character_summoned / summon_failed, from the bot's lifecycle message.
+ * Shape only: a status enum and a count, never the mod names. Anything
+ * missing or malformed reads as 'n/a' (the server never asked, or an older bot).
+ */
+export function fabricSyncProps(raw: unknown): { fabric_sync: FabricSyncOutcome['status']; fabric_mod_namespaces: number | null } {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const status = FABRIC_SYNC_STATUSES.has(r.status as FabricSyncOutcome['status'])
+    ? (r.status as FabricSyncOutcome['status'])
+    : 'n/a';
+  const n = r.namespaces;
+  const count = typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 100_000 ? n : null;
+  return { fabric_sync: status, fabric_mod_namespaces: status === 'n/a' ? null : count };
 }
 
 /**
@@ -479,6 +499,7 @@ export function buildSummonDiagnostic(
   };
   if (info.reclassifiedFrom) diag.reclassified_from = info.reclassifiedFrom;
   if (info.boot) Object.assign(diag, bootPhaseProps(info.boot));
+  if (info.game === 'minecraft') Object.assign(diag, fabricSyncProps(info.fabricSync));
   if (!omitsHeavyText(info.errorClass, info.phase)) {
     const r = { botName: info.botName, playerNames: info.playerNames };
     diag.error_message = redact(info.errorMessage ?? '', r).slice(0, ERROR_MESSAGE_CAP);

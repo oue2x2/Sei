@@ -342,12 +342,13 @@
  * @property {() => void} onBrainLost
  *   The body died; the runtime has already stopped (or is stopping) the
  *   brain. The composer drops its forwarder pointer.
- * @property {() => void} onConnected
- *   FIRST successful spawn of the session → the composer emits summon-ready.
+ * @property {(info?: { fabricSync?: { status: string, namespaces: number|null } | null }) => void} onConnected
+ *   FIRST successful spawn of the session → the composer emits summon-ready
+ *   (with the Minecraft Fabric registry sync outcome when given, 261203).
  *   Reconnect spawns must NOT call it again.
  * @property {(info: { reason?: string, willRetry: boolean }) => void} onDisconnected
  *   Informational; the composer logs it.
- * @property {(info: { error: string, message: string, retryAfterSeconds?: number }) => void} onError
+ * @property {(info: { error: string, message: string, retryAfterSeconds?: number, fabricSync?: { status: string, namespaces: number|null } }) => void} onError
  *   TERMINAL: the runtime cannot recover (connect attempts exhausted, a live
  *   session dropped for good, an unsupported version, a modded host). `error`
  *   is an ErrorClass (see classifyConnectError). The composer emits the

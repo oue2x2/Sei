@@ -28,6 +28,7 @@ import { applyWorldPause } from './behaviors/pause.js'
 import { trackDeaths } from './behaviors/deathTracker.js'
 import { installFaceOnDig } from './behaviors/face.js'
 import { forgeHandshakeEnabled, installForgeHandshake, sampleWorldNames } from './forgeHandshake.js'
+import { fabricSyncEnabled, installFabricRegistrySync } from './fabricRegistrySync.js'
 import { markBoot } from '../../bootTiming.js'
 import { sessionActionStats } from '../../brain/actionStats.js'
 
@@ -546,6 +547,21 @@ export async function resolveServerVersion({ host, port, timeoutMs = PING_TIMEOU
 }
 
 /**
+ * Shape-only summary of the Fabric registry sync for analytics (261203):
+ * `{status, namespaces}` with status 'joined' (synced and spawned),
+ * 'accepted' (synced, the join failed later), 'refused' (Sei turned the
+ * world down) or 'n/a' (the server never asked: vanilla, Forge, older Fabric).
+ * @returns {{status: 'joined'|'accepted'|'refused'|'n/a', namespaces: number|null}}
+ */
+export function fabricSyncOutcome(bot) {
+  const s = bot?._seiFabricSync
+  if (!s || typeof s.status !== 'string') return { status: 'n/a', namespaces: null }
+  const namespaces = Number.isInteger(s.namespaces) ? s.namespaces : null
+  if (s.status === 'accepted' && bot?._seiSpawned) return { status: 'joined', namespaces }
+  return { status: s.status === 'refused' ? 'refused' : 'accepted', namespaces }
+}
+
+/**
  * 261111: a coarse, allowlisted class for why the connection ended, for the
  * session telemetry (user feedback ae9a758e: "Sui leaves the game and pops
  * back in", and nothing recorded a drop or its cause). 'kick' = the server
@@ -632,6 +648,20 @@ export function createBotInstance({
     }
   }
 
+  // Fabric API registry sync (261203, T615): announce the sync channel and
+  // answer the server's id map, so a Fabric world whose mods add blocks, items
+  // or particles lets the bot in instead of kicking it. Refuses (and so gets
+  // the usual modded-world message) when the mods moved vanilla ids. Same
+  // install point and reasoning as the Forge spike above. SEI_FABRIC_SYNC=0
+  // turns it off.
+  if (fabricSyncEnabled()) {
+    try {
+      installFabricRegistrySync(bot, { logger })
+    } catch (err) {
+      logger.warn?.(`[sei/fabric] registry sync failed to install: ${err && err.message}`)
+    }
+  }
+
   let _spawned = false
   // 260508-nkk: wall-clock guard. Cleared on first 'spawn' or on 'end' /
   // 'error' / 'kicked' (those routes already surface a humanized reason
@@ -693,6 +723,7 @@ export function createBotInstance({
     logger.info?.(`[sei] Connected to ${host}:${port} as ${username}`)
     if (!_spawned) {
       _spawned = true
+      bot._seiSpawned = true
       markBoot('spawn')
       // 261011: session telemetry (brain/actionStats.js) — protocol version only.
       try { sessionActionStats.setMeta({ mc_version: typeof bot.version === 'string' ? bot.version : null }) } catch {}
@@ -812,6 +843,8 @@ export function createBotInstance({
         onlineMode: isOnlineModeRejection(effective),
         kickCode,
         dropClass: dropClassFor(raw, kickCode),
+        // 261203: how the Fabric registry sync went, for summon analytics.
+        fabricSync: fabricSyncOutcome(bot),
       })
     } catch {}
   })

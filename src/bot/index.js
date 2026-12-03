@@ -79,7 +79,7 @@ export async function loadRuntimeModule(kind) {
 // load the runtime, let it connect, start the brain per connection.
 //
 // `hooks`:
-//   onReady()            — the runtime reported its FIRST successful spawn
+//   onReady(info?)       — the runtime reported its FIRST successful spawn
 //                          (the Electron path emits `summon-ready`).
 //   onError({error, message, retryAfterSeconds?})
 //                        — the runtime hit a TERMINAL connect/disconnect
@@ -174,8 +174,8 @@ export async function start(config, hooks = {}) {
       try { _brain.setCompanions?.(config._seiCompanions ?? []) } catch {}
     },
     onBrainLost: () => { _brain = null },
-    onConnected: () => {
-      try { onReady() } catch (err) {
+    onConnected: (info) => {
+      try { onReady(info) } catch (err) {
         logger.warn(`onReady hook threw: ${err && err.message}`)
       }
     },
@@ -845,8 +845,9 @@ async function bootstrapWithInit(initData) {
   try {
     _running_local = await start(config, {
       runtime: runtimeModule,
-      onReady: () => {
-        emitLifecycle({ type: 'summon-ready' })
+      onReady: (info) => {
+        // 261203: Fabric registry sync outcome (shape only) for character_summoned.
+        emitLifecycle({ type: 'summon-ready', ...(info?.fabricSync?.status ? { fabricSync: info.fabricSync } : {}) })
       },
       // 260618: reactive JWT recovery — bot → main "send me a fresh token".
       onAuthExpired: requestJwtRefresh,
@@ -878,6 +879,8 @@ async function bootstrapWithInit(initData) {
           // 260929: why a live session ended (kick loop, world closed).
           ...(info?.endReason ? { endReason: info.endReason } : {}),
           ...(info?.kickCode ? { kickCode: info.kickCode } : {}),
+          // 261203: Fabric registry sync outcome (shape only) for summon_failed.
+          ...(info?.fabricSync?.status ? { fabricSync: info.fabricSync } : {}),
         })
         // The bot can't recover on its own (initial connect exhausted, a live
         // session dropped, or spawn stalled). Run the same graceful shutdown
