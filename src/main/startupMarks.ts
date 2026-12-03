@@ -22,6 +22,17 @@ export type StartupPhase =
   /** The updater was initialised (boot.ts, on ready, before the app's own ready handler). */
   | 'updater_started'
   /**
+   * 261203 (T614): the deferred updater backend (electron-updater's module
+   * graph or the Velopack UpdateManager, the startup check, the check
+   * triggers) started loading, a few seconds after the main window's
+   * renderer mounted (or 20 s after ready at the latest). Up to
+   * updater_deferred_done is that load. Present in app_first_view only when
+   * it landed before the first view.
+   */
+  | 'updater_deferred_start'
+  /** The deferred updater backend finished its synchronous start. */
+  | 'updater_deferred_done'
+  /**
    * 261201: the app's ready handler finished its synchronous setup and the
    * launch's update checks (Velopack self-repair hand-off, then the pending
    * update apply) started. Up to bootstrap_start is those checks alone.

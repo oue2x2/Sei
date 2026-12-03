@@ -627,7 +627,14 @@ the renderer bundle load. 261201 added `launch_update_check`,
 261202: that apply skips Velopack's package scan (~1 s on slow Windows
 launches) unless `packages\SeiStaged` holds something newer than the running
 version (`stageMayHoldUpdate`); `velopack_pending_scan_ms` is present only on
-launches that still ran the scan. `app_first_view {view_kind, ms_since_process_start,
+launches that still ran the scan. 261203 (T614): `ready` to
+`updater_started` no longer loads the update backend (electron-updater's
+~160-file module graph, ~1 s p50 on Windows 0.7.1); boot.ts starts it 3 s
+after the main renderer's ready ping, or 20 s after ready at the latest
+(`updaterDefer.ts`, `updater.ts startUpdaterBackend`). Its load is
+`updater_deferred_start` to `updater_deferred_done`, present in an event only
+when it happened before it (in `app_first_view` it means the load landed in
+front of the first view). `app_first_view {view_kind, ms_since_process_start,
 waited_auth_ms, renderer_ms, first_of_process, window_visible, <phase>_ms...}` is the first
 real view after the boot splash (renderer `lib/firstView.ts`, rebuilt in main:
 `view_kind` from a closed list, else `other`; `ms_since_process_start` stamped

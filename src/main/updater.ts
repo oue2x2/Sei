@@ -1095,13 +1095,30 @@ export interface UpdaterInitDeps {
    * beta can reach the beta that fixes it.
    */
   safeMode?: boolean;
+  /**
+   * 261203 (T614, launch speed): leave the update backend to a later
+   * startUpdaterBackend() call instead of starting it here. The backend is
+   * electron-updater's module graph (about 160 files, ~75 ms of synchronous
+   * loading on a fast Linux box and the bulk of a ~1 s ready -> window gap on
+   * Windows) or the Velopack UpdateManager, plus the startup check and the
+   * focus/wake/timer check triggers. Everything else (pushes held, what's-new,
+   * the channel read) still starts here. A renderer call that needs the
+   * backend before then (manual check, channel toggle) loads it on demand.
+   */
+  deferBackend?: boolean;
 }
+
+/** True once initUpdater ran (startUpdaterBackend does nothing before). */
+let initialized = false;
+/** True once startUpdaterBackend ran (it runs at most once). */
+let backendStarted = false;
 
 export function initUpdater(deps: UpdaterInitDeps): void {
   getMainWindow = deps.getMainWindow;
   if (deps.holdPushes) heldPushes = heldPushes ?? [];
   const safeMode = deps.safeMode === true;
   safeModeActive = safeMode;
+  initialized = true;
   // Flow D — what's-new on launch (skipped in dev internally). Memoized so the
   // renderer's pull (getPendingWhatsNew) shares this one computation.
   // Not in safe mode: it records lastSeenVersion, and the changelog belongs
@@ -1116,12 +1133,13 @@ export function initUpdater(deps: UpdaterInitDeps): void {
   // Notices — startup leg of the shared cadence (260725). Runs in dev as well.
   if (!safeMode && deps.startupNotices !== false) void refreshNotices('startup');
 
-  const au = ensureAutoUpdater();
   // Seed the channel from persisted config BEFORE the first check, so an
   // advanced-updates user checks the beta feed from the first check on. Config
   // load is async and best-effort: on any failure we keep the safe stable
   // default (a normal user must never be silently moved onto a beta). The lazy
-  // import keeps configStore out of updater's cold-start graph.
+  // import keeps configStore out of updater's cold-start graph. The backend
+  // may load before or after this settles: ensureAutoUpdater seeds it from
+  // allowPrerelease, and this sets it on a backend that is already there.
   channelInit = (async () => {
     if (deps.channelReady) {
       await Promise.race([
@@ -1137,10 +1155,29 @@ export function initUpdater(deps: UpdaterInitDeps): void {
       logger.warn(`updater: advanced-updates config read failed (${(err as Error).name})`);
     }
     if (safeMode && isPrereleaseVersion(app.getVersion())) allowPrerelease = true;
-    if (au) au.allowPrerelease = allowPrerelease;
+    if (autoUpdater) autoUpdater.allowPrerelease = allowPrerelease;
   })();
-  if (au && !safeMode) {
-    // Flow A — startup auto-check.
+
+  if (!deps.deferBackend) startUpdaterBackend();
+}
+
+/**
+ * Load the update backend (electron-updater or the Velopack UpdateManager),
+ * start the startup auto-check (Flow A) and attach the automatic check
+ * triggers. initUpdater runs this itself unless `deferBackend` was set, in
+ * which case boot.ts calls it once the first window is up (T614). Runs once;
+ * does nothing before initUpdater.
+ */
+export function startUpdaterBackend(): void {
+  if (!initialized || backendStarted) return;
+  backendStarted = true;
+  // A manual check or the channel toggle may have loaded it already; then
+  // this returns that same, already wired instance.
+  const au = ensureAutoUpdater();
+  // Not while the safe-mode screen owns the updater (from the start, or an
+  // in-process start failure since): it asks for its own check.
+  if (au && !safeModeActive) {
+    // Flow A — startup auto-check, on the channel read at init.
     void (async () => {
       await channelInit;
       au.checkForUpdates().catch((err: unknown) => {
@@ -1162,7 +1199,8 @@ export function initUpdater(deps: UpdaterInitDeps): void {
   // share the same throttle + background-only softenings: an already-seen
   // version is not re-handled, and checking/not-available stay silent. apply is
   // NOT softened — "now" means critical, so running apps restart too (see
-  // handleUpdateAvailable).
+  // handleUpdateAvailable). The throttle was seeded at init, so attaching
+  // these a few seconds later changes no check.
   setInterval(() => maybeBackgroundCheck('periodic'), PERIODIC_CHECK_INTERVAL_MS);
 
   if (!eventsWired) {
