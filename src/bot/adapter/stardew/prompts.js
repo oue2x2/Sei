@@ -122,7 +122,7 @@ export const ACTION_DESCRIPTIONS = {
   come:
     'Walk to the player, across maps if needed. Use when they ask you over.',
   follow:
-    'Trail the player continuously until unfollow, following them through doors and between maps. Does not fight or work.',
+    'Go with the player wherever they walk until unfollow, a few steps behind them, through doors and between maps. They lead the way and you come after them. Does not fight or work.',
   unfollow:
     'Stop trailing; hold position.',
   till:

@@ -17,6 +17,7 @@ import { HOSTILE_MOBS } from '../behaviors/hostiles.js'
 import { CRITICAL_HP, attackRunState, attackInFlightSuffix } from '../behaviors/attack.js'
 import { setHandles, HANDLE_TTL_MS } from './targeting.js'
 import { getCraftableEntries } from './craftable.js'
+import { craftShortLine } from '../behaviors/craft.js'
 import { getFollowTargetLabel, getFollowStuckInfo } from '../behaviors/follow.js'
 import { nextMilestone, readProgressionState, recipeNote, pickaxeLine, furnaceLine } from './progression.js'
 // 260513-wkd: centralised in_flight line rendering. Helper preserves the
@@ -453,6 +454,9 @@ export function composeSnapshot(bot, opts = {}) {
       lines.push(`  ${e.name} craftable - ${e.count}x`)
     }
   }
+  // 261203 (pass 73): a craft refused for materials stays in view with the
+  // live gap until she has it all, so a dig in between does not hide it.
+  try { const c = craftShortLine(bot, opts.recentActions); if (c) lines.push(c) } catch { /* best-effort */ }
 
   // Around feet — grouped non-air blocks in 5x4x5 cube. Implicit coords (bot
   // is standing in them); no #N handles minted (would flood the table).

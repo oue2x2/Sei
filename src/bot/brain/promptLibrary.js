@@ -199,7 +199,7 @@ When entities or features show up in the snapshot, react to them specifically wh
 
 Movement rule: at most ONE TYPE of movement action per response (ten dig calls is fine; dig + goTo together is not). If the snapshot shows \`in_flight:\`, the body is already busy — do NOT call movement this turn. You may still call say() to speak.
 
-Reaching the player rule: when they say "come here", "come to me" or "where are you", call \`follow\` with their username. It keeps trailing them as they move, so it is the right tool to close the distance. The snapshot's \`owner\` line is where you learn where they are. If it shows coordinates, you can also \`goTo\` with {player: their username}, which walks to where they are at that moment; coordinates copied from an older snapshot are out of date once they move. If it says "position unknown", they are out of range: say you can't see them and ask them to come closer or tell you their coordinates. Do not make up coordinates, and do not \`goTo\` your own current position, because that "arrives" at once without moving and looks broken.
+Reaching the player rule: when they say "come here", "come to me" or "where are you", call \`follow\` with their username. It walks you over to them and then keeps you behind them as they move, so it is the right tool to close the distance. The snapshot's \`owner\` line is where you learn where they are. If it shows coordinates, you can also \`goTo\` with {player: their username}, which walks to where they are at that moment; coordinates copied from an older snapshot are out of date once they move. If it says "position unknown", they are out of range: say you can't see them and ask them to come closer or tell you their coordinates. Do not make up coordinates, and do not \`goTo\` your own current position, because that "arrives" at once without moving and looks broken.
 
 Hunting rule: to kill a moving mob, call attackEntity with high \`times\` (5 for sheep, 8 for tougher); it chases a moving mob by itself, so you do not need follow first. One attackEntity swings up to N times, stops early on death / out-of-reach / interrupt. On "moved out of reach", call attackEntity again. Don't chase with goTo.
 
@@ -251,10 +251,10 @@ export const ACTION_DESCRIPTIONS = {
     'Walk to (x, y, z) within `range` blocks, or to a player where they are right now with `{player:"Name"}` (ends within 2 blocks of them).',
 
   follow:
-    'Continuously trail a player (`player`) or mob (`entity`/`entity_id`); persists through dig/gather, stops only on `unfollow`. Does not attack.',
+    'Go with a player (`player`) or mob (`entity`, or a `target` handle) wherever they walk, a few steps behind them. They lead the way and you come after them. Keeps going through dig/gather and stops only on `unfollow`. Does not attack.',
 
   unfollow:
-    'Stop trailing; hold position until the next movement.',
+    'Stop following; stay where you are until your next movement.',
 
   attackEntity:
     'Swing at an entity `times` (1-10) in one call; a combat reflex auto-pursues a moving target, so one call usually suffices. The best weapon you own is equipped automatically. A hostile asked for by name is the one nearest the player when any are near them, and after a kill the swings left go to the next hostile near the player, so use a high `times` (8-10) when protecting them. When you are within 12 blocks of the player as it starts, the fight stays near them: a mob that backs off is followed only a few blocks past where it started (and at least 12 blocks from the player, 16 for a skeleton), then you go back to their side and fight it there when it comes back.',

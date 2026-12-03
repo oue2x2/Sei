@@ -91,7 +91,7 @@ describe('craftAction', () => {
     // with "need 4x cherry_planks".
     const bot = makeBot({ items: [{ name: 'oak_planks', count: 2 }, { name: 'stick', count: 4 }] })
     const res = await craftAction({ item: 'crafting_table' }, bot, {})
-    expect(res).toBe('not enough materials to craft crafting_table: need 2 more oak_planks (have 2)')
+    expect(res).toBe('not enough materials to craft crafting_table: it takes 4 oak_planks (you have 2, 2 more to get)')
   })
 
   it('crafts the parts first when the bag has the raw wood (261011)', async () => {
@@ -116,7 +116,7 @@ describe('craftAction', () => {
     // One log = 4 planks; a pickaxe needs 3 planks + 2 sticks (1 plank more).
     const bot = makeBot({ items: [{ name: 'oak_log', count: 1 }], table: { name: 'crafting_table' } })
     const res = await craftAction({ item: 'wooden_pickaxe' }, bot, {})
-    expect(res).toMatch(/^not enough materials to craft wooden_pickaxe: need 3 more oak_planks \(you can craft it from what you have\)/)
+    expect(res).toMatch(/^not enough materials to craft wooden_pickaxe: it takes 3 oak_planks \(you have none, 3 more to get, you can craft it from what you have\)/)
     expect(bot.craft).not.toHaveBeenCalled()
   })
 
@@ -181,7 +181,7 @@ describe('craftAction', () => {
   it('names the missing count for one ingredient of a multi-ingredient recipe', async () => {
     const bot = makeBot({ items: [{ name: 'oak_planks', count: 2 }, { name: 'stick', count: 2 }], table: { name: 'crafting_table' } })
     const res = await craftAction({ item: 'wooden_pickaxe' }, bot, {})
-    expect(res).toBe('not enough materials to craft wooden_pickaxe: need 1 more oak_planks (have 2)')
+    expect(res).toBe('not enough materials to craft wooden_pickaxe: it takes 3 oak_planks (you have 2, 1 more to get)')
   })
 
   it('rejects an unknown item name', async () => {

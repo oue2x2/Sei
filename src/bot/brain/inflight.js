@@ -80,6 +80,9 @@ export function describeArgs(name, args) {
   else if (typeof args.target === 'string') parts.push(args.target)
   else if (typeof args.item === 'string') parts.push(args.item)
   else if (typeof args.entity === 'string') parts.push(args.entity)
+  // 261203 (pass 73): follow({player}) and goTo({player}) rendered as a bare
+  // "follow()" and never said who.
+  else if (typeof args.player === 'string') parts.push(args.player)
   // gather({name}) rendered as a bare "gather()" in the in_flight line.
   else if (typeof args.name === 'string') parts.push(args.name)
 
@@ -173,7 +176,27 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
       : `, handing ${n}${entry.args.item} to ${to}. Nothing is handed over until the toss lands`
     suffix = `${walking}, so stopping it keeps them with you. They are meant for ${to}, so do not count them toward anything of yours`
   }
+  // 261203 (pass 73): say which way round a follow is. On "follow me" she
+  // said "leading the way, try to keep up" while follow() ran, and the line
+  // here was a bare "follow()" that never said she is the one behind.
+  if (!suffix && entry.name === 'follow') suffix = `, ${followingClause(followWho(entry.args))}`
   return `in_flight: ${entry.name}(${argblurb}) started=${elapsed}s ago${suffix}`
+}
+
+function followWho(args) {
+  for (const k of ['player', 'entity', 'target']) {
+    const v = args?.[k]
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return null
+}
+
+// What following means from her side: the other one leads and she walks
+// after them. Shared by the in_flight line and the idle line.
+export function followingClause(who) {
+  return who
+    ? `you are walking behind ${who} wherever they go. ${who} leads the way and you come after`
+    : 'you are walking behind them wherever they go. They lead the way and you come after'
 }
 
 // Gather progress from what is in the inventory right now. Returns null when
@@ -210,7 +233,7 @@ const IDLE_LAST_ACTION_MAX_MS = 10 * 60_000
  */
 export function idleLineForSnapshot({ recentActions = [], following = null, now = Date.now() } = {}) {
   const head = following
-    ? `idle: no action is running, but you are still following ${following}`
+    ? `idle: no action is running, but you are still following ${following}: ${followingClause(following)}`
     : 'idle: no action is running'
   const list = Array.isArray(recentActions) ? recentActions : []
   let last = null

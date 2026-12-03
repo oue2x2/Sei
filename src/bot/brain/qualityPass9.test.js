@@ -59,7 +59,7 @@ describe('idleLineForSnapshot', () => {
 
   it('keeps the following clause', () => {
     const line = idleLineForSnapshot({ recentActions: [gather()], following: 'Alex', now })
-    expect(line.startsWith('idle: no action is running, but you are still following Alex. Your last action (gather oak_log)')).toBe(true)
+    expect(line.startsWith('idle: no action is running, but you are still following Alex: you are walking behind Alex wherever they go. Alex leads the way and you come after. Your last action (gather oak_log)')).toBe(true)
   })
 
   it('drops an action older than ten minutes, and clips a long result', () => {

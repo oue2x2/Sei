@@ -50,17 +50,18 @@ function nameById(bot, id) {
 // (inventory-independent) so we can name the gap even when nothing is craftable
 // now. The old "not enough materials" left the model guessing, and it burned
 // ~5 calls reverse-engineering that a stone pickaxe also needs sticks. Returns
-// a "N more name + M more name" string, or '' if it can't tell. (260618)
+// the missing ingredients ({ id, need, have, short }), or null if it can't
+// tell. (260618)
 //
 // 261011: the closest variant is the one with the fewest missing ingredient
 // kinds, then the fewest missing items. Ranking by kinds alone tied every
 // wood variant, so a bot holding 2 oak_planks was told it needed
 // "4x cherry_planks". Each missing ingredient also says how many the bot
 // has and whether it can be crafted from the inventory right now.
-function missingFor(bot, itemId, craftingTable) {
+function shortfallFor(bot, itemId, craftingTable) {
   let all = []
   try { all = bot.recipesAll?.(itemId, null, craftingTable ?? true) ?? [] } catch { all = [] }
-  if (!all.length) return ''
+  if (!all.length) return null
   const inv = inventoryById(bot)
   let best = null
   for (const r of all) {
@@ -73,7 +74,7 @@ function missingFor(bot, itemId, craftingTable) {
       const have = inv.get(c.id) ?? 0
       const need = -c.count
       if (have < need) {
-        miss.push({ id: c.id, have, short: need - have })
+        miss.push({ id: c.id, need, have, short: need - have })
         total += need - have
         if (canCraftNow(bot, c.id, craftingTable)) makeable++
       }
@@ -87,14 +88,61 @@ function missingFor(bot, itemId, craftingTable) {
       (miss.length === best.miss.length && makeable === best.makeable && total < best.total)
     if (better) best = { miss, total, makeable }
   }
-  if (!best || !best.miss.length) return ''
-  return best.miss.map((m) => {
+  if (!best || !best.miss.length) return null
+  return best.miss
+}
+
+// 261203 (pass 73): each part names what the recipe takes in all, what she
+// holds, and the gap. "need 2 more cobblestone (have 1)" was read as "2 in
+// all": she dug one stone, saw "you have 2 now", called it enough and crafted
+// the stone pickaxe again into the same refusal (work_session-02).
+function missingFor(bot, itemId, craftingTable) {
+  const miss = shortfallFor(bot, itemId, craftingTable)
+  if (!miss) return ''
+  return miss.map((m) => {
     const name = nameById(bot, m.id)
-    const parts = []
-    if (m.have > 0) parts.push(`have ${m.have}`)
+    const parts = [`you have ${m.have > 0 ? m.have : 'none'}`, `${m.short} more to get`]
     if (canCraftNow(bot, m.id, craftingTable)) parts.push('you can craft it from what you have')
-    return `${m.short} more ${name}${parts.length ? ` (${parts.join(', ')})` : ''}`
-  }).join(' + ')
+    return `${m.need} ${name} (${parts.join(', ')})`
+  }).join(' and ')
+}
+
+function notEnoughText(bot, itemId, item, craftingTable) {
+  const miss = missingFor(bot, itemId, craftingTable)
+  return miss
+    ? `not enough materials to craft ${item}: it takes ${miss}`
+    : `not enough materials to craft ${item}`
+}
+
+const SHORT_LINE_MAX_AGE_MS = 5 * 60_000
+
+/**
+ * 261203 (pass 73): a snapshot line for the newest craft, when it was refused
+ * for materials and she is still short. It is recomputed from the live
+ * inventory, so after a dig in between it says what is left to get. The idle
+ * line only names the newest action, so the craft's numbers dropped out of
+ * view after the dig and she crafted again one cobblestone short.
+ *
+ * @param {any} bot
+ * @param {Array<{ name:string, args:any, endedAt:number|null, result?:string|null }>} [recentActions]
+ * @param {number} [now]
+ * @returns {string} '' when there is nothing to say.
+ */
+export function craftShortLine(bot, recentActions = [], now = Date.now()) {
+  const list = Array.isArray(recentActions) ? recentActions : []
+  let last = null
+  for (let i = list.length - 1; i >= 0; i--) {
+    const a = list[i]
+    if (a && a.name === 'craft' && a.endedAt != null) { last = a; break }
+  }
+  if (!last || now - last.endedAt > SHORT_LINE_MAX_AGE_MS) return ''
+  if (typeof last.result !== 'string' || !last.result.startsWith('not enough materials to craft')) return ''
+  const item = String(last.args?.item ?? '').trim()
+  const itemId = item ? itemIdByName(bot, item) : null
+  if (itemId == null) return ''
+  const miss = missingFor(bot, itemId, true)
+  if (!miss) return ''
+  return `short for ${item} (your craft of it was refused): it takes ${miss}`
 }
 
 function canCraftNow(bot, itemId, craftingTable) {
@@ -134,10 +182,7 @@ function explainNoRecipe(bot, itemId, item, hadTable) {
   if (allNeedTable && !hadTable) {
     return `can't craft ${item} here — it needs a crafting table. Go to a crafting_table (find/goTo one), or craft a crafting_table from planks first.`
   }
-  const miss = missingFor(bot, itemId, hadTable)
-  return miss
-    ? `not enough materials to craft ${item}: need ${miss}`
-    : `not enough materials to craft ${item}`
+  return notEnoughText(bot, itemId, item, hadTable)
 }
 
 // ── Crafting the parts first (261011) ───────────────────────────────────────
@@ -379,10 +424,7 @@ export async function craftAction(args, bot, config) {
     if (reps > maxReps) { maxReps = reps; recipe = r }
   }
   if (!recipe || maxReps <= 0) {
-    const miss = missingFor(bot, itemId, tableBlock)
-    return miss
-      ? `not enough materials to craft ${item}: need ${miss}`
-      : `not enough materials to craft ${item}`
+    return notEnoughText(bot, itemId, item, tableBlock)
   }
 
   const perRep = recipe.result?.count ?? 1
