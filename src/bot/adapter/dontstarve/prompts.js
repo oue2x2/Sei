@@ -86,7 +86,7 @@ export function actionRules(hasCaps) {
 export const ACTION_DESCRIPTIONS = {
   goTo: 'Walk to a target: an entity handle (`target:"#4"`) or coordinates (`x`, `z`). Stops within `range` (default 2.5). Returns "arrived" or "cant_reach ...".',
   come: 'Walk to the player and stop next to them (one trip; use follow to keep trailing them).',
-  follow: 'Continuously trail the player (or a named player); persists through other actions and stops only on unfollow.',
+  follow: 'Go with the player (or a named player) wherever they walk, a few steps behind them. They lead the way and you come after them. Persists through other actions and stops only on unfollow.',
   unfollow: 'Stop trailing; hold position.',
   gather: 'Gather `count` of an item by name (twigs, cutgrass, log, rocks, flint, berries, carrot, ...): picks it up from the ground, picks plants, chops trees or mines boulders as needed until done or nothing is left nearby. One call is the whole job.',
   chop: 'Chop a tree (`target` handle or name) with your axe until it falls. Equip an axe first; chopping bare-handed does nothing.',
