@@ -15,6 +15,7 @@ import {
   redact,
   buildSummonDiagnostic,
   bootPhaseProps,
+  fabricSyncProps,
   pruneLogsDir,
   type SummonFailureInfo,
 } from './diagnostics';
@@ -424,6 +425,18 @@ describe('buildSummonDiagnostic', () => {
     expect(String(diag.error_message)).toContain('[player]');
   });
 
+  it('tags Minecraft failures with the Fabric registry sync outcome (261203)', () => {
+    const refused = buildSummonDiagnostic(
+      baseInfo({ game: 'minecraft', errorClass: 'MODDED_HOST_REJECTED', fabricSync: { status: 'refused', namespaces: 3 } }),
+      { lan: openLan, signedIn: true, packaged: true },
+    );
+    expect(refused).toMatchObject({ fabric_sync: 'refused', fabric_mod_namespaces: 3 });
+    const plain = buildSummonDiagnostic(baseInfo({ game: 'minecraft' }), { lan: null, signedIn: false, packaged: true });
+    expect(plain).toMatchObject({ fabric_sync: 'n/a', fabric_mod_namespaces: null });
+    const other = buildSummonDiagnostic(baseInfo({ game: 'stardew' }), { lan: null, signedIn: false, packaged: true });
+    expect(other).not.toHaveProperty('fabric_sync');
+  });
+
   it('nulls MC context when no world is detected', () => {
     const diag = buildSummonDiagnostic(baseInfo(), { lan: { kind: 'closed' }, signedIn: false, packaged: false });
     expect(diag.mc_version).toBeNull();
@@ -791,5 +804,20 @@ describe('bootPhaseProps', () => {
   it('buildSummonDiagnostic adds no boot props when there is no boot info (pre-gate)', () => {
     const diag = buildSummonDiagnostic(baseInfo({ phase: 'pre_gate' }), { lan: null, signedIn: true, packaged: true });
     expect(Object.keys(diag).some((k) => k.startsWith('boot_'))).toBe(false);
+  });
+});
+
+describe('fabricSyncProps (261203)', () => {
+  it('passes the known shapes through', () => {
+    expect(fabricSyncProps({ status: 'joined', namespaces: 5 })).toEqual({ fabric_sync: 'joined', fabric_mod_namespaces: 5 });
+    expect(fabricSyncProps({ status: 'accepted', namespaces: 0 })).toEqual({ fabric_sync: 'accepted', fabric_mod_namespaces: 0 });
+  });
+
+  it('drops anything that is not the expected shape', () => {
+    expect(fabricSyncProps(undefined)).toEqual({ fabric_sync: 'n/a', fabric_mod_namespaces: null });
+    expect(fabricSyncProps({ status: 'biomesoplenty', namespaces: 2 })).toEqual({ fabric_sync: 'n/a', fabric_mod_namespaces: null });
+    expect(fabricSyncProps({ status: 'refused', namespaces: 'biomesoplenty' })).toEqual({ fabric_sync: 'refused', fabric_mod_namespaces: null });
+    expect(fabricSyncProps({ status: 'refused', namespaces: 1.5 })).toEqual({ fabric_sync: 'refused', fabric_mod_namespaces: null });
+    expect(fabricSyncProps({ status: 'n/a', namespaces: 4 })).toEqual({ fabric_sync: 'n/a', fabric_mod_namespaces: null });
   });
 });

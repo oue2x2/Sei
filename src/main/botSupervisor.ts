@@ -63,7 +63,7 @@ import { readPendingPlanFor } from './homeNextStep';
 import { loadConfig as loadUserConfig } from './configStore'; // UserConfig for bot init
 import { paths } from './paths';
 import { createLogRouter, type LogRouter } from './logRouter';
-import { bootPhaseProps, type SummonFailureInfo, type SummonPhase } from './diagnostics';
+import { bootPhaseProps, fabricSyncProps, type SummonFailureInfo, type SummonPhase } from './diagnostics';
 import { goodbyeGame, noteCompanionGoodbye } from './sessionGoodbye';
 import { facesEnabled } from './facepack/facepackDev';
 import { emitFaceCue } from './facepack/faceEvents';
@@ -992,6 +992,8 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
       stdoutTail?: string;
       /** 260929: the class this failure was reported as before reclassification. */
       reclassifiedFrom?: string;
+      /** 261203: the bot's Fabric registry sync outcome (lifecycle error). */
+      fabricSync?: unknown;
     }): void;
   }
 
@@ -1016,6 +1018,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
             stderrTail: partial.stderrTail ?? '',
             stdoutTail: partial.stdoutTail ?? '',
             ...(partial.reclassifiedFrom ? { reclassifiedFrom: partial.reclassifiedFrom } : {}),
+            ...(partial.fabricSync !== undefined ? { fabricSync: partial.fabricSync } : {}),
             durationMs: Date.now() - startedAtMs,
             backend: reporter.backend,
             ...(reporter.botName ? { botName: reporter.botName } : {}),
@@ -1804,10 +1807,11 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         clearTimeout(summonTimer);
         // 260926: the success-side boot breakdown (character_summoned).
         try {
-          opts.onSummonReady?.(
-            characterId,
-            bootPhaseProps({ attemptStartMs: startedAtMs, forkAtMs, marks: session.bootMarks ?? {} }),
-          );
+          opts.onSummonReady?.(characterId, {
+            ...bootPhaseProps({ attemptStartMs: startedAtMs, forkAtMs, marks: session.bootMarks ?? {} }),
+            // 261203 (T615): did this join need the Fabric registry sync.
+            ...(game === 'minecraft' ? fabricSyncProps(data.fabricSync) : {}),
+          });
         } catch { /* diagnostics must never break a summon */ }
         // Voice calls (260705): if the player has a call open with this
         // character (it launch()ed into the world mid-call), apply the mode
@@ -1873,6 +1877,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
           stderrTail: tails.stderr,
           stdoutTail: tails.stdout,
           ...(reclassifiedFrom ? { reclassifiedFrom } : {}),
+          ...(data.fabricSync !== undefined ? { fabricSync: data.fabricSync } : {}),
         });
         summonReject(new Error(`${data.error}: ${data.message}`));
       }

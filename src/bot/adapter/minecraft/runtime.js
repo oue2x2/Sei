@@ -25,7 +25,7 @@
 // because it produced protocol kicks. Ping-then-pass-explicit gets both:
 // auto-match without the handshake-detect failure mode.
 
-import { createBotInstance, resolveServerVersion } from './connect.js'
+import { createBotInstance, resolveServerVersion, fabricSyncOutcome } from './connect.js'
 import { createMinecraftAdapter } from './index.js'
 import { classifyConnectError } from './errors.js'
 import { mcUsernameFromName } from '../../names.js'
@@ -154,14 +154,20 @@ export async function createRuntime(config, hooks) {
   let _readyFired = false
   let _reconnectAttempts = 0
   let _lastSpawnAt = 0
+  // 261203: the latest connection's Fabric registry sync outcome, so every
+  // terminal failure (not just the modded one) reports it.
+  let _lastFabricSync = null
 
   // Terminal failure → the composer emits the lifecycle error and shuts down.
   // `end` (260929): {endReason, kickCode} for a post-spawn drop, so main can
   // say WHY a live session ended (bot_session_ended.reason).
-  const fail = (message, end = null) => {
+  const fail = (message, end = null, fabricSync = null) => {
     const extra = {}
     if (end?.endReason) extra.endReason = end.endReason
     if (end?.kickCode) extra.kickCode = end.kickCode
+    // 261203: Fabric registry sync outcome (summon_failed fabric_sync).
+    const sync = fabricSync ?? _lastFabricSync
+    if (sync?.status) extra.fabricSync = sync
     try { onError({ error: classifyConnectError(message), message, ...extra }) } catch (cbErr) {
       logger.warn(`onError hook threw: ${cbErr && cbErr.message}`)
     }
@@ -212,7 +218,11 @@ export async function createRuntime(config, hooks) {
         // A successful spawn means the server is reachable; reset the
         // reconnect counter so future drops don't count against the original cap.
         _reconnectAttempts = 0
-        try { onConnected() } catch (err) {
+        // 261203: the Fabric registry sync outcome rides on summon-ready
+        // (character_summoned fabric_sync / fabric_mod_namespaces).
+        let fabricSync = null
+        try { fabricSync = fabricSyncOutcome(_bot) } catch {}
+        try { onConnected({ fabricSync }) } catch (err) {
           logger.warn(`onConnected hook threw: ${err && err.message}`)
         }
         // 260926: one line with the boot phases (ms since process start), so
@@ -265,6 +275,7 @@ export async function createRuntime(config, hooks) {
       },
       onEnd: (humanizedReason, info) => {
         if (_stopped) return
+        if (info?.fabricSync) _lastFabricSync = info.fabricSync
         // Tear down adapter listeners before discarding the bot reference.
         // Otherwise the OLD bot's listeners only become GC-eligible when the
         // closure releases, leaving a window where the adapter still has
@@ -294,6 +305,7 @@ export async function createRuntime(config, hooks) {
           fail(
             `MODDED_HOST_REJECTED: ${humanizedReason}.`,
             _readyFired ? { endReason: 'kicked', kickCode: 'modded' } : null,
+            info?.fabricSync ?? null,
           )
           return
         }
@@ -445,6 +457,7 @@ export async function createRuntime(config, hooks) {
       // CLAUDE.md "every external call has a timeout".
       onConnectTimeout: (err) => {
         if (_readyFired || _stopped) return
+        try { _lastFabricSync = fabricSyncOutcome(_bot) } catch {}
         fail(String((err && err.message) || err))
       },
     })
