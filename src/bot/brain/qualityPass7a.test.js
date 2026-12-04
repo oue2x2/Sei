@@ -31,7 +31,7 @@ describe('gather in_flight line from the live inventory', () => {
     // The tick still says 1 picked up; the inventory already has the second.
     const line = getInFlightLineForSnapshot(
       gather({ dug: 1, total: 6, items: ['oak_log'], before: 2 }), 3000, { inventory: { oak_log: 4, dirt: 3 } })
-    expect(line).toBe('in_flight: gather(oak_log) started=3.0s ago — picked up 2 of the 6 oak_log asked for so far, 4 to go; you hold 4 oak_log right now')
+    expect(line).toBe('in_flight: gather(oak_log) started=3.0s ago — picked up 2 of the 6 oak_log asked for so far, 4 to go; you hold 4 oak_log right now, 2 of them from before this gather started')
   })
 
   it('never goes below zero to go, or below zero picked up', () => {

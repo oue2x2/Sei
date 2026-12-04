@@ -342,14 +342,6 @@ function addCount(map, item, n) {
  * (from the adapter's handOverDetail) and every item that came into her
  * inventory without an action of hers (handed to her or picked up). Pure.
  */
-// 261204 (quality pass 75): counts in her own earlier lines go stale. In
-// work_session-02 of the 12-04 scorecard she said "six logs" four times while
-// gathering, two crafts used three of them, and her quip a minute later was
-// "still standing with six logs" with oak_log×3 on her inventory line. The
-// transcript is where she took the number from, so the line that closes it
-// says where the current one is.
-export const COUNTS_NOW = 'Counts in your own lines above were true when you said them; crafting, placing and giving use items up, so when you mention what you have, count it from that inventory.'
-
 export function createHandOverLedger() {
   /** @type {Map<string, Map<string, number>>} recipient -> item -> count */
   const given = new Map()
@@ -391,7 +383,7 @@ export function createHandOverLedger() {
     const inn = received.size
       ? ` ${list(received)} came into your inventory without an action of yours (handed to you or picked up).`
       : ''
-    return `Handed over this session: ${out}${inn} Everything else you crafted, gathered or picked up went into your own inventory and is still yours unless you used it up, placed it or dropped it. The inventory in your snapshot is yours; you cannot see what the player carries. ${COUNTS_NOW}`
+    return `Handed over this session: ${out}${inn} Everything else you crafted, gathered or picked up went into your own inventory and is still yours unless you used it up, placed it or dropped it. The inventory in your snapshot is yours; you cannot see what the player carries.`
   }
 
   return { gave, received: receivedItems, describe }

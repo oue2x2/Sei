@@ -27,7 +27,7 @@ import { closeContainerSession } from './behaviors/container.js'
 import { closeFurnaceSession } from './behaviors/furnace.js'
 import { wireBotEvents } from './fsmWires.js'
 import { visualizeAction } from './behaviors/visualize.js'
-import { workItemsFor, carriedCounts, itemsNamedIn, lineNamesItem } from './observers/workItems.js'
+import { workItemsFor, carriedCounts, itemsNamedIn } from './observers/workItems.js'
 import { playerNearby } from './observers/nearPlayer.js'
 import {
   WORLD_PRIMER as MINECRAFT_PRIMER,
@@ -316,8 +316,6 @@ export function createMinecraftAdapter({ bot, config, visionEnabled = false, act
     carriedCounts: (names) => carriedCounts(bot, names),
     // 261111 (pass 52): which of them a player's line asked for.
     namedItems: (line, items) => itemsNamedIn(line, items, { foods: bot.registry?.foodsByName }),
-    // 261204 (pass 75): a line she put off names something to get or make.
-    namesItem: (line) => lineNamesItem(line, bot.registry),
     surfaceBaseline: () => MINECRAFT_BASELINE,
     sessionEndClause: () => SESSION_END_CLAUSE,
     stuckNudges: () => ({ vision: ACTION_STUCK_NUDGE_VISION, noVision: ACTION_STUCK_NUDGE_NOVISION }),

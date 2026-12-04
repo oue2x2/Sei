@@ -128,7 +128,7 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
   const argblurb = describeArgs(entry.name, entry.args)
   let suffix = ''
   const p = entry.progress
-  const gatherLine = p ? heldGatherSuffix(p, opts?.inventory) : null
+  const gatherLine = p ? heldGatherSuffix(p, opts?.inventory, entry, now) : null
   if (gatherLine) {
     suffix = gatherLine
   } else if (p && typeof p.text === 'string' && p.text) {
@@ -199,9 +199,22 @@ export function followingClause(who) {
     : 'you are walking behind them wherever they go. They lead the way and you come after'
 }
 
+// 261204 (quality pass 75b): how long a gather may go without a new item
+// before the line says so. In errands-02 of the pass 75 compare a coal gather
+// sat at 6 of 8 for a minute while she mined stone around the vein, the line
+// still read "2 to go", and she told the player "finishing this coal first"
+// to their log order.
+export const GATHER_STALL_MS = 20_000
+// entry -> { picked, at }: when the picked count last changed.
+const gatherMarks = new WeakMap()
+
 // Gather progress from what is in the inventory right now. Returns null when
 // the payload has no drop items or the caller has no inventory to read.
-function heldGatherSuffix(p, inventory) {
+// 261204 (pass 75b): the held total says how much of it she had before the
+// gather started. In work_session-02 of the pass 75 compare she held 5 logs
+// from earlier, a new gather of 10 had picked up 0, and she said "five logs
+// in, five to go".
+function heldGatherSuffix(p, inventory, entry = null, now = Date.now()) {
   if (!inventory || typeof inventory !== 'object') return null
   if (!Array.isArray(p.items) || p.items.length === 0 || typeof p.total !== 'number') return null
   if (typeof p.before !== 'number') return null
@@ -210,7 +223,20 @@ function heldGatherSuffix(p, inventory) {
   const picked = Math.max(0, held - p.before)
   const left = Math.max(0, p.total - picked)
   const label = p.items.length === 1 ? p.items[0] : p.items.join(' or ')
-  return ` — picked up ${picked} of the ${p.total} ${label} asked for so far, ${left} to go; you hold ${held} ${label} right now`
+  const prior = held - picked
+  const before = prior > 0 ? `, ${prior} of them from before this gather started` : ''
+  let stall = ''
+  if (entry && typeof entry === 'object') {
+    const mark = gatherMarks.get(entry)
+    if (!mark || mark.picked !== picked) {
+      gatherMarks.set(entry, { picked, at: (mark || picked > 0) ? now : (entry.startedAt ?? now) })
+    }
+    const since = now - gatherMarks.get(entry).at
+    if (left > 0 && since >= GATHER_STALL_MS) {
+      stall = `. No new ${label} has come in for ${Math.round(since / 1000)}s`
+    }
+  }
+  return ` — picked up ${picked} of the ${p.total} ${label} asked for so far, ${left} to go; you hold ${held} ${label} right now${before}${stall}`
 }
 
 // Actions too brief or too passive to be "what she was doing". A look or an

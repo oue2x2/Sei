@@ -1,89 +1,97 @@
-// 261204: quality pass 75, her own state in what she says (12-04 rotating
-// scorecard on dev 8b56d44c; wrong_or_hallucinated was the top category).
-//  - Counts: the transcript ledger says counts in her own earlier lines go
-//    stale and where the current one is ("still standing with six logs"
-//    with oak_log×3).
-//  - An ask the running action already works on, answered in words, is an
-//    open ask, so the walk back names it ("here, six logs" while crafting
-//    them into a table, no give).
-//  - A line she put off that names something to get or make gets one more
-//    look after her own work ("ten more logs after this, promise", then a
-//    pickaxe, then stone for her furnace).
-//  - A line answered with a walk to the player leaves a hold note, so the
-//    idle tick after she arrives does not set off on her own goal.
+// 261204: quality pass 75b, the rework of pass 75 after its paired compare
+// on held-out characters (off-rate 2% -> 13%).
+//  - Counts: the running gather's line keeps what it has picked up apart from
+//    what she held before it started ("five logs in, five to go" with 5 old
+//    logs and 0 new). The ledger sentence that pointed her counts at the
+//    inventory total is gone.
+//  - A gather that brings in nothing new says so, so "finishing this coal
+//    first" is not said over a stalled task.
+//  - A player's greeting always owes a reply, with her own action running.
+//  - A player order while her own action runs comes first.
+// The came hold, the after-work note, the open ask on a running action and
+// the keep-back line in give's description were dropped (see
+// docs/agents/bot-llm-internals.md, pass 75b).
 
 import os from 'node:os'
 import path from 'node:path'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { z } from 'zod'
 import { createOrchestrator, _setTickIntervalForTests } from './orchestrator.js'
-import { createHandOverLedger, COUNTS_NOW } from './sessionEvents.js'
-import { NUDGES, renderHeartbeat } from './promptLibrary.js'
-import { itemsNamedIn, lineNamesItem } from '../adapter/minecraft/observers/workItems.js'
+import { createHandOverLedger } from './sessionEvents.js'
+import { getInFlightLineForSnapshot, GATHER_STALL_MS } from './inflight.js'
+import { ACTION_DESCRIPTIONS } from './promptLibrary.js'
 
 afterEach(() => { vi.restoreAllMocks() })
 
-// ---- pure pieces ------------------------------------------------------------
+// ---- counts -----------------------------------------------------------------
 
-describe('the hand-over ledger points counts at the inventory', () => {
-  it('ends with the counts sentence', () => {
+describe('a running gather keeps what it picked up apart from what she held', () => {
+  const entry = (progress, startedAt = 0) => ({ name: 'gather', args: { name: 'oak_log', count: 10 }, startedAt, progress })
+
+  it('old logs are not counted as picked up', () => {
+    const line = getInFlightLineForSnapshot(entry({ total: 10, items: ['oak_log'], before: 5 }), 2000, { inventory: { oak_log: 5 } })
+    expect(line).toContain('picked up 0 of the 10 oak_log asked for so far, 10 to go')
+    expect(line).toContain('you hold 5 oak_log right now, 5 of them from before this gather started')
+  })
+
+  it('the split follows each new log', () => {
+    const line = getInFlightLineForSnapshot(entry({ total: 10, items: ['oak_log'], before: 5 }), 2000, { inventory: { oak_log: 8 } })
+    expect(line).toContain('picked up 3 of the 10 oak_log asked for so far, 7 to go')
+    expect(line).toContain('you hold 8 oak_log right now, 5 of them from before this gather started')
+  })
+
+  it('a gather from an empty bag says nothing about earlier ones', () => {
+    const line = getInFlightLineForSnapshot(entry({ total: 8, items: ['oak_log'], before: 0 }), 2000, { inventory: { oak_log: 3 } })
+    expect(line).toMatch(/you hold 3 oak_log right now$/)
+  })
+
+  it('the hand-over ledger does not point her counts at the inventory total', () => {
     const l = createHandOverLedger()
-    expect(l.describe()).toContain(COUNTS_NOW)
-    l.gave({ item: 'coal', n: 8, to: 'Steve' })
-    expect(l.describe().endsWith(COUNTS_NOW)).toBe(true)
+    expect(l.describe()).not.toMatch(/count it from that inventory/)
+    l.gave({ item: 'oak_log', n: 8, to: 'Steve' })
+    expect(l.describe()).not.toMatch(/count it from that inventory/)
   })
 })
 
-describe('minecraft lineNamesItem', () => {
-  const registry = {
-    itemsByName: { coal: {}, crafting_table: {}, oak_log: {}, bread: {}, stone: {} },
-    blocksByName: { coal_ore: {}, crafting_table: {}, grass_block: {} },
-  }
-  it('an order for something to get or make names one', () => {
-    expect(lineNamesItem('go get more wood, like 10 more', registry)).toBe(true)
-    expect(lineNamesItem('get me like 8 logs, i wanna build a dock', registry)).toBe(true)
-    expect(lineNamesItem('make a crafting table', registry)).toBe(true)
-    expect(lineNamesItem('can u grab me some coal', registry)).toBe(true)
-    expect(lineNamesItem('get me cobble', registry)).toBe(true)
+describe('a gather that brings in nothing new says so', () => {
+  const coal = () => ({ name: 'gather', args: { name: 'coal_ore', count: 8 }, startedAt: 0, progress: { total: 8, items: ['coal'], before: 0 } })
+
+  it('after the stall window with no new coal', () => {
+    const e = coal()
+    expect(getInFlightLineForSnapshot(e, 10_000, { inventory: { coal: 6 } })).not.toContain('No new')
+    expect(getInFlightLineForSnapshot(e, 10_000 + GATHER_STALL_MS - 1000, { inventory: { coal: 6 } })).not.toContain('No new')
+    expect(getInFlightLineForSnapshot(e, 10_000 + GATHER_STALL_MS + 1000, { inventory: { coal: 6 } }))
+      .toContain(`2 to go; you hold 6 coal right now. No new coal has come in for ${GATHER_STALL_MS / 1000 + 1}s`)
   })
-  it('chat and questions about her name none', () => {
-    expect(lineNamesItem('btw do u like caves or nah', registry)).toBe(false)
-    expect(lineNamesItem('whats ur favorite block', registry)).toBe(false)
-    expect(lineNamesItem('hows it going', registry)).toBe(false)
-    expect(lineNamesItem('actually forget it, just meet me over here', registry)).toBe(false)
-    expect(lineNamesItem('', registry)).toBe(false)
+
+  it('a new piece starts the count again', () => {
+    const e = coal()
+    getInFlightLineForSnapshot(e, 10_000, { inventory: { coal: 6 } })
+    expect(getInFlightLineForSnapshot(e, 10_000 + GATHER_STALL_MS + 1000, { inventory: { coal: 7 } })).not.toContain('No new')
+  })
+
+  it('counts from the start when nothing came in at all', () => {
+    expect(getInFlightLineForSnapshot(coal(), GATHER_STALL_MS + 5000, { inventory: {} }))
+      .toContain(`No new coal has come in for ${GATHER_STALL_MS / 1000 + 5}s`)
+  })
+
+  it('not once the count is reached', () => {
+    const e = coal()
+    getInFlightLineForSnapshot(e, 1000, { inventory: { coal: 8 } })
+    expect(getInFlightLineForSnapshot(e, 1000 + GATHER_STALL_MS * 2, { inventory: { coal: 8 } })).not.toContain('No new')
   })
 })
 
-describe('notes', () => {
-  it('the after-work note names the line and her own work', () => {
-    const t = NUDGES.deferredAfterWork({ who: 'Steve', lines: ['go get more wood, like 10 more'], work: 'craft' })
-    expect(t).toMatch(/^asked earlier: /)
-    expect(t).toContain('"go get more wood, like 10 more"')
-    expect(t).toContain('went on with your own craft')
-    expect(t).toContain('start it now, before your own goal')
-  })
-  it('the came note says to stay with them', () => {
-    const t = NUDGES.cameNote({ who: 'Steve', line: 'just meet me over here', secs: 4 })
-    expect(t).toMatch(/^hold: you went over to Steve 4s ago/)
-    expect(t).toContain('stay with them until they ask you for something else')
-  })
-  it("'own' hold holds her own goals and leaves the player's tasks as they are", () => {
-    const goals = '- [2026-12-04T10:00:00.000Z] (player task) Get 8 logs for Steve\n- [2026-12-04T10:00:00.000Z] Make a furnace'
-    const own = renderHeartbeat(2, goals, '', { onHold: 'own', sessionStartMs: Date.parse('2026-12-04T09:00:00Z') })
-    const all = renderHeartbeat(2, goals, '', { onHold: true, sessionStartMs: Date.parse('2026-12-04T09:00:00Z') })
-    expect(own).toContain('Your own goals. While your snapshot shows the hold line')
-    expect(own).not.toContain('You stopped when the player told you to')
-    expect(own).toContain('work the next step of the oldest one now')
-    expect(all).toContain('You stopped when the player told you to')
+describe('tool descriptions', () => {
+  it('give says nothing about keeping some back', () => {
+    expect(ACTION_DESCRIPTIONS.give).not.toMatch(/keep back/i)
   })
 })
 
 // ---- orchestrator harness ---------------------------------------------------
 
-const ITEMS = { coal_ore: ['coal'], oak_log: ['oak_log'], stone: ['cobblestone', 'stone'] }
-function makeAdapter({ inv = {}, held = new Set(['gather', 'dig']), snapshotOpts = [] } = {}) {
-  const ACTIONS = ['gather', 'dig', 'give', 'goTo', 'follow', 'stop', 'craft', 'explore']
+function makeAdapter({ held = new Set(['gather', 'dig']) } = {}) {
+  const ACTIONS = ['gather', 'dig', 'give', 'goTo', 'follow', 'stop', 'craft']
   const holds = {}
   const a = {
     listActions: () => ACTIONS,
@@ -93,36 +101,18 @@ function makeAdapter({ inv = {}, held = new Set(['gather', 'dig']), snapshotOpts
     worldPrimer: () => 'world',
     actionRules: () => 'rules',
     eventAddendum: () => '',
-    createSnapshotComposer: () => ({ next: (opts) => { snapshotOpts.push(opts); return opts?.hideNext ? 'SNAPSHOT' : 'SNAPSHOT\nnext: make a furnace' } }),
+    createSnapshotComposer: () => ({ next: () => 'SNAPSHOT\nnext: make a furnace' }),
     chat: vi.fn(),
     closeAnySessions: async () => {},
-    executeAction: (name, args, opts) => {
+    executeAction: vi.fn((name, args, opts) => {
       if (held.has(name)) {
         return new Promise((resolve) => {
           holds[name] = resolve
           opts?.signal?.addEventListener?.('abort', () => resolve('aborted'), { once: true })
         })
       }
-      if (name === 'give') {
-        const n = inv[args?.item] ?? 0
-        delete inv[args?.item]
-        return Promise.resolve(`gave ${n} ${args?.item} to ${args?.player ?? 'Steve'}, tossed at their feet; you have 0 ${args?.item} left`)
-      }
-      if (name === 'goTo') return Promise.resolve(args?.player ? 'reached Steve (1m away)' : 'reached')
       return Promise.resolve(`${name} ok`)
-    },
-    handOverResult: (name, r) => (name === 'give' ? /^gave \d/.test(String(r ?? '')) : null),
-    handOverDetail: (name, r) => {
-      if (name !== 'give') return null
-      const m = /^gave (\d+) (\S+) to (.+?), tossed/.exec(String(r ?? ''))
-      return m ? { item: m[2], n: Number(m[1]), to: m[3] } : null
-    },
-    workItems: (name, args) => (['gather', 'find'].includes(name) ? ITEMS[args?.name] ?? []
-      : name === 'dig' ? ITEMS[args?.block] ?? []
-        : name === 'craft' ? [args?.item] : []),
-    namedItems: (l, items) => itemsNamedIn(l, items),
-    namesItem: (l) => lineNamesItem(l, { itemsByName: { coal: {}, oak_log: {} }, blocksByName: {} }),
-    carriedCounts: (names) => Object.fromEntries(names.filter((n) => inv[n] > 0).map((n) => [n, inv[n]])),
+    }),
   }
   a.finish = (name, result) => holds[name]?.(result)
   return a
@@ -138,8 +128,8 @@ function config() {
     anthropic: { model: 'claude-haiku-4-5', timeout_ms: 20_000, max_retries: 1 },
     llm: { provider: 'anthropic', rate_limit_per_min: 60, debounce_ms: 0, max_hops: 5 },
     memory: {
-      memory_md_path: path.join(os.tmpdir(), `sei-p75-mem-${tag}.md`),
-      heartbeat_md_path: path.join(os.tmpdir(), `sei-p75-hb-${tag}.md`),
+      memory_md_path: path.join(os.tmpdir(), `sei-p75b-mem-${tag}.md`),
+      heartbeat_md_path: path.join(os.tmpdir(), `sei-p75b-hb-${tag}.md`),
       iteration_cap: 30,
     },
   }
@@ -165,16 +155,17 @@ function makeProvider(script) {
 const say = (id, text) => ({ id, name: 'say', input: { text } })
 const act = (id, name, input = {}) => ({ id, name, input })
 const turn = (...toolUses) => ({ text: '', toolUses })
+const quiet = (text = 'nothing to add') => ({ text, toolUses: [act('e', 'end_loop')] })
 const allText = (call) => JSON.stringify(call?.messages ?? [])
 const line = (text) => ({ text, username: 'Steve', playerSpoke: true, ts: Date.now() })
 const DRAINED = new Set(['sei:action_complete', 'sei:chat_received', 'sei:action_tick'])
 const flush = () => new Promise((r) => setTimeout(r, 5))
 
-function setup(script, adapterOpts) {
+function setup(script) {
   _setTickIntervalForTests(10_000_000)
   const queue = []
   const provider = makeProvider(script)
-  const adapter = makeAdapter(adapterOpts)
+  const adapter = makeAdapter()
   const orch = createOrchestrator({
     adapter, config: config(),
     sessionState: { playerData: () => ({}), onLoopTerminal: async () => {} },
@@ -188,12 +179,6 @@ function setup(script, adapterOpts) {
       if (DRAINED.has(next.event)) await orch.handleDispatch(next.event, next.data)
     }
   }
-  const finish = async (name, result) => {
-    adapter.finish(name, result)
-    await flush()
-    await drain()
-    await flush()
-  }
   const send = async (text) => {
     await orch.handleDispatch('sei:chat_received', line(text))
     await flush()
@@ -204,134 +189,70 @@ function setup(script, adapterOpts) {
     await flush()
     await drain()
   }
-  return { provider, orch, drain, adapter, finish, send, idle }
+  return { provider, orch, adapter, send, idle }
 }
 
-const WOOD = 'go get more wood, like 10 more'
-const AFTER = 'went on with your own'
+const REPLY_OWED = 'also call say() this turn, since the player spoke to you'
+const CROSSED = 'Your hello reached them just after they typed this'
+const RETRY = 'Your last turn did NOT call say()'
 
-describe('a line she put off, past her own work', () => {
-  // Her own coal gather runs, the line is answered in words, and the
-  // completion turn goes to her own stone dig instead.
-  async function putOff(lineText, rest = []) {
+describe('a greeting always gets a reply', () => {
+  it('while her own gather runs', async () => {
     const h = setup([
-      turn(say('s1', 'mining'), act('a1', 'gather', { name: 'coal_ore' })),
-      turn(say('s2', 'after this, promise')),
-      turn(act('d1', 'dig', { block: 'stone' })),
-      ...rest,
+      turn(act('a1', 'gather', { name: 'stone' })),
+      turn(say('s1', 'hey you')),
     ])
-    await h.send('lets get some coal')
-    await h.send(lineText)
-    expect(h.orch.currentLoop?._replyDeferred).toEqual([lineText])
-    await h.finish('gather', 'gathered 4/4 coal')
-    return h
-  }
-
-  it('an order comes back once her own work is done', async () => {
-    const h = await putOff(WOOD, [turn(act('e1', 'end_loop'))])
+    await h.idle()
     const n = h.provider.calls.length
-    await h.finish('dig', 'dug stone')
-    expect(h.provider.calls.length).toBeGreaterThan(n)
+    await h.send('hey')
     const t = allText(h.provider.calls[n])
-    expect(t).toContain('asked earlier')
-    expect(t).toContain(WOOD)
-    expect(t).toContain(`${AFTER} dig`)
-    expect(t).not.toContain('next: make a furnace')
+    expect(t).toContain(REPLY_OWED)
+    expect(t).not.toContain(CROSSED)
   })
 
-  it('ends at the next piece of other work', async () => {
-    const h = await putOff(WOOD, [turn(act('d2', 'dig', { block: 'stone' })), turn(act('e1', 'end_loop'))])
-    await h.finish('dig', 'dug stone') // its completion turn starts the second dig
+  it('a turn that answers only in its private text is asked again', async () => {
+    const h = setup([
+      turn(act('a1', 'gather', { name: 'stone' })),
+      { text: 'they only said hi', toolUses: [] },
+      turn(say('s1', 'hey you')),
+    ])
+    await h.idle()
     const n = h.provider.calls.length
-    await h.finish('dig', 'dug stone')
-    expect(h.provider.calls.length).toBeGreaterThan(n)
-    expect(allText(h.provider.calls[n])).not.toContain('asked earlier')
+    await h.send('hey')
+    expect(h.provider.calls.length).toBeGreaterThan(n + 1)
+    expect(allText(h.provider.calls[n + 1])).toContain(RETRY)
   })
 
-  it('a question she answered is not brought back', async () => {
-    const h = await putOff('btw do u like caves or nah', [turn(act('e1', 'end_loop'))])
+  it('after she walked over to them', async () => {
+    const h = setup([
+      turn(say('s1', 'on my way'), act('w1', 'goTo', { player: 'Steve' })),
+      quiet(),
+      turn(say('s2', 'hey')),
+    ])
+    await h.send('just meet me over here')
+    await h.idle()
     const n = h.provider.calls.length
-    await h.finish('dig', 'dug stone')
-    expect(h.provider.calls.length).toBeGreaterThan(n)
-    expect(allText(h.provider.calls[n])).not.toContain('asked earlier')
+    await h.send('hey')
+    const t = allText(h.provider.calls[n])
+    expect(t).toContain('the player just spoke to you')
+    expect(t).not.toContain(CROSSED)
+    expect(t).not.toContain('hold: you went over')
   })
 })
 
-describe('an ask the running action already works on', () => {
-  it('"can you get some wood? like 6 logs" during her log dig names the logs on arrival', async () => {
-    const inv = { oak_log: 6 }
+describe('a player order comes before her own task', () => {
+  it('the turn says her action is her own and their ask comes first', async () => {
     const h = setup([
-      turn(say('s1', 'chopping'), act('a1', 'dig', { block: 'oak_log' })),
-      turn(say('s2', 'six logs, got it')),
-      turn(act('w1', 'goTo', { player: 'Steve' })),
-      turn(act('e1', 'end_loop')),
-    ], { inv })
-    await h.send('whats up')
-    await h.send('can you get some wood? like 6 logs')
-    await h.finish('dig', 'dug oak_log; 1 oak_log reached your inventory (you have 6 now)')
-    const arrival = h.provider.calls.filter((c) => /reached Steve/.test(allText(c))).at(-1)
-    expect(allText(arrival)).toContain('oak_log×6, which you got for their line')
-  })
-
-  it('small talk during the dig is not an ask', async () => {
-    const inv = { oak_log: 6 }
-    const h = setup([
-      turn(say('s1', 'chopping'), act('a1', 'dig', { block: 'oak_log' })),
-      turn(say('s2', 'foxes, obviously')),
-      turn(act('w1', 'goTo', { player: 'Steve' })),
-      turn(act('e1', 'end_loop')),
-    ], { inv })
-    await h.send('whats up')
-    await h.send('whats your favorite mob')
-    await h.finish('dig', 'dug oak_log')
-    const arrival = h.provider.calls.filter((c) => /reached Steve/.test(allText(c))).at(-1)
-    expect(allText(arrival)).not.toContain('which you got for their line')
-  })
-})
-
-describe('coming over on their line', () => {
-  it('leaves a hold note for the turns after she arrives', async () => {
-    const snapshotOpts = []
-    const h = setup([
-      turn(say('s1', 'on my way'), act('w1', 'goTo', { player: 'Steve' })),
-      turn(act('e1', 'end_loop')),
-      turn(act('e2', 'end_loop')),
-    ], { snapshotOpts })
-    await h.send('just meet me over here')
-    const n = h.provider.calls.length
+      turn(act('a1', 'gather', { name: 'stone' })),
+      turn(say('s1', 'logs, on it'), act('a2', 'gather', { name: 'oak_log', count: 8 })),
+    ])
     await h.idle()
-    expect(h.provider.calls.length).toBeGreaterThan(n)
+    const n = h.provider.calls.length
+    await h.send('get me like 8 logs')
     const t = allText(h.provider.calls[n])
-    expect(t).toContain('hold: you went over to Steve')
-    expect(t).toContain('just meet me over here')
-    expect(t).not.toContain('next: make a furnace')
+    expect(t).toContain('Your current action is your own idea; the player did not ask for it. What they ask for comes first')
+    const started = h.adapter.executeAction.mock.calls.map(([name, args]) => `${name}:${args?.name}`)
+    expect(started).toEqual(['gather:stone', 'gather:oak_log'])
   })
 
-  it('her own work after that ends it', async () => {
-    const h = setup([
-      turn(say('s1', 'on my way'), act('w1', 'goTo', { player: 'Steve' })),
-      turn(act('e1', 'end_loop')),
-      turn(act('d1', 'dig', { block: 'stone' })),
-      turn(act('e2', 'end_loop')),
-    ])
-    await h.send('just meet me over here')
-    await h.idle() // starts the dig
-    await h.finish('dig', 'dug stone')
-    const n = h.provider.calls.length
-    await h.idle()
-    expect(h.provider.calls.length).toBeGreaterThan(n)
-    expect(allText(h.provider.calls[n])).not.toContain('hold: you went over')
-  })
-
-  it('a line answered with work leaves no note', async () => {
-    const h = setup([
-      turn(say('s1', 'on it'), act('a1', 'gather', { name: 'oak_log' })),
-      turn(act('e1', 'end_loop')),
-    ])
-    await h.send('get me some logs')
-    await h.finish('gather', 'gathered 2/2 oak_log')
-    const n = h.provider.calls.length
-    await h.idle()
-    expect(allText(h.provider.calls[n])).not.toContain('hold: you went over')
-  })
 })

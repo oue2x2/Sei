@@ -746,7 +746,7 @@
       },
       {
         "name": "give",
-        "description": "Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn. Keep back what you still need for something you are making, for them or for your goal (a crafting_table takes 1 log), unless they ask for all of it.",
+        "description": "Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn.",
         "input_schema": {
           "type": "object",
           "properties": {
@@ -1797,7 +1797,7 @@
       },
       {
         "name": "give",
-        "description": "Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn. Keep back what you still need for something you are making, for them or for your goal (a crafting_table takes 1 log), unless they ask for all of it.",
+        "description": "Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn.",
         "input_schema": {
           "type": "object",
           "properties": {
@@ -2818,7 +2818,7 @@
       },
       {
         "name": "give",
-        "description": "Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn. Keep back what you still need for something you are making, for them or for your goal (a crafting_table takes 1 log), unless they ask for all of it.",
+        "description": "Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn.",
         "input_schema": {
           "type": "object",
           "properties": {
