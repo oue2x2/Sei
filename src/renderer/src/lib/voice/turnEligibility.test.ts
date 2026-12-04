@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { directorMayDrive, idleNudgeEligible, reactorPool } from './turnEligibility';
+import { directorMayDrive, idleNudgeEligible, reactorPool, lineOpensChain } from './turnEligibility';
 
 const summons = { mc: { kind: 'online' }, joining: { kind: 'connecting' }, idle: { kind: 'idle' } };
 
@@ -22,5 +22,10 @@ describe('voice director turn eligibility (261023)', () => {
     expect(reactorPool(['sui', 'lyra'], 'lyra', summons, 'sui')).toEqual(['lyra']);
     expect(reactorPool(['sui', 'lyra', 'mina'], 'sui', summons, 'sui')).toEqual(['sui', 'lyra', 'mina']);
     expect(reactorPool(['sui', 'lyra', 'mc'], 'lyra', summons, null)).toEqual(['sui', 'lyra']);
+  });
+
+  it('a screen line the sharer said on her own opens no reaction chain; an answer does (261204)', () => {
+    expect(lineOpensChain({ ambientCapturedAt: 1_000 })).toBe(false);
+    expect(lineOpensChain({})).toBe(true);
   });
 });

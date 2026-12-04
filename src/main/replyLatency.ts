@@ -8,7 +8,10 @@
  *   - `surface`  chat | voice | minecraft
  *   - `path`     app (the app's own chat brain) | in_game (a live game session
  *                answered: a chat routed into the bot, or a call with a
- *                companion who is in a world)
+ *                companion who is in a world) | backseat (261204: a call
+ *                utterance while a companion on it watches the shared screen
+ *                and answers through Backseat; her own screen lines never
+ *                stop or time the clock)
  *   - `ms`       raw integer milliseconds, like every other duration we send
  *                (`duration_ms`, `prev_uptime_ms`, app_hang)
  *   - `outcome`  replied | silent | error | aborted
@@ -67,7 +70,7 @@ export const REPLY_LATENCY_EVENT = 'reply_latency';
 
 export const REPLY_SURFACES = ['chat', 'voice', 'minecraft'] as const;
 export const REPLY_OUTCOMES = ['replied', 'silent', 'error', 'aborted'] as const;
-export const REPLY_PATHS = ['app', 'in_game'] as const;
+export const REPLY_PATHS = ['app', 'in_game', 'backseat'] as const;
 export const REPLY_VIAS = ['say', 'action'] as const;
 
 export type ReplySurface = (typeof REPLY_SURFACES)[number];

@@ -47,3 +47,14 @@ export function reactorPool(
 ): string[] {
   return participants.filter((id) => id === speakerId || directorMayDrive(id, summons, sharingFor));
 }
+
+/**
+ * 261204: whether a spoken companion line may open the director's reaction
+ * chain. A screen line the sharer said on her own (it carries
+ * `ambientCapturedAt`) does not: in a group call every look used to start a
+ * run of screenless replies from the others. The room still hears it (the
+ * caller mirrors it to the peers). Answers and everything else chain as before.
+ */
+export function lineOpensChain(ctx: { ambientCapturedAt?: number }): boolean {
+  return ctx.ambientCapturedAt === undefined;
+}
