@@ -16,7 +16,7 @@ vi.mock('./digTool.js', () => ({
   digToolAction: vi.fn(async () => 'dug grass_block'),
 }))
 
-import { shelterAction, shelterBaseY, pitPlan, inPitShelter } from './shelter.js'
+import { shelterAction, shelterBaseY, pitPlan, inPitShelter, insideRoom } from './shelter.js'
 import { buildAction } from './build.js'
 import { digAction } from './dig.js'
 import { digToolAction } from './digTool.js'
@@ -596,6 +596,25 @@ describe('shelterAction: digs in when short of blocks (261128, pass 67)', () => 
     expect(res).toMatch(/^dug in: a 4x4 pit shelter/)
     expect(res).toContain('Inside: you and Alex,')
     expect(res).toContain('room for two')
+  })
+
+  // 261204 (pass 74 rework): the shelter benchmark slowed from 33s to 77s
+  // when a 5x5 whose room already held the player was moved a block.
+  it('keeps the given center when its room already holds the player', async () => {
+    const w = pitWorld({ me: { x: 3.5, z: 0.5 }, alex: { x: -0.4, z: 0.6 } })
+    const walk = vi.fn(async (bot, x, y, z) => { bot.entity.position = { x: x + 0.5, y, z: z + 0.5 }; return 'reached' })
+    await shelterAction({ center: { x: 0, y: 64, z: 1 }, size: 5 }, w.bot, {}, { digPit: w.digPit, digBlock: w.digBlock, goTo: walk })
+    const xs = [...new Set(w.digPit.mock.calls.map(([a]) => a.x))].sort((a, b) => a - b)
+    const zs = [...new Set(w.digPit.mock.calls.map(([a]) => a.z))].sort((a, b) => a - b)
+    expect(xs).toEqual([-1, 0, 1])
+    expect(zs).toEqual([0, 1, 2])
+  })
+
+  it('insideRoom: the cells inside the walls only', () => {
+    expect(insideRoom({ x: -0.4, z: 0.6 }, 0, 1, 5)).toBe(true)
+    expect(insideRoom({ x: -0.4, z: 0.6 }, 0, 1, 4)).toBe(false)
+    expect(insideRoom({ x: 0.5, z: 1.5 }, 0, 1, 3)).toBe(true)
+    expect(insideRoom({ x: 1.5, z: 1.5 }, 0, 1, 3)).toBe(false)
   })
 
   it('with no center, goes to the player near her', async () => {

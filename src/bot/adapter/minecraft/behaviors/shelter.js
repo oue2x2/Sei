@@ -174,6 +174,16 @@ function playerAtCenter(bot, c) {
   return best
 }
 
+/** Is a body at `pos` in the room (the cells inside the walls) of a `size` shelter centered on cx,cz? */
+export function insideRoom(pos, cx, cz, size) {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return false
+  const half = Math.floor((size - 1) / 2)
+  const minX = cx - half, maxX = minX + size - 1
+  const minZ = cz - half, maxZ = minZ + size - 1
+  const bx = Math.floor(pos.x), bz = Math.floor(pos.z)
+  return bx > minX && bx < maxX && bz > minZ && bz < maxZ
+}
+
 /** An inner column of the footprint with no one else standing in it, the middle first; null when none. */
 function freeInnerColumn(bot, minX, maxX, minZ, maxZ, baseY, cx, cz) {
   const cols = innerColumns(minX, maxX, minZ, maxZ)
@@ -579,13 +589,20 @@ export async function shelterAction(args, bot, config, deps = {}) {
   const p = bot.entity?.position ?? { x: 0, y: 64, z: 0 }
   const nearMe = playersNear(bot, p)
   let target = null
-  if (args?.center) target = playerAtCenter(bot, args.center)
-  else if (args?.size == null && nearMe.length) target = nearMe[0]
+  const named = args?.center ? playerAtCenter(bot, args.center) : null
+  // Size 4 (2x2 inside) when a player is with her, so the room fits both.
+  const size = args?.size ?? (nearMe.length || named ? 4 : 3)
+  // 261204 (pass 74 rework): the snap to the player's own block only when the
+  // given center would leave them out of the room. In the 12-04 paired
+  // benchmark a 5x5 whose room already held the player moved a block (the
+  // snapshot rounds), a crafting table landed in its wall line, 7 wall cells
+  // failed in both runs that snapped, and the run took 77s; the run that
+  // did not snap took 32s, like before pass 74.
+  if (named && !insideRoom(named.pos, Math.round(args.center.x), Math.round(args.center.z), size)) target = named
+  else if (!args?.center && args?.size == null && nearMe.length) target = nearMe[0]
   const cx = target ? Math.floor(target.pos.x) : args?.center ? Math.round(args.center.x) : Math.floor(p.x)
   const cz = target ? Math.floor(target.pos.z) : args?.center ? Math.round(args.center.z) : Math.floor(p.z)
   const y0 = target ? Math.floor(target.pos.y + 0.01) : args?.center ? Math.floor(args.center.y) : Math.floor(p.y)
-  // Size 4 (2x2 inside) when a player is with her, so the room fits both.
-  const size = args?.size ?? (nearMe.length || target ? 4 : 3)
   const baseY = shelterBaseY(bot, cx, y0, cz)
 
   const half = Math.floor((size - 1) / 2)

@@ -4,8 +4,8 @@ import { resolveEntity, isStaleHandle, nearestNamedEntityBeyondBound, handleForE
 import { HOSTILE_MOBS, NO_AUTO_ENGAGE } from './hostiles.js'
 import { isDeadEntity, recentLossByName, noteFought } from '../observers/entities.js'
 import { reason } from '../../../brain/errStrings.js'
-import { staleGoneWhy } from '../../../brain/promptLibrary.js'
-import { equipBestWeapon, chooseWeapon, weaponScore } from './weaponSelect.js'
+import { staleGoneWhy, lowHpFoodText } from '../../../brain/promptLibrary.js'
+import { equipBestWeapon, chooseWeapon, weaponScore, lostWeaponUnarmed } from './weaponSelect.js'
 import { pickupAction } from './pickup.js'
 import { droppedItemName } from '../observers/entities.js'
 import { givenDropFor } from '../observers/givenDrops.js'
@@ -35,7 +35,94 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // on purpose (survival.js, 260707), so the decision stays with the model;
 // attackEntity just stops trading hits and says why.
 export const CRITICAL_HP = 6
-const CRITICAL_ADVICE = 'Get away first (follow the player, or goTo somewhere away from it), eat if you have food, then fight'
+
+// 261204 (quality pass 74 rework): low health is advice, not a block, when
+// walking off only hands the mob free hits. In the paired combat_night eval
+// she quit a sword fight at 6 hp, was refused at 1-2 hp with the zombie on
+// her, backed away from the player she was guarding, and died 21 times
+// (0 in the run before). A zombie keeps pace with her walk (goTo and follow
+// do not sprint), so a mob this close reaches her anyway, and one on the
+// player is left to them. At critical health she fights a mob within
+// CORNERED_M of her or LOW_HP_ON_OWNER_M of the player; one farther off she
+// does not go after, and the result points her to the player's side.
+export const CORNERED_M = 4
+const LOW_HP_ON_OWNER_M = 5
+
+/** Why she fights on at critical health: 'on you' (the mob is at her), 'on owner' (it is on the player), else null. */
+export function lowHpMustFight(bot, target) {
+  const at = target?.position
+  const me = bot?.entity?.position
+  if (!at || !me) return null
+  let d = Infinity
+  try { d = at.distanceTo(me) } catch { d = Infinity }
+  if (Number.isFinite(d) && d <= CORNERED_M) return 'on you'
+  const owner = ownerEntityOf(bot)
+  if (owner?.position) {
+    let o = Infinity
+    try { o = at.distanceTo(owner.position) } catch { o = Infinity }
+    if (Number.isFinite(o) && o <= LOW_HP_ON_OWNER_M) return 'on owner'
+  }
+  return null
+}
+
+const FOOD_FALLBACK = ['cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'cooked_salmon', 'cooked_cod', 'bread', 'baked_potato', 'golden_carrot', 'golden_apple', 'apple', 'carrot', 'melon_slice', 'sweet_berries', 'cookie', 'pumpkin_pie', 'beef', 'porkchop', 'mutton', 'chicken', 'potato']
+
+/** The food in her bag she would eat first (the most filling one), else null. */
+export function foodOnHand(bot) {
+  let items = []
+  try { items = bot?.inventory?.items?.() ?? [] } catch { items = [] }
+  const foods = bot?.registry?.foodsByName
+  let best = null
+  let bestPts = -1
+  for (const it of items) {
+    const n = it?.name
+    if (!n || n === 'rotten_flesh' || n === 'spider_eye' || n === 'poisonous_potato') continue
+    const pts = foods ? foods[n]?.foodPoints : (FOOD_FALLBACK.includes(n) ? FOOD_FALLBACK.length - FOOD_FALLBACK.indexOf(n) : undefined)
+    if (typeof pts === 'number' && pts > bestPts) { best = n; bestPts = pts }
+  }
+  return best
+}
+
+/**
+ * Her state at low health for the prompt texts, read from the game: her best
+ * weapon, the player's name and what is in their hand, her food bar and the
+ * food she carries (promptLibrary lowHpGearText / lowHpFoodText).
+ */
+export function lowHpFacts(bot) {
+  const facts = {}
+  try { facts.weapon = chooseWeapon(bot)?.name ?? null } catch { facts.weapon = null }
+  const owner = ownerEntityOf(bot)
+  if (owner?.username) {
+    facts.ownerName = owner.username
+    let held
+    try { held = owner.heldItem ?? (Array.isArray(owner.equipment) ? owner.equipment[0] : undefined) } catch { held = undefined }
+    facts.ownerHeld = held?.name ?? 'nothing'
+    facts.ownerArmed = weaponScore(held?.name) > 0
+  }
+  if (typeof bot?.food === 'number' && Number.isFinite(bot.food)) facts.food = bot.food
+  facts.foodItem = foodOnHand(bot)
+  return facts
+}
+
+/** What to do instead of going after a mob at critical health: the player's side, and what food can do. */
+export function lowHpAdvice(bot) {
+  const owner = ownerEntityOf(bot)
+  let move
+  if (owner?.position && bot?.entity?.position) {
+    let d = Infinity
+    try { d = owner.position.distanceTo(bot.entity.position) } catch { d = Infinity }
+    move = Number.isFinite(d) && d > 3
+      ? `Go to ${owner.username}'s side (goTo with player "${owner.username}") and stay there, so anything that comes meets you both and you fight it there`
+      : `Stay at ${owner.username}'s side and fight what comes to you there`
+  } else {
+    move = 'Let it come to you rather than chase it, and fight it when it is on you'
+  }
+  return `${move}.${lowHpFoodText(lowHpFacts(bot))}`
+}
+
+function blocksFrom(bot, e) {
+  try { return Math.max(1, Math.round(e.position.distanceTo(bot.entity.position))) } catch { return null }
+}
 
 // Anti-stuck movement tuning shared with goTo (pathfind.js): make digging a
 // last resort so pursuit routes around obstacles rather than tunnelling.
@@ -297,8 +384,14 @@ export async function attackEntityAction(args, bot, config) {
   const name = entity.name ?? entity.displayName ?? 'entity'
   const mobTarget = !(entity.type === 'player' || entity.username)
   const startHp = bot.health
-  if (mobTarget && Number.isFinite(startHp) && startHp <= CRITICAL_HP) {
-    return `did not attack ${name}: you are at ${Math.round(startHp)} health, and one or two more hits will kill you. ${CRITICAL_ADVICE}`
+  // 261204 (pass 74 rework): at critical health she still fights a mob on
+  // her or on the player (lowHpMustFight); one farther off she leaves.
+  const lowAtStart = mobTarget && Number.isFinite(startHp) && startHp > 0 && startHp <= CRITICAL_HP
+  const lowWhy = lowAtStart ? lowHpMustFight(bot, entity) : null
+  if (lowAtStart && !lowWhy) {
+    const d = blocksFrom(bot, entity)
+    const owner = ownerLabelOf(bot)
+    return `did not attack ${name}: you are at ${Math.round(startHp)} health, two hits from dying, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}, so you did not go after it. ${lowHpAdvice(bot)}`
   }
   // 261204 (quality pass 74): no weapon on her and one lying close by: pick
   // it up before the first swing (mobs only).
@@ -306,6 +399,20 @@ export async function attackEntityAction(args, bot, config) {
   if (mobTarget) {
     try { weaponNote = await grabNearbyWeapon(bot, config) } catch { weaponNote = null }
     if (signal?.aborted) return 'aborted'
+  }
+  // 261204 (pass 74 rework): after a death took her weapon, a hostile that
+  // is not on her or the player is not worth 1-damage punches. In the paired
+  // eval she fist-fought zombies and spiders 20+ blocks from the player and
+  // died each time. One on her or on the player she still hits (a mob turns
+  // on whoever hits it).
+  if (mobTarget && HOSTILE_MOBS.has(name) && !lowWhy) {
+    let unarmed = false
+    try { unarmed = lostWeaponUnarmed(bot) } catch { unarmed = false }
+    if (unarmed && !lowHpMustFight(bot, entity)) {
+      const d = blocksFrom(bot, entity)
+      const owner = ownerLabelOf(bot)
+      return `did not attack ${name}: you have no weapon since you died, so your swings do 1 damage, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}. Get your weapon back while nothing stands by it (the weapon line in your snapshot says where it lies)${owner ? `, and otherwise stay at ${owner}'s side` : ''}.`
+    }
   }
   // 261011: hold the best weapon owned before the first swing (mobs only).
   if (mobTarget) {
@@ -363,7 +470,6 @@ export async function attackEntityAction(args, bot, config) {
     // only said "zombie's dead, you good?" and ended), and the second zombie
     // killed the 4 hp player in that gap.
     while ((result.died || result.switchTo) && ctx.used < ctx.budget && HOSTILE_MOBS.has(name) && !signal?.aborted) {
-      if (Number.isFinite(bot.health) && bot.health <= CRITICAL_HP) break
       // Past the action's hard cap a next target would time out before its
       // first swing and read as "timeout attacking zombie" on a mob in reach.
       if (Date.now() + SWING_DELAY_MS >= ctx.hardDeadline) break
@@ -372,6 +478,8 @@ export async function attackEntityAction(args, bot, config) {
         ownerRadius: CHAIN_OWNER_RADIUS, excludeIds: deadIds,
       }) ?? nearestTagged(bot, ctx))
       if (!next || next.id === currentId) break
+      // At critical health only a mob on her or on the player (pass 74 rework).
+      if (Number.isFinite(bot.health) && bot.health <= CRITICAL_HP && !lowHpMustFight(bot, next)) break
       // Guarding the player: the chain only goes on to a mob by them.
       if (!switching && ctx.guard && !nearPlayer(bot, next)) break
       if (switching) ctx.switches = (ctx.switches ?? 0) + 1
@@ -395,6 +503,12 @@ export async function attackEntityAction(args, bot, config) {
       const died = Number.isFinite(minHp) && minHp <= 0
       const note = died ? '' : fightHealthNote(taken, bot.health, startHp)
       if (note) result = { ...result, text: `${result.text}. ${note}` }
+    }
+    // 261204 (pass 74 rework): she fought at critical health because the mob
+    // was on her or the player; say so, so the turn knows why it went ahead.
+    if (lowWhy && !signal?.aborted) {
+      const owner = ownerLabelOf(bot) ?? 'the player'
+      result = { ...result, text: `${result.text.replace(/\.+$/, '')}. You fought at low health because the ${name} was ${lowWhy === 'on you' ? 'right on you' : `on ${owner}`}, and walking off would have given it free hits.` }
     }
     return weaponNote ? `${weaponNote}. ${result.text}` : result.text
   } finally {
@@ -591,7 +705,7 @@ export function attackInFlightSuffix(state, bot, ownerLabel) {
  */
 export function withAttackRunState(bot, event, data) {
   if (event !== 'sei:attacked' || !data || typeof data !== 'object') return data
-  if (data.attackerKind !== 'defend' || data.threat || data.unarmed || data.lowHp != null) return data
+  if (data.attackerKind !== 'defend' || data.threat || data.unarmed) return data
   let state = null
   try { state = attackRunState(bot) } catch { state = null }
   if (!state || state.targetId == null) return data
@@ -896,6 +1010,13 @@ async function fightOne(entity, ctx) {
 
     const dist = bot.entity?.position?.distanceTo?.(live.position)
     if (typeof dist === 'number' && dist > REACH) {
+      // 261204 (pass 74 rework): at critical health she does not chase a mob
+      // that has moved off her and is not on the player (261011: at 4 hp she
+      // chased a skeleton away from the player and died).
+      const hpNow = bot.health
+      if (mobTarget && Number.isFinite(hpNow) && hpNow > 0 && hpNow <= CRITICAL_HP && !lowHpMustFight(bot, live)) {
+        return done(`${hits}/${of()} hits on ${name}, then stopped: you are down to ${Math.round(hpNow)} health and it moved off, so you did not chase it. ${lowHpAdvice(bot)}`)
+      }
       // 261204 (pass 74): a mob on the player comes before this one.
       const onOwner = ctx.ownerMode && (ctx.switches ?? 0) < MAX_SWITCHES ? mobOnOwner(bot, entityId) : null
       if (onOwner) {
@@ -957,11 +1078,9 @@ async function fightOne(entity, ctx) {
       }
     }
 
-    // Stop trading hits once this fight has brought her to critical health.
-    const hp = bot.health
-    if (mobTarget && Number.isFinite(hp) && hp <= CRITICAL_HP && hp < startHp) {
-      return done(`${hits}/${of()} hits on ${name}, then stopped: you are down to ${Math.round(hp)} health. ${CRITICAL_ADVICE}`)
-    }
+    // 261204 (pass 74 rework): no stop at critical health here. The mob is
+    // in swing reach, and turning away hands it free hits (she quit a stone
+    // sword fight 4 hits in at 6 hp and the zombie followed and killed her).
     // Re-equip before every swing: auto-eat or a placed block may have
     // changed the hand since the first one (no-op when already held).
     if (mobTarget && !bot.autoEat?.isEating) {

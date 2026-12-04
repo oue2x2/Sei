@@ -105,6 +105,30 @@ export function voiceLineEvent({ who, raw, interrupted = false, cutLine = '' }) 
   }
 }
 
+/**
+ * The adapter's death facts the death turn reads (adapter prompts
+ * deathAddendum): what she lost, the game's death message, the recent death
+ * count, an earlier death's weapon still on the ground, adapter-owned detail.
+ * 261204 (pass 74 rework): recentDeaths and earlierWeapon (deathTracker,
+ * pass 33) were never passed on, so the death turn had no count and she made
+ * one up ("three times tonight" after many more). The count comes from the
+ * tracker or not at all.
+ */
+export function deathEventFacts(evt, deathText = null) {
+  return {
+    // 261019 (pass 19): what she lost and the game's death message, for
+    // the death framing (adapter/minecraft/prompts.js deathAddendum).
+    ...(Array.isArray(evt?.lost) ? { lost: evt.lost } : {}),
+    ...(evt?.keptAll === true ? { keptAll: true } : {}),
+    ...(deathText ? { deathText } : {}),
+    ...(evt?.recentDeaths && typeof evt.recentDeaths === 'object' ? { recentDeaths: evt.recentDeaths } : {}),
+    ...(evt?.earlierWeapon && typeof evt.earlierWeapon === 'object' ? { earlierWeapon: evt.earlierWeapon } : {}),
+    // 261104: adapter-owned facts for its own death prose (DST: whether
+    // she came back, beside whom, how many comebacks are left).
+    ...(evt?.detail && typeof evt.detail === 'object' ? { detail: evt.detail } : {}),
+  }
+}
+
 export async function start({ config, adapter, logger = console, onTerminalError = null, onAuthExpired = null, onSeiChatReply = null, onQuitRequested = null, onCallEndRequested = null, onAction = null, onFace = null }) {
   assertAdapter(adapter)
 
@@ -395,14 +419,7 @@ export async function start({ config, adapter, logger = console, onTerminalError
       queue.enqueue(Priority.P1_CHAT, 'sei:death', {
         pos: evt?.pos ?? null,
         ...(lastAttack ? { lastAttack } : {}),
-        // 261019 (pass 19): what she lost and the game's death message, for
-        // the death framing (adapter/minecraft/prompts.js deathAddendum).
-        ...(Array.isArray(evt?.lost) ? { lost: evt.lost } : {}),
-        ...(evt?.keptAll === true ? { keptAll: true } : {}),
-        ...(deathText ? { deathText } : {}),
-        // 261104: adapter-owned facts for its own death prose (DST: whether
-        // she came back, beside whom, how many comebacks are left).
-        ...(evt?.detail && typeof evt.detail === 'object' ? { detail: evt.detail } : {}),
+        ...deathEventFacts(evt, deathText),
       })
     },
     onSpawn: () => {

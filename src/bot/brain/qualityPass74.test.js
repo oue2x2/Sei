@@ -114,3 +114,17 @@ describe('a hit / defend event whose mob is gone', () => {
     expect(k.provider.calls.length).toBeGreaterThan(m)
   })
 })
+
+// 261204 (pass 74 rework): the death turn's count of recent deaths and an
+// earlier death's weapon (deathTracker) reach the turn data; they used to be
+// dropped here, and she made up counts.
+describe('deathEventFacts', () => {
+  it('passes on the tracker death count and an earlier weapon', async () => {
+    const { deathEventFacts } = await import('./index.js')
+    const f = deathEventFacts({ lost: [], recentDeaths: { count: 4, minutes: 3 }, earlierWeapon: { weapon: 'stone_sword', minutesLeft: 3, pos: { x: 1, y: 2, z: 3 } } }, 'Sei was slain by Zombie')
+    expect(f.recentDeaths).toEqual({ count: 4, minutes: 3 })
+    expect(f.earlierWeapon.weapon).toBe('stone_sword')
+    expect(f.deathText).toBe('Sei was slain by Zombie')
+    expect(deathEventFacts({ lost: [] })).toEqual({ lost: [] })
+  })
+})
