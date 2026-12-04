@@ -62,6 +62,9 @@ export const ADAPTER_DEFAULTS = Object.freeze({
   carriedCounts: null,
   // 261111 (pass 52): no item words, so an ask keeps its work's items.
   namedItems: null,
+  // 261204 (pass 75): no item words, so a line she put off is not kept past
+  // her own work (orchestrator deferredLines).
+  namesItem: null,
   surfaceBaseline: () => MINECRAFT_BASELINE,
   sessionEndClause: () => SESSION_END_CLAUSE,
   // The mid-action check-in's "path is not working" instruction. With Looking
@@ -139,6 +142,7 @@ export function resolveAdapterCaps(adapter, config) {
     workItems: pick('workItems'),
     carriedCounts: pick('carriedCounts'),
     namedItems: pick('namedItems'),
+    namesItem: pick('namesItem'),
     surfaceBaseline: pick('surfaceBaseline'),
     sessionEndClause: pick('sessionEndClause'),
     stuckNudges: pick('stuckNudges'),

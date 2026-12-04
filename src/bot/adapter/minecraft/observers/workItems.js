@@ -9,7 +9,7 @@
 // coal stayed in her bag (errands-02), and a stop that ended a log run still
 // left the logs owed (work_session-01).
 
-import { resolveTerm } from '../loose-terms.js'
+import { resolveTerm, LOOSE_TERMS } from '../loose-terms.js'
 import { dropItemsFor } from '../behaviors/mineVein.js'
 import { liveInventoryItems } from './liveInventory.js'
 
@@ -156,4 +156,32 @@ export function carriedCounts(bot, names) {
     out[it.name] = (out[it.name] ?? 0) + (Number(it.count) || 0)
   }
   return out
+}
+
+/**
+ * 261204 (quality pass 75): whether a player's line names an item she could
+ * go and get or make: a word (or two words joined, "crafting table") that is
+ * an item or block id of this version, a loose term ("wood", "stone"), or a
+ * short name for one ("cobble", "pick"). The brain keeps a line she put off
+ * for one more turn only when it names one, so an order ("go get more wood,
+ * like 10 more") is not lost behind her own next step, while a question she
+ * already answered in words ("do u like caves") is not asked of her again.
+ * @param {string} line
+ * @param {{ itemsByName?: Record<string, unknown>, blocksByName?: Record<string, unknown> } | null} [registry]
+ * @returns {boolean}
+ */
+export function lineNamesItem(line, registry = null) {
+  const words = String(line ?? '').toLowerCase().match(/[a-z]+/g) ?? []
+  if (!words.length) return false
+  const loose = new Set(LOOSE_TERMS)
+  const known = (id) => !!(registry?.itemsByName?.[id] || registry?.blocksByName?.[id])
+  for (let i = 0; i < words.length; i++) {
+    for (const w of stems(words[i])) {
+      if (loose.has(w) || ITEM_ALIASES[w] || known(w)) return true
+    }
+    if (i + 1 < words.length) {
+      for (const w of stems(words[i + 1])) if (known(`${words[i]}_${w}`)) return true
+    }
+  }
+  return false
 }

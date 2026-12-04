@@ -551,6 +551,10 @@ const STATIONARY_ACTIONS = new Set(['unfollow', 'look', 'equip', 'consumeItem', 
 // 261018 (pass 15): how long the stay note rides the snapshot after she
 // stopped in answer to the player.
 const STAY_NOTE_MS = 180_000
+// 261204 (pass 75): the same note after she walked over to the player on
+// their line (stayNote.came). Shorter: it covers the turns right after she
+// gets there, when the idle tick used to pick her own goal back up.
+const CAME_NOTE_MS = 90_000
 // 261017 (pass 14): how many player lines a completion turn brings back.
 const DEFERRED_REPLY_MAX = 3
 const BYTE_WARN_THRESHOLD = 100 * 1024  // Q3 sanity assert per Loop
@@ -1378,7 +1382,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   // arrived the arrival note says it once; the line staying on after it made
   // her hand over logs the player had called off during the walk.
   function deliveryNoteText() {
-    if (!openAsks.length || stayNote) return ''
+    if (!openAsks.length || (stayNote && !stayNote.came)) return ''
     const cur = inflight.current()
     if (!cur || !walksOrFollowsOwner(cur.name, cur.args)) return ''
     const asks = carriedAsks({ deliveringOnly: true })
@@ -1497,7 +1501,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       if (answering) continue
       // 261023 (pass 25b): not while she holds on the player's word, and not
       // for a passive companion, who works a task only while on it.
-      if (!stayNote && (config?.persona?.proactiveness ?? 1) !== 0 && taskNotStarted(t) && ((lastActionStartAt ?? -Infinity) > setAt || (lastActionEndAt ?? -Infinity) > setAt)) {
+      if (!(stayNote && !stayNote.came) && (config?.persona?.proactiveness ?? 1) !== 0 && taskNotStarted(t) && ((lastActionStartAt ?? -Infinity) > setAt || (lastActionEndAt ?? -Infinity) > setAt)) {
         out.push(NUDGES.taskNotStarted({ task: t.text, who }))
       }
       const since = heard.filter((l) => fromPlayer(l) && l.at > setAt && l.at <= saidAt)
@@ -1540,8 +1544,10 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   const stayNoteText = () => {
     if (!stayNote) return ''
     const ms = Date.now() - stayNote.at
-    if (ms >= STAY_NOTE_MS) { stayNote = null; return '' }
-    return NUDGES.stayNote({ who: stayNote.who, line: stayNote.line, secs: Math.max(1, Math.round(ms / 1000)) })
+    if (ms >= (stayNote.came ? CAME_NOTE_MS : STAY_NOTE_MS)) { stayNote = null; return '' }
+    const secs = Math.max(1, Math.round(ms / 1000))
+    if (stayNote.came) return NUDGES.cameNote({ who: stayNote.who, line: stayNote.line, secs })
+    return NUDGES.stayNote({ who: stayNote.who, line: stayNote.line, secs })
   }
   // 261112 (pass 53): the player's lines she answered in words while an
   // action ran (loop._replyDeferred), kept past the completion turn that
@@ -1572,7 +1578,12 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     const lines = deferredLines.filter((d) => !shown.includes(d.line))
     if (!lines.length) return ''
     const who = config?.player_display_name || config?.player_username || null
-    return NUDGES.deferredNote({ who, lines: lines.map((d) => d.line) })
+    const after = lines.filter((d) => d.afterWork)
+    const before = lines.filter((d) => !d.afterWork)
+    return [
+      before.length ? NUDGES.deferredNote({ who, lines: before.map((d) => d.line) }) : '',
+      after.length ? NUDGES.deferredAfterWork({ who, lines: after.map((d) => d.line), work: after[after.length - 1].afterWork }) : '',
+    ].filter(Boolean).join('\n')
   }
   // 17-04 (D-08): node ids whose known-good `procedure` has already been written
   // to per-world memory this session — dedupes the procedural write-back so a
@@ -3187,9 +3198,31 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
           deferredCarry = { ...deferredCarry, viaWalk: true, at: Date.now() }
           logger.info?.(`[sei/orch] deferred lines carried on ${name}: ${deferredCarry.lines.length}`)
         }
-      } else if (deferredLines.length) {
-        logger.info?.(`[sei/orch] deferred lines cleared: she started ${name}`)
-        deferredLines = []
+      } else {
+        // Lines kept past her own work in this same turn stay (a craft and
+        // its placeBlock in one batch are one piece of work).
+        const turnTag = `${currentLoop?.id ?? ''}:${currentLoop?.iterationCount ?? ''}`
+        if (deferredLines.length) {
+          const sameTurn = deferredLines.filter((d) => d.afterWork && d.turn === turnTag)
+          if (sameTurn.length < deferredLines.length) logger.info?.(`[sei/orch] deferred lines cleared: she started ${name}`)
+          deferredLines = sameTurn
+        }
+        // 261204 (pass 75): the completion turn that brought the lines back
+        // went to her own work instead. A line that names something to get
+        // or make (caps.namesItem) gets one more look, on the turns after
+        // this work while nothing runs (NUDGES.deferredAfterWork); the next
+        // other work ends it. In work_session-02 of the 12-04 scorecard "go
+        // get more wood, like 10 more" was answered "ten more logs after
+        // this, promise. stone pickaxe first", the completion turn crafted
+        // the pickaxe, and the order was gone: the next turn read only the
+        // `next:` furnace line and she mined stone.
+        if (carryLive && typeof caps.namesItem === 'function') {
+          const kept = deferredCarry.lines.filter((l) => { try { return !!caps.namesItem(l) } catch { return false } })
+          if (kept.length) {
+            deferredLines = kept.map((line) => ({ line, at: Date.now(), afterWork: name, turn: turnTag }))
+            logger.info?.(`[sei/orch] deferred lines kept one more turn past her own ${name}: ${kept.length}`)
+          }
+        }
       }
       if (!(walksOrFollowsOwner(name, args) && carryLive)) deferredCarry = null
     }
@@ -3969,7 +4002,8 @@ function maybeWarnByteCap(loop, warned) {
           frontierText: progFrontierText,
           sessionStartMs: sessionStartedAt,
           // 261018 (pass 16): she stopped on the player's word (stay note).
-          goalsOnHold: !!stayNote,
+          // 261204 (pass 75): after she came over, only her own goals wait.
+          goalsOnHold: stayNote ? (stayNote.came ? 'own' : true) : false,
           // 261022 (pass 22): tasks she stopped on the player's word.
           heldTask: heldTaskOfLine,
           lineNotStarted: goalLineNotStarted,
@@ -6189,12 +6223,24 @@ function maybeWarnByteCap(loop, warned) {
         // note. In work_session-01 she reached them and set off on a new
         // mining trip a second later.
         const stopToPlayer = hasStop && !setsGoal && actingTools.length > 0 && actingTools.every(walksToOwner)
-        const newWork = !stopToPlayer && (actingTools.some(u => !STATIONARY_ACTIONS.has(u.name)) || setsGoal)
+        // 261204 (pass 75): a line answered with only a walk over to the
+        // player ("actually forget the logs, just meet me over here" -> goTo
+        // them) leaves the same note, worded for coming over (`came`). In
+        // errands-01 of the 12-04 scorecard she reached them, and the idle
+        // tick six seconds later set a furnace goal of her own and left for
+        // stone. A stop with it keeps the stop note above.
+        const cameToPlayer = !hasStop && !stopBefore && !setsGoal && actingTools.length > 0 && actingTools.every(walksToOwner)
+        const newWork = !stopToPlayer && !cameToPlayer && (actingTools.some(u => !STATIONARY_ACTIONS.has(u.name)) || setsGoal)
         // 261024 (pass 26): a stop that gets the call after it sets the note
         // only if that call starts nothing either (stopBefore).
         if (newWork) {
           if (stayNote) logger.info?.(`[sei/orch] stay note cleared: new work from the player's line (loop=${loop.id})`)
           stayNote = null
+        } else if (cameToPlayer) {
+          if (!loop._groupVoiceLine) {
+            stayNote = { at: Date.now(), who: loop._lastPlayerLine.who ?? null, line, came: true }
+            logger.info?.(`[sei/orch] stay note set: she walked over to the player on their line (loop=${loop.id})`)
+          }
         } else if (stopContinues) {
           // decided on the next call
         } else if ((hasStop || calledUnfollow || stopBefore) && !loop._groupVoiceLine) {
@@ -6322,6 +6368,22 @@ function maybeWarnByteCap(loop, warned) {
         const text = loop._lastPlayerLine.text
         const prev = Array.isArray(loop._replyDeferred) ? loop._replyDeferred : []
         if (!prev.includes(text)) loop._replyDeferred = [...prev, text].slice(-DEFERRED_REPLY_MAX)
+        // 261204 (pass 75): an ask the running action already works on
+        // ("can you get some wood? like 6 logs" while she digs oak_log),
+        // answered in words, is an open ask like one answered with the
+        // action itself, so the walk back and its arrival turn name the logs
+        // (deliveryNoteText, arrivalAskText). In work_session-02 of the 12-04
+        // scorecard nothing held it: the arrival turn read only "reached
+        // Alex" and the `next:` table line, and she said "here, six logs"
+        // while crafting them into a table. Only when their line names what
+        // that action brings in (namedItemsOf).
+        const running = loop.inFlight ?? inflight.current()
+        if (running?.name) {
+          const runArgs = running.input ?? running.args
+          if (namedItemsOf(text, workItemsOf(running.name, runArgs)).length) {
+            noteOpenAsk(text, loop._lastPlayerLine.who, [{ name: running.name, input: runArgs }], loop.id, null)
+          }
+        }
       }
 
       if ((hasStop || unheededPlayerStop) && newSuspendingTools.length === 0) {

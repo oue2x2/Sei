@@ -202,6 +202,27 @@ ends at it lay past the player, out of reach, while the result said
 gather_coal_give, give_far, dig_coal_cube, gather_coal_cube,
 gather_stone_outcrop); micro bench `gather_coal`.
 
+**Her own state in what she says (261204, pass 75).** (1) Counts: her old
+lines ("still standing with six logs") stay in the transcript, and craft's
+result never said what it consumed, so she quoted stale counts. Craft
+results now end with ", used up 1 oak_log" (`usedNote`, craft.js), and the
+hand-over ledger closes with `COUNTS_NOW` (sessionEvents.js). (2) An order
+answered in words while the running action already serves it ("can you get
+some wood? like 6 logs" during a log dig) was never an open ask, because
+`noteOpenAsk` only ran for newly started tools; the walk back then said
+nothing about handing over. The `_replyDeferred` push now records it as an
+open ask when the line names the running action's work items. (3) A
+deferred line was shown on one completion turn only; if that turn started
+her own work it was gone ("ten more logs after this" then never). A line
+that names an item (`caps.namesItem`, `lineNamesItem` in workItems.js) gets
+one more turn past her own work (`NUDGES.deferredAfterWork`). (4) A line
+answered by walking to the player ("just meet me over here") set no stay
+note, so the idle tick after arrival set off on her own goal. It now sets a
+90s came note (`NUDGES.cameNote`, `stayNote.came`) that holds her own goals
+only (`goalsOnHold: 'own'`). give's description says to keep back what a
+craft still needs; craft's not-enough note points at matching drops within
+8m (`groundPartsNote`). Tests: `qualityPass75.test.js`, craft.test.js.
+
 **Event-sourced FSM.** `src/bot/brain/fsm.js` is a priority queue with a
 single-flight dispatcher and one `AbortController`:
 

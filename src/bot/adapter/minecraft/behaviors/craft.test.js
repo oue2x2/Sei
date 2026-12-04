@@ -99,14 +99,14 @@ describe('craftAction', () => {
     // you have"; now the planks are made on the way.
     const bot = makeBot({ items: [{ name: 'oak_planks', count: 2 }, { name: 'oak_log', count: 6 }] })
     const res = await craftAction({ item: 'crafting_table' }, bot, {})
-    expect(res).toBe('crafted 1 crafting_table, made 4 oak_planks for it first; it is in your inventory, not placed yet (placeBlock crafting_table to put it down; it is down once that result says placed)')
+    expect(res).toBe('crafted 1 crafting_table, made 4 oak_planks for it first, used up 1 oak_log; it is in your inventory, not placed yet (placeBlock crafting_table to put it down; it is down once that result says placed)')
     expect(bot.craft).toHaveBeenCalledTimes(2)
   })
 
   it('makes planks AND sticks for a pickaxe from logs alone (261011)', async () => {
     const bot = makeBot({ items: [{ name: 'oak_log', count: 2 }], table: { name: 'crafting_table' } })
     const res = await craftAction({ item: 'wooden_pickaxe' }, bot, {})
-    expect(res).toMatch(/^crafted 1 wooden_pickaxe, made .*oak_planks.*stick.* for it first$/)
+    expect(res).toMatch(/^crafted 1 wooden_pickaxe, made .*oak_planks.*stick.* for it first, used up 2 oak_log$/)
     const names = bot.inventory.items().map((i) => i.name)
     expect(names).toContain('wooden_pickaxe')
     expect(names).not.toContain('cherry_planks')
@@ -143,7 +143,7 @@ describe('craftAction', () => {
     const res = await craftAction({ item: 'chest', count: 1 }, bot, {})
     expect(placeBlockAction).toHaveBeenCalledWith({ block: 'crafting_table' }, bot, {})
     expect(goTo).not.toHaveBeenCalled()
-    expect(res).toMatch(/^crafted 1 chest; put down your crafting_table at 1,64,0 to craft at/)
+    expect(res).toMatch(/^crafted 1 chest, used up 8 oak_planks; put down your crafting_table at 1,64,0 to craft at/)
   })
 
   it('puts the carried table down rather than walking to a far one (261108)', async () => {
@@ -156,7 +156,7 @@ describe('craftAction', () => {
     })
     const res = await craftAction({ item: 'chest', count: 1 }, bot, {})
     expect(goTo).not.toHaveBeenCalled()
-    expect(res).toMatch(/^crafted 1 chest; put down your crafting_table/)
+    expect(res).toMatch(/^crafted 1 chest, used up 8 oak_planks; put down your crafting_table/)
   })
 
   it('still walks to a table a few steps away when carrying one (261108)', async () => {
@@ -166,7 +166,7 @@ describe('craftAction', () => {
     const res = await craftAction({ item: 'chest', count: 1 }, bot, {})
     expect(goTo).toHaveBeenCalledTimes(1)
     expect(placeBlockAction).not.toHaveBeenCalled()
-    expect(res).toMatch(/^crafted 1 chest; it is in your inventory/)
+    expect(res).toMatch(/^crafted 1 chest, used up 8 oak_planks; it is in your inventory/)
   })
 
   it('says so when the carried table cannot be put down (261108)', async () => {
@@ -205,7 +205,7 @@ describe('craftAction', () => {
     goTo.mockImplementationOnce(async () => { walked = true; return 'reached' })
     const res = await craftAction({ item: 'chest', count: 1 }, bot, {})
     expect(goTo).toHaveBeenCalledWith(bot, 8, 64, 0, 2, expect.any(Number), undefined, { reach: 3.5 })
-    expect(res).toBe('crafted 1 chest; it is in your inventory, not placed yet (placeBlock chest to put it down; it is down once that result says placed)')
+    expect(res).toBe('crafted 1 chest, used up 8 oak_planks; it is in your inventory, not placed yet (placeBlock chest to put it down; it is down once that result says placed)')
   })
 })
 
@@ -219,13 +219,13 @@ describe('craft with a copy already in the bag (261025)', () => {
   it('makes the sticks it needs for a second pickaxe', async () => {
     const bot = makeBot({ items: bag({ oak_planks: 3, oak_log: 3, wooden_pickaxe: 1 }), table: T })
     const res = await craftAction({ item: 'wooden_pickaxe', count: 1 }, bot, {})
-    expect(res).toBe('crafted 1 wooden_pickaxe, made 4 oak_planks, 4 stick for it first')
+    expect(res).toBe('crafted 1 wooden_pickaxe, made 4 oak_planks, 4 stick for it first, used up 1 oak_planks and 1 oak_log')
   })
 
   it('makes the planks it needs for a second pickaxe', async () => {
     const bot = makeBot({ items: bag({ stick: 4, oak_log: 9, oak_planks: 1, wooden_pickaxe: 1 }), table: T })
     const res = await craftAction({ item: 'wooden_pickaxe', count: 1 }, bot, {})
-    expect(res).toBe('crafted 1 wooden_pickaxe, made 4 oak_planks for it first')
+    expect(res).toBe('crafted 1 wooden_pickaxe, made 4 oak_planks for it first, used up 2 stick and 1 oak_log')
   })
 })
 
@@ -249,5 +249,39 @@ describe('placeNote (261011)', () => {
     expect(placeNote('red_bed')).toContain('placeBlock red_bed')
     expect(placeNote('oak_planks')).toBe('')
     expect(placeNote('stone_pickaxe')).toBe('')
+  })
+})
+
+describe('what a craft used up, and parts on the ground (261204, pass 75)', () => {
+  const drop = (id, name, count, position) => ({ id, name: 'item', position, getDroppedItem: () => ({ name, count }) })
+
+  it('names the logs a table took, before the first ";" the transcript keeps', async () => {
+    const bot = makeBot({ items: [{ name: 'oak_log', count: 6 }] })
+    const res = await craftAction({ item: 'crafting_table' }, bot, {})
+    expect(res.split(';')[0]).toBe('crafted 1 crafting_table, made 4 oak_planks for it first, used up 1 oak_log')
+  })
+
+  it('says nothing about used items when the bag did not change (no live craft)', async () => {
+    const bot = makeBot({ items: [{ name: 'oak_log', count: 4 }], craft: vi.fn(async () => {}) })
+    expect(await craftAction({ item: 'oak_planks', count: 4 }, bot, {})).toBe('crafted 4 oak_planks')
+  })
+
+  it('a refused table points at logs lying near her', async () => {
+    const bot = makeBot({ items: [{ name: 'oak_planks', count: 3 }] })
+    bot.entities = {
+      7: drop(7, 'oak_log', 2, { x: 2.5, y: 64, z: 1 }),
+      8: drop(8, 'cobblestone', 5, { x: 1, y: 64, z: 0 }),
+      9: drop(9, 'oak_log', 9, { x: 30, y: 64, z: 0 }),
+    }
+    const res = await craftAction({ item: 'crafting_table' }, bot, {})
+    expect(res).toBe('not enough materials to craft crafting_table: it takes 4 oak_planks (you have 3, 1 more to get). 2 oak_log lie on the ground within 3 blocks of you: pickup collects them, then craft again')
+  })
+
+  it('leaves out what she tossed to the player herself', async () => {
+    const bot = makeBot({ items: [{ name: 'oak_planks', count: 3 }] })
+    bot.entities = { 7: drop(7, 'oak_log', 1, { x: 2, y: 64, z: 0 }) }
+    bot._seiGivenDrops = [{ ts: Date.now(), item: 'oak_log', ids: new Set([7]) }]
+    const res = await craftAction({ item: 'crafting_table' }, bot, {})
+    expect(res).toBe('not enough materials to craft crafting_table: it takes 4 oak_planks (you have 3, 1 more to get)')
   })
 })

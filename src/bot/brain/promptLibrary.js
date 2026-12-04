@@ -302,10 +302,10 @@ export const ACTION_DESCRIPTIONS = {
     'Drop `count` of an item on the ground where you stand. To hand something to the player, use give instead.',
 
   give:
-    'Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn.',
+    'Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn. Keep back what you still need for something you are making, for them or for your goal (a crafting_table takes 1 log), unless they ask for all of it.',
 
   pickup:
-    'Walk over dropped items near you so they land in your inventory: `{item?:"<id>", maxDistance?:1-32}` (default 16). Without `item` it collects every drop in range, closest first. The result lists what actually reached your inventory. Use it to get your things back after you die or to collect mob drops.',
+    'Walk over dropped items near you so they land in your inventory: `{item?:"<id>", maxDistance?:1-32}` (default 16). Without `item` it collects every drop in range, closest first. The result lists what actually reached your inventory. Use it to get your things back after you die, to collect mob drops, and to take what the player tossed you, which can land a few blocks past you: pick it up before you craft with it.',
 
   activateBlock:
     'Open or toggle a world block — door, gate, trapdoor, lever, button: `{block:"oak_door"}` for the nearest, or aim with a target/coords. Must be within reach. Use it to pass through a closed door or gate. Distinct from activating a HELD item.',
@@ -1221,6 +1221,19 @@ export const NUDGES = {
     return `asked earlier: while you were busy, ${who || 'the player'} said ${said} and you answered without starting anything. If they asked you to do something there and have not called it off, it comes before your own goal: start it now.`
   },
 
+  // 261204 (quality pass 75): the same lines after the completion turn that
+  // brought them back went to her own work (orchestrator deferredLines
+  // `afterWork`, only lines that name something to get or make). In
+  // work_session-02 (12-04 scorecard) "go get more wood, like 10 more" got
+  // "ten more logs after this, promise", the completion turn crafted her
+  // stone pickaxe, and the next turn mined stone for her furnace.
+  deferredAfterWork: ({ who, lines, work }) => {
+    const quoted = (Array.isArray(lines) ? lines : [lines]).map((l) => clipNote(l, 200)).filter(Boolean).map((l) => `"${l}"`)
+    const said = quoted.length > 1 ? `${quoted.slice(0, -1).join(', ')} and then ${quoted[quoted.length - 1]}` : quoted[0]
+    const did = work ? ` and went on with your own ${work}` : ' and went on with your own work'
+    return `asked earlier: while you were busy, ${who || 'the player'} said ${said}. You answered in words${did}. If they asked you to get or make something there that you have not started, and they have not called it off, start it now, before your own goal.`
+  },
+
   // 261031 (quality pass 32): the completion turn of a walk that reached the
   // player, when she acted on a line of theirs since her last hand-over
   // (orchestrator arrivalAskText). Without it the arrival turn carried only
@@ -1262,6 +1275,12 @@ export const NUDGES = {
   // line. She decides from their words whether it was a request to stay; the
   // note keeps that request in front of her on the turns after it, where it
   // used to scroll out of view and her own goal walked her off.
+  // 261204 (quality pass 75): the same after she walked over to the player
+  // on their line (orchestrator stayNote.came). In errands-01 (12-04
+  // scorecard) "actually forget the logs, just meet me over here" got the
+  // walk, and six seconds after she arrived her idle tick set a furnace goal
+  // and left for stone.
+  cameNote: ({ who, line, secs }) => `hold: you went over to ${who || 'the player'} ${secs}s ago in answer to their line "${String(line ?? '').trim().slice(0, 120)}". If they asked you to come to them or meet them, stay with them until they ask you for something else or you are in danger.`,
   stayNote: ({ who, line, secs }) => `hold: you stopped ${secs}s ago in answer to ${who || 'the player'}'s line "${String(line ?? '').trim().slice(0, 120)}". If they asked you to stay or wait there, stay where you are until they ask you for something else or you are in danger.`,
 
   // 261022 (pass 22): snapshot lines for the player's open tasks (orchestrator
@@ -1892,7 +1911,8 @@ const NO_GOALS_AGENTIC = 'No active goals yet. If your persona says you do not s
 // literally "goal + frontier", the only parts that change as the bot plays.
 // `sessionStartMs` (optional) splits off player tasks from earlier sessions.
 // `onHold` (pass 16): she stopped on the player's word, so this session's
-// tasks and her own goals get the on-hold heads.
+// tasks and her own goals get the on-hold heads. 'own' (pass 75): she came
+// over to the player on their word, so only her own goals wait.
 // `gameName` (261020): the goal file is per game, and the header says which,
 // so goals read as this game's and a plan from another game does not.
 // `heldTask` (pass 22): (line) => { who, line } for a task she stopped on
@@ -1917,7 +1937,7 @@ export function renderHeartbeat(proactiveness, goalsText, frontierText = '', { s
     const stopped = thisSession.filter((l) => held(l))
     const earlier = taskLines.filter((l) => isEarlierLine(l, sessionStartMs))
     const parts = []
-    if (current.length) parts.push(`${onHold ? PLAYER_TASKS_ON_HOLD_HEAD : PLAYER_TASKS_HEAD}\n${current.map(mark).join('\n')}`)
+    if (current.length) parts.push(`${onHold === true ? PLAYER_TASKS_ON_HOLD_HEAD : PLAYER_TASKS_HEAD}\n${current.map(mark).join('\n')}`)
     if (stopped.length) parts.push(`${PLAYER_TASKS_HELD_HEAD}\n${stopped.map((l) => `${mark(l)}${heldSuffix(held(l))}`).join('\n')}`)
     if (own.length) parts.push(`${onHold ? OWN_GOALS_ON_HOLD_HEAD : current.length ? OWN_GOALS_AFTER_TASKS_HEAD : OWN_GOALS_HEAD}\n${own.map(mark).join('\n')}`)
     else if (!current.length && !stopped.length) parts.push(lvl === 2 ? NO_GOALS_AGENTIC : 'No active goals right now.')
