@@ -182,6 +182,25 @@ describe('backseat turn claim (261010)', () => {
     expect(h.calls).toEqual(['user', 'screen']);
   });
 
+  // 261204: the mic splits a sentence at a pause; the second half used to be
+  // dropped as equal priority, never saved and never answered.
+  it('a newer player line takes over from an older one still being answered', async () => {
+    await startBackseat(CH, 'window:1:0', 'Game', 'voice');
+    hold();
+    const first = tick('user', 'so');
+    await flush();
+    const second = tick('user', 'what do I do here');
+    await flush();
+    h.appendGate!.release();
+    expect(await first).toBe('aborted');
+    expect(await second).toBe('spoke');
+    await flush();
+    // Both halves are in the thread, and only the newer one ran a turn.
+    expect(h.appended).toEqual(expect.arrayContaining(['user:so', 'user:what do I do here']));
+    expect(h.calls).toEqual(['user']);
+    expect(h.said).toEqual(['user line']);
+  });
+
   // 261010: the staleness gate's input and the TTS prewarm.
   it('tags lines she said on her own with their frame time, never a reply, and prewarms TTS', async () => {
     await startBackseat(CH, 'window:1:0', 'Game', 'voice');

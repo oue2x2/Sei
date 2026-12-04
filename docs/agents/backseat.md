@@ -774,6 +774,38 @@ The design and its measurements are committed at
     open product call. Alarm lines were also an excited-tone source, and fewer
     of them now reach TTS.
 
+- **The player's words go first (261204, branch
+  fix/backseat-speech-priority).** In-app feedback (Resident Evil 2, on a
+  call): she kept talking about the game when the player spoke to her.
+  `user` already preempted an in-flight look in main, but four gaps let a
+  screen line land ahead of the answer:
+  - A screen line already generated, in transit or queued when the player
+    spoke still played first (the user tick reaches main only after the
+    grid and the bounded STT flush). The staleness gate now also drops a
+    line whose frame is older than the player's newest line
+    (`createStaleGate` `userSpokeAt`, fed by `CaptureHandle.lastUserLineAt`,
+    stamped at `sendUserTick` entry, typed or spoken), at arrival and at the
+    playhead. The clip already playing finishes.
+  - A look could start while the player was mid-sentence. The mic's voice
+    activity (`setPlayerSpeaking`, `playerFloor.ts`, pure + tested) now
+    skips an idle look, drops a gain jolt and defers a switch while they
+    talk and for 2 s after (`PLAYER_HOLD_TAIL_MS`). Capped at 10 s of one
+    stretch (`PLAYER_HOLD_MAX_MS`) so a mic hearing the game on speakers
+    cannot mute her. A switch the player has spoken since is not remarked on.
+  - A second user tick while the first was still being answered was DROPPED
+    as equal priority: never saved, never answered (the mic splits a
+    sentence at a pause). A newer user line now preempts an older user turn;
+    the older line is already in the transcript.
+  - Group calls: every screen line opened the director's reaction chain, so
+    each look started a run of screenless replies from the other companions.
+    Screen lines (`ambientCapturedAt`) are now mirrored to the room but open
+    no chain (`lineOpensChain`); answers chain as before.
+  Analytics: `reply_latency` (surface voice) now has `path: 'backseat'` for
+  an utterance answered by the sharer, and her screen lines no longer stop
+  or time that clock (they used to count as the reply). No llm_* phases on
+  that path (backseat lines carry no `replyTiming`). The look rate, the
+  always-speaks rule and the prompts are unchanged.
+
 **Extracted:** the screen-watching half is mirrored as a public standalone repo
 at `sei-studio/backseat` (AGPL-3.0) with a plain-language architecture README.
 Changes here should be mirrored there when the design moves.
