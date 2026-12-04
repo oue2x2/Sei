@@ -19,7 +19,12 @@
  * whole surface.
  */
 import { app } from 'electron';
+import { markStartup } from './startupMarks';
 import { remoteDebuggingVerdict } from './remoteDebugPolicy';
+
+// 261204 (T623): the first entry module body to run, so this splits
+// boot_entry into the static graph load and the side-effect modules after it.
+markStartup('entry_graph_loaded');
 
 const verdict = remoteDebuggingVerdict({
   argv: process.argv,

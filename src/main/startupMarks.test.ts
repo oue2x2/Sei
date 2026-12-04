@@ -98,3 +98,31 @@ describe('bootstrap pre-window path (261201 launch speed)', () => {
     expect(code).toContain("markStartup('window_create_start');");
   });
 });
+
+describe('main static import graph (261204 launch speed, T623)', () => {
+  // Electron holds `ready` until the ESM entry's top-level await (the app
+  // import) settles, so every static import of boot.ts and index.ts loads in
+  // front of the window. These two are only needed later.
+  const staticImports = (file: string) =>
+    readFileSync(resolve(__dirname, file), 'utf-8')
+      .split('\n')
+      .filter((l) => /^import\s(?!type\b)/.test(l) || /^\s*}\s*from\s/.test(l) || /^import\s+'/.test(l))
+      .join('\n');
+
+  it('boot.ts loads the safe-mode screen only in safe mode', () => {
+    expect(staticImports('boot.ts')).not.toMatch(/safeMode\//);
+    expect(readFileSync(resolve(__dirname, 'boot.ts'), 'utf-8')).toContain("import('./safeMode/safeModeWindow')");
+  });
+
+  it('analytics.ts loads posthog-node inside init, not statically', () => {
+    const src = readFileSync(resolve(__dirname, 'analytics.ts'), 'utf-8');
+    expect(src).not.toMatch(/^import\s+\{[^}]*\bPostHog\b[^}]*\}\s+from\s+'posthog-node'/m);
+    expect(src).toContain("await import('posthog-node')");
+  });
+
+  it('remoteDebugGuard.ts stamps entry_graph_loaded before its own work', () => {
+    const src = readFileSync(resolve(__dirname, 'remoteDebugGuard.ts'), 'utf-8');
+    expect(src.indexOf("markStartup('entry_graph_loaded')")).toBeGreaterThan(0);
+    expect(src.indexOf("markStartup('entry_graph_loaded')")).toBeLessThan(src.indexOf('remoteDebuggingVerdict({'));
+  });
+});

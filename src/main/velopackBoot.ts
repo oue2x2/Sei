@@ -28,6 +28,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { bundleRequire } from './bundleRequire';
+import { markStartup } from './startupMarks';
 import { isSeilinkHostLaunch } from './seilink/host/hostArgs';
 import { removeLoginValueForUninstall } from './seilink/loginItemUninstall';
 import {
@@ -284,6 +285,7 @@ function clearLeftoverRelaunch(file: string): void {
 if (process.platform === 'win32' && app.isPackaged && !isSeilinkHostLaunch(process.argv)) {
   try {
     mod = bundleRequire()('velopack') as VelopackModule;
+    markStartup('velopack_loaded');
     const builder = mod.VelopackApp.build();
     // trace and debug carry hex dumps of every HTTP exchange.
     builder.setLogger((level, msg) => {
@@ -303,6 +305,7 @@ if (process.platform === 'win32' && app.isPackaged && !isSeilinkHostLaunch(proce
     });
     builder.setAutoApplyOnStartup(false);
     builder.run();
+    markStartup('velopack_run');
     // run() returned, so this is a normal launch (hooks exit inside run()).
     // An UpdateManager only constructs when a Velopack locator exists, i.e.
     // this copy was installed by Velopack's Setup.exe.
@@ -316,6 +319,7 @@ if (process.platform === 'win32' && app.isPackaged && !isSeilinkHostLaunch(proce
     paths = installed ? velopackPathsFor(process.execPath) : null;
     ciMark('boot', { velopackInstalled: installed, restartedVersion, firstRunVersion, argv: process.argv.slice(1) });
     if (paths && restartedVersion === null) leaveIfApplying(paths);
+    markStartup('velopack_boot_done');
   } catch (err) {
     velopackLog(`velopack boot failed: ${(err as Error).message}`);
     loadError = `module: ${(err as Error)?.message ?? err}`;

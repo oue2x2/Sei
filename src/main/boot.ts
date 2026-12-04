@@ -64,7 +64,6 @@ import {
 } from './updater';
 import { applyPendingAtLaunch } from './velopackUpdater';
 import { handOffRepairAtLaunch, initVelopackRepair, scheduleVelopackRepair } from './velopackRepair';
-import { openSafeModeWindow, safeModeWindow } from './safeMode/safeModeWindow';
 import { IpcChannel } from '../shared/ipc';
 import { isSeilinkHostLaunch } from './seilink/host/hostArgs';
 import { deferUntilRendererReady, type DeferredBackend } from './updaterDefer';
@@ -138,7 +137,6 @@ async function start(): Promise<void> {
   // count this launch's updater signals. Exits when a repair is installing.
   initVelopackRepair({ safeMode: boot.mode === 'safe' });
 
-  setSafeWindowGetter(safeModeWindow);
   // A failed start (bootstrap threw, the renderer died or never loaded)
   // starts Sei again in a fresh process; the boot guard then picks normal or
   // safe mode from the count. Safe mode never shares a process with the app
@@ -277,6 +275,13 @@ function scheduleRepair(): void {
 function startSafeMode(reason: SafeModeReason): void {
   log(`safe mode (${reason})`);
   app.on('window-all-closed', () => app.quit());
+  // 261204 (T623): the safe-mode screen (safeMode/, page copy in five
+  // languages) is only ever needed here, so it loads here instead of in the
+  // entry's static graph, which every normal launch evaluates before
+  // boot_entry. Started now so it loads while Electron gets ready; a failed
+  // load still leaves the updater running below.
+  const safeModeScreen = import('./safeMode/safeModeWindow');
+  safeModeScreen.catch(() => {});
   void app.whenReady().then(async () => {
     // Windows Velopack: a staged update that never got applied is applied
     // now instead, exactly as a normal start would.
@@ -293,6 +298,9 @@ function startSafeMode(reason: SafeModeReason): void {
     }
     scheduleRepair();
     try {
+      const { openSafeModeWindow, safeModeWindow } = await safeModeScreen;
+      // The updater talks to the safe-mode screen once it is up (bootContext updaterWindow).
+      setSafeWindowGetter(safeModeWindow);
       await openSafeModeWindow(reason);
     } catch (err) {
       log(`safe-mode window failed (${(err as Error)?.name ?? 'Error'})`);
