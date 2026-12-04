@@ -853,6 +853,8 @@ async function prepareChatTurn(
     // 261020: every chat and voice turn offers web search (chatTools), so the
     // status block carries the search check too.
     searchGuide: true,
+    // 261204: typed chat only; a call has the voice primer's turn length.
+    lengthGuide: opts.voiceCall !== true,
     // 261024: on a call the clock rides after the last cache breakpoint (see
     // clockNote below), so a minute rollover no longer re-writes the cached
     // transcript.

@@ -223,6 +223,12 @@ export interface BuildSystemArgs {
    */
   searchGuide?: boolean;
   /**
+   * 261204: text chat turns carry CHAT_LENGTH_CHECK in the status block (reply
+   * length follows the moment). Set by chatService for typed chat only; a call
+   * keeps the voice primer's spoken-turn length.
+   */
+  lengthGuide?: boolean;
+  /**
    * 261104 SeiLink: one short line saying where she is ("You're in your
    * bedroom. It's night."), from src/main/seilink/roomContext.ts
    * roomPromptLine. Set by chatService only when she has a room and is not in
@@ -279,6 +285,21 @@ export const CHAT_MEMORY_CHECK =
  * the same turn when you are not sure) took that from about 1 in 10 factual
  * answers to 3 in 160 over five characters (Haiku 5.5, replayed turns).
  */
+/**
+ * 261204: per-turn length check for the text chat. A product call found every
+ * companion (Sui included) answering every message with the same two or three
+ * sentences: CHAT_BASELINE used to say "Keep replies to one or two sentences",
+ * which set one length for every moment. The baseline now says length follows
+ * the moment; this tail line restates it next to the latest message, where it
+ * holds against the transcript's own rhythm. Text chat only (lengthGuide):
+ * calls have the voice primer, game surfaces their own contract.
+ */
+export const CHAT_LENGTH_CHECK =
+  "Length check: look at the player's last message. " +
+  'If it is quick or casual, like a greeting, a reaction, a short update or a goodbye, text back the way people do: a few words, a one-word reaction or a laugh is often the whole reply. Keep it under ten words and end on your own point. ' +
+  'If it asks a real question, give the facts they need in two or three plain sentences. ' +
+  'If they shared something that matters to them, answer the way only you would, with the kind of care your character prompt describes, in a sentence or two.';
+
 export const CHAT_SEARCH_CHECK =
   'Search results: what a search finds is notes for you, written in the style of the pages, not yours. ' +
   'When you answer from them, retell the one or two facts that matter the way you would text a friend, in your usual voice and casing, short. ' +
@@ -510,7 +531,7 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
             'A question like "are you in the game?" or "can you see my world?" is NOT a request to join — just answer it in words; do not launch.'
           : 'World status: no open Minecraft world is detected, the player has none open to LAN yet. ' +
             'If they clearly ask you to play or join right now, you can call launch: you will wait and join on your own as soon as their world opens. ' +
-            'Either way, walk them through opening their world to LAN in your own words. ' +
+            'When they want to play Minecraft, with or without launch, walk them through opening their world to LAN in your own words. ' +
             'You cannot see their screen, so describe the steps, do not quote any status text.') +
         (args.otherWorlds ?? [])
           .map((w) =>
@@ -519,6 +540,7 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
               : `\nWorld status: no open ${w.name} world is detected yet. If they clearly ask you to play ${w.name} right now, you can call launch with game "${w.game}": you will wait and join on your own once their world opens. Ask them to open their world in the game.`,
           )
           .join('') +
+        (args.lengthGuide ? `\n${CHAT_LENGTH_CHECK}` : '') +
         (args.searchGuide ? `\n${CHAT_SEARCH_CHECK}` : '') +
         (args.memoryGuide ? `\n${CHAT_MEMORY_CHECK}` : ''),
   });
