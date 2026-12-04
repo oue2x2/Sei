@@ -27,7 +27,11 @@ export function renderConvo(sess, units) {
     switch (e.kind) {
       case 'player': {
         const u = byT.get(e.t)
+        // The first-contact hello that crossed a greeting U1 is before
+        // session_start, so the timeline drops it; show it as the reply.
+        for (const h of u?.hello || []) if (h.t < sess.start) out.push(`${fmtT(h.t, sess.start)} ${sess.companion} says: ${h.text}`)
         out.push(`${ts} [${u?.id ?? '?'}] ${sess.playerName}: ${e.text}   (${NEEDS_TEXT[u?.needs] ?? ''})`)
+        if (u?.hello?.length) out.push(`${ts}   (${sess.companion}'s first-contact hello just above crossed this greeting in chat; it counts as the reply to ${u.id})`)
         break
       }
       case 'line': out.push(`${ts} ${sess.companion} says: ${e.text}`); break
