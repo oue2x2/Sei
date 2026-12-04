@@ -579,6 +579,42 @@ describe('shelterAction: digs in when short of blocks (261128, pass 67)', () => 
     expect(res).toContain('You are outside, on top of it.')
   })
 
+  // 261204 (quality pass 74): combat_night 12-04, 2 of 2 sessions: the
+  // shelter was centered on the scared player's rounded snapshot position,
+  // the dug column was the one beside them, and she roofed herself in alone.
+  it('with the player by her and no size, digs a 2x2 where they really stand and both go in', async () => {
+    const w = pitWorld({ me: { x: 3.5, z: 0.5 }, alex: { x: -0.4, z: 0.6 } })
+    // Snapshot said Alex @0,64,1 (rounded); Alex's block is -1,64,0.
+    const walk = vi.fn(async (bot, x, y, z) => { bot.entity.position = { x: x + 0.5, y, z: z + 0.5 }; return 'reached' })
+    const res = await shelterAction({ center: { x: 0, y: 64, z: 1 } }, w.bot, {}, { digPit: w.digPit, digBlock: w.digBlock, goTo: walk })
+    expect(walk).toHaveBeenCalledTimes(1)
+    const [, wx, , wz] = walk.mock.calls[0]
+    expect([wx, wz]).not.toEqual([-1, 0])
+    expect(wx === -1 || wx === 0).toBe(true)
+    expect(wz === 0 || wz === 1).toBe(true)
+    expect(w.digPit).toHaveBeenCalledTimes(12)
+    expect(res).toMatch(/^dug in: a 4x4 pit shelter/)
+    expect(res).toContain('Inside: you and Alex,')
+    expect(res).toContain('room for two')
+  })
+
+  it('with no center, goes to the player near her', async () => {
+    const w = pitWorld({ me: { x: 3.5, z: 0.5 }, alex: { x: 0.5, z: 0.5 } })
+    const walk = vi.fn(async (bot, x, y, z) => { bot.entity.position = { x: x + 0.5, y, z: z + 0.5 }; return 'reached' })
+    const res = await shelterAction({}, w.bot, {}, { digPit: w.digPit, digBlock: w.digBlock, goTo: walk })
+    expect(res).toContain('Inside: you and Alex,')
+  })
+
+  it('does not dig a pit for herself alone while the player stands by in the open', async () => {
+    const w = pitWorld({ me: { x: 0.5, z: 0.5 }, alex: { x: 3.5, z: 0.5 } })
+    const res = await shelterAction({ size: 3 }, w.bot, {}, { digPit: w.digPit, digBlock: w.digBlock })
+    expect(w.digPit).not.toHaveBeenCalled()
+    expect(buildAction).not.toHaveBeenCalled()
+    expect(res).toMatch(/^no shelter dug: Alex is 3 blocks from you/)
+    expect(res).toContain("Call shelter with Alex's position (3,64,0) as center and no size")
+    expect(res).not.toContain('\u2014')
+  })
+
   it('waits for her to drop out of the roof cell before roofing (live 261128)', async () => {
     const w = pitWorld()
     let n = 0

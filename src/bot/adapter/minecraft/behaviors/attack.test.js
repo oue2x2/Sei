@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import { Vec3 } from 'vec3'
-import { weakWeaponNote, attackEntityAction, goneResult, CRITICAL_HP, continueAttack, fightHealthNote, attackRunState, attackInFlightSuffix, withAttackRunState } from './attack.js'
+import { weakWeaponNote, weaponOnGround, attackEntityAction, goneResult, CRITICAL_HP, continueAttack, fightHealthNote, attackRunState, attackInFlightSuffix, withAttackRunState } from './attack.js'
 import { DEFEND_ADDENDUM } from '../../../brain/promptLibrary.js'
 
 function makeBot({ held = null, items = [] } = {}) {
@@ -563,5 +563,41 @@ describe('attackEntity keeps a fight near the player (261126)', () => {
       await attackEntityAction({ entity: 'zombie', times: 4, timeout_ms: 800 }, bot, {})
       expect(text).toBe(', back by Alex, waiting for the zombie to come within 12 blocks of them again, then it fights it there.')
     } finally { bot.stopSim() }
+  })
+  // 261204 (quality pass 74): combat_night 12-04, she chased a drowned she
+  // never reached while a zombie killed the player beside her.
+  it('leaves a mob she is chasing for one that reaches the player', async () => {
+    const bot = guardBot({ name: 'drowned', mob: 'flee' })
+    const zombie = { id: 9, name: 'zombie', type: 'hostile', position: new Vec3(-2, 64, 1), height: 1.95 }
+    setTimeout(() => { bot.entities[9] = zombie }, 300)
+    try {
+      const r = await attackEntityAction({ entity: 'drowned', times: 2, timeout_ms: 3000 }, bot, {})
+      expect(r).toMatch(/^left the drowned for the zombie on Alex: /)
+      expect(bot.attack.mock.calls.some(([e]) => e === zombie)).toBe(true)
+      expect(toAlex(bot)).toBeLessThan(5)
+    } finally { bot.stopSim() }
+  })
+
+  it('a far zombie is met by the player, not 20 blocks out', async () => {
+    const bot = guardBot({ name: 'zombie', mobAt: new Vec3(20, 64, 0) })
+    try {
+      await attackEntityAction({ entity: 'zombie', times: 1, timeout_ms: 1500 }, bot, {})
+      expect(bot.attack).not.toHaveBeenCalled()
+      expect(toAlex(bot)).toBeLessThan(4)
+    } finally { bot.stopSim() }
+  })
+})
+
+describe('weaponOnGround (261204, pass 74)', () => {
+  const drop = (id, name, pos) => ({ id, name: 'item', position: pos, getDroppedItem: () => ({ name, count: 1 }) })
+  const bot = (entities) => ({ entity: { position: new Vec3(0, 64, 0) }, entities })
+  it('finds a sword lying close by and skips one a mob stands on or one too far', () => {
+    expect(weaponOnGround(bot({ 1: drop(1, 'stone_sword', new Vec3(7, 64, 0)) }))?.name).toBe('stone_sword')
+    expect(weaponOnGround(bot({ 1: drop(1, 'stone_sword', new Vec3(12, 64, 0)) }))).toBeNull()
+    expect(weaponOnGround(bot({ 1: drop(1, 'bread', new Vec3(2, 64, 0)) }))).toBeNull()
+    expect(weaponOnGround(bot({
+      1: drop(1, 'iron_sword', new Vec3(5, 64, 0)),
+      2: { id: 2, name: 'zombie', type: 'hostile', position: new Vec3(6, 64, 0) },
+    }))).toBeNull()
   })
 })

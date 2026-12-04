@@ -353,6 +353,9 @@ export async function start({ config, adapter, logger = console, onTerminalError
       if (evt && typeof evt === 'object') {
         const l = orchestrator.life
         if (Number.isFinite(l)) evt._life = l
+        // 261204 (pass 74): when it fired, for the orchestrator's check that
+        // a line of hers already followed it (handleDispatch).
+        if (!Number.isFinite(evt._at)) evt._at = Date.now()
       }
       queue.enqueue(attackedPriority(evt), 'sei:attacked', evt)
     },

@@ -680,7 +680,9 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
   // first air layer above the ground there (shelterBaseY).
   const ShelterSchema = z.object({
     center: Vec3Shape.optional(),
-    size: z.number().int().min(3).max(5).default(3),
+    // 261204 (pass 74): no default here; shelterAction picks 4 (room for
+    // two) when a player is with her, else 3.
+    size: z.number().int().min(3).max(5).optional(),
     material: z.string().min(1).default('cobblestone'),
   })
   registry.register('shelter', ShelterSchema, shelterAction)

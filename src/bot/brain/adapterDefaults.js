@@ -48,6 +48,9 @@ export const ADAPTER_DEFAULTS = Object.freeze({
   // 261111 (pass 51): a turn written about a fight that ended while it was
   // being written ({ reason } or null). Default: never.
   staleTurn: () => null,
+  // 261204 (pass 74): whether the mob a hit / defend / heads-up event is
+  // about has died or left her view. Needs entity state; default: never.
+  attackerGone: () => false,
   // The actions whose run IS the answer to being hit: a hit that lands while
   // one runs never tears it down (handlePreempt).
   fightActions: Object.freeze(['attackEntity']),
@@ -133,6 +136,7 @@ export function resolveAdapterCaps(adapter, config) {
     continueRunningAction: pick('continueRunningAction'),
     sameFight: pick('sameFight'),
     staleTurn: pick('staleTurn'),
+    attackerGone: pick('attackerGone'),
     fightActions: new Set(pick('fightActions')),
     handOverResult: pick('handOverResult'),
     handOverDetail: pick('handOverDetail'),

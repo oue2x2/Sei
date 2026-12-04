@@ -140,6 +140,27 @@ describe('adapter.eventAddendum reads the weapon state when the turn is written'
   })
 })
 
+// 261204 (quality pass 74): at critical health the hit and defend texts say
+// to get clear and eat; attackEntity refuses to swing there.
+describe('adapter.eventAddendum reads her health when the turn is written', () => {
+  it('a hit and a threat on the player at 5 hp ask her to get clear, not to attack', async () => {
+    const bot = { chat: vi.fn(), username: 'sei', players: {}, health: 5, inventory: { items: () => [{ name: 'stone_sword', count: 1 }] } }
+    const adapter = createMinecraftAdapter({ bot, config: { adapter: { minecraft: {} } } })
+    const hit = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'hostile_mob' })
+    expect(hit).toContain('you are at 5 health, one or two more hits from dying, so attackEntity will not swing')
+    expect(hit).not.toContain('your reflexes swing back')
+    const threat = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'defend', threat: true, count: 2, ownerLabel: 'Alex', distance: 6, ownerDistance: 3, ownerHp: 14 })
+    expect(threat).toContain('You are at 5 health yourself')
+    expect(threat).toContain('They are at 14 hp.')
+    expect(threat).not.toContain('Call attackEntity on it now')
+    const held = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'defend', ownerLabel: 'Alex', distance: 4, engaged: true })
+    expect(held).toContain('lead Alex away from the mobs')
+    expect(held).not.toMatch(/\{\w+\}/)
+    bot.health = 15
+    expect(adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'hostile_mob' })).toContain('your reflexes swing back')
+  })
+})
+
 // 261128 (quality pass 68): shelter reports its stage on the in_flight line.
 describe('progressActions', () => {
   it('build, gather, shelter and a cuboid dig report progress', () => {
