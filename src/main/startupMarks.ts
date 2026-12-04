@@ -11,6 +11,24 @@
 import { performance } from 'node:perf_hooks';
 
 export type StartupPhase =
+  /**
+   * 261204 (T623): the entry's static module graph (the bundled boot chunks
+   * plus zod and semver) is loaded and linked, and the first entry module body
+   * (remoteDebugGuard.ts) is about to run. Up to here is Electron's own start
+   * plus that load; from here to boot_entry is the side-effect modules below.
+   */
+  | 'entry_graph_loaded'
+  /**
+   * 261204 (T623), packaged Windows only: velopackBoot.ts loaded the velopack
+   * native addon. From entry_graph_loaded is that load.
+   */
+  | 'velopack_loaded'
+  /** 261204 (T623), packaged Windows only: VelopackApp.run() returned (hooks, locator). */
+  | 'velopack_run'
+  /** 261204 (T623), packaged Windows only: velopackBoot.ts finished (UpdateManager probe, apply check). */
+  | 'velopack_boot_done'
+  /** 261204 (T623), packaged Windows only: velopackMigration.ts finished its early boot step. */
+  | 'velopack_migration_done'
   /** boot.ts started evaluating (the entry graph is loaded by then). */
   | 'boot_entry'
   /** boot.ts is about to import the app graph (app.js). */

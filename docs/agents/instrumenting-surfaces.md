@@ -634,7 +634,17 @@ after the main renderer's ready ping, or 20 s after ready at the latest
 (`updaterDefer.ts`, `updater.ts startUpdaterBackend`). Its load is
 `updater_deferred_start` to `updater_deferred_done`, present in an event only
 when it happened before it (in `app_first_view` it means the load landed in
-front of the first view). `app_first_view {view_kind, ms_since_process_start,
+front of the first view). 261204 (T623): `boot_entry` is split.
+`entry_graph_loaded` is stamped by the first entry module body
+(remoteDebugGuard.ts), so up to it is Electron's own start plus loading the
+entry's static graph; packaged Windows adds `velopack_loaded` (the velopack
+native addon), `velopack_run` (`VelopackApp.run()`), `velopack_boot_done`
+(UpdateManager probe, apply check) and `velopack_migration_done` (NSIS ->
+Velopack early boot), all before `boot_entry`. Electron holds `ready` until
+the ESM entry's top-level await (the app import) settles, so moving a module
+from boot.ts's static graph into the app graph only moves the mark: a real
+gain has to leave both graphs (safe-mode screen and posthog-node since
+261204). `app_first_view {view_kind, ms_since_process_start,
 waited_auth_ms, renderer_ms, first_of_process, window_visible, <phase>_ms...}` is the first
 real view after the boot splash (renderer `lib/firstView.ts`, rebuilt in main:
 `view_kind` from a closed list, else `other`; `ms_since_process_start` stamped

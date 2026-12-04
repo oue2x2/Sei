@@ -32,6 +32,7 @@ import path from 'node:path';
 import { ciMark, pidAlive, userDataInstallId, velopackInstalled, velopackLog } from './velopackBoot';
 import { noteNeutralExit } from './bootContext';
 import { bundleRequire } from './bundleRequire';
+import { markStartup } from './startupMarks';
 import { isSeilinkHostLaunch } from './seilink/host/hostArgs';
 import { velopackPathsFor } from './velopackFastApply';
 import { spawnWhenFree } from './velopackSpawnRetry';
@@ -355,6 +356,7 @@ if (active) {
   } catch (err) {
     log(`early boot failed: ${(err as Error).message}`);
   }
+  markStartup('velopack_migration_done');
 }
 
 /* -------------------------------------------------------------------------- */
