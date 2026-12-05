@@ -20,7 +20,7 @@
  *         (LoadingScreen 1.6s floor) + §Interaction Contracts → Theme toggle.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { sei } from './lib/ipcClient';
 import { profileSetUp } from './lib/profileSetUp';
 import { effectiveAvatarMode } from '@shared/characterSchema';
@@ -115,6 +115,7 @@ import { handleScopeEnding, resetAccountScopedState } from './lib/scopeReset';
 import { waitForAuthScope } from './lib/authBoot';
 import { resolveBootRoute } from './lib/bootRoute';
 import { reportFirstView, timeAuthWait } from './lib/firstView';
+import { markRenderer } from './lib/rendererMarks';
 import { BootSplash } from './components/BootSplash';
 import { AuthChoiceScreen } from './screens/AuthChoiceScreen';
 import { AcceptToSModal } from './components/AcceptToSModal';
@@ -154,6 +155,8 @@ export function App(): React.ReactElement {
   useEffect(() => {
     try { sei.rendererReady?.(); } catch { /* older bridge */ }
   }, []);
+  // 261205 (T627): launch timing, React's first commit of the shell (lib/rendererMarks.ts).
+  useLayoutEffect(() => markRenderer('shell_commit'), []);
   // 261123: launch timing, the first view after the boot splash (lib/firstView.ts).
   useEffect(() => {
     if (view.kind === 'loading') return;
@@ -946,6 +949,7 @@ export function App(): React.ReactElement {
         // Load persisted config + theme
         try {
           const cfg = await sei.getConfig();
+          markRenderer('config');
           if (cancelled) return false;
           onboardedName = (cfg.preferred_name ?? '').trim();
           skinPending = cfg.skin_setup_pending === true;
@@ -1005,6 +1009,7 @@ export function App(): React.ReactElement {
         } catch {
           // Stores stay empty; screens render the empty-state.
         }
+        markRenderer('characters');
 
         // Seed the library-state store (removed_default_ids). Best-effort.
         try {
@@ -1012,6 +1017,7 @@ export function App(): React.ReactElement {
         } catch {
           // Empty Set is a safe default — no defaults hidden.
         }
+        markRenderer('hydrated');
         return !cancelled;
       };
       if (!(await hydrate())) return;
@@ -1033,6 +1039,7 @@ export function App(): React.ReactElement {
       } catch {
         // No warnings surfaced; default state already false.
       }
+      markRenderer('warnings');
 
       // ── Pitfall A8 routing (Phase 10) ─────────────────────────────────
       //   session.bin OK            → kind:'home' (signed-in path)
@@ -1061,24 +1068,30 @@ export function App(): React.ReactElement {
         isCancelled: () => cancelled,
       });
       if (dest === null) return;
+      markRenderer('route');
       if (dest === 'home') {
         // Signed in and onboarded: a tour quit mid-way resumes at its step,
         // else home on the Home tab.
-        if (!(await resumeSavedTutorial())) {
+        const resumed = await resumeSavedTutorial();
+        markRenderer('navigate');
+        if (!resumed) {
           useUiStore.getState().setHomeTab('home');
           navigate({ kind: 'home' });
         }
       } else if (dest === 'skin-setup') {
+        markRenderer('navigate');
         navigate({ kind: 'skin-setup' });
       } else if (dest === 'signin') {
         // Signed-out profile that HAS onboarded: the scene mounted directly
         // at its sign-in panel (260729; replaced AuthChoice). No cutscene —
         // a local BYOK launch stays one "Continue locally" click.
+        markRenderer('navigate');
         navigate({ kind: 'onboard', signin: true });
       } else {
         // A fresh install, or a signed-in account that has not onboarded yet
         // (260603): the Sui onboarding scene (260728), which skips its
         // sign-in step when a session is already live.
+        markRenderer('navigate');
         navigate({ kind: 'onboard' });
       }
     })();

@@ -4,11 +4,13 @@
  * once, and the first-show event (`app_window_shown`) carries them as flat
  * `<phase>_ms` props so slow launches can be split by phase in the field.
  *
- * Cheap on purpose: no I/O, no imports beyond node:perf_hooks, safe to import
+ * Cheap on purpose: no I/O, no imports beyond node:perf_hooks and the
+ * constants-only shared/firstViewMarks.ts, safe to import
  * from boot.ts (loaded in safe mode too). Only the first stamp of a phase
  * counts; a reopened window (macOS Dock) never moves the launch numbers.
  */
 import { performance } from 'node:perf_hooks';
+import { RENDERER_PHASES, rendererPhaseKey } from '../shared/firstViewMarks';
 
 export type StartupPhase =
   /**
@@ -170,7 +172,9 @@ function boundedMs(v: unknown): number | undefined {
 
 /**
  * `app_first_view` props, rebuilt in main (shape only): the view kind from a
- * closed list (anything else is `other`), the renderer's two timings bounded,
+ * closed list (anything else is `other`), the renderer's timings bounded
+ * (its two totals plus, 261205 T627, its `renderer_<phase>_ms` boot phases
+ * from shared/firstViewMarks.ts),
  * `ms_since_process_start` stamped here on arrival, and main's phase marks.
  * Only the first one per process counts as the launch's (`first_of_process`);
  * a renderer reload or a reopened window reports again with it false.
@@ -188,6 +192,11 @@ export function firstViewProps(raw: unknown, nowMs: number = performance.now()):
   if (waited !== undefined) out.waited_auth_ms = waited;
   const renderer = boundedMs(r.renderer_ms);
   if (renderer !== undefined) out.renderer_ms = renderer;
+  for (const phase of RENDERER_PHASES) {
+    const key = rendererPhaseKey(phase);
+    const ms = boundedMs(r[key]);
+    if (ms !== undefined) out[key] = ms;
+  }
   return { ...out, ...startupMarkProps() };
 }
 

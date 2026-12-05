@@ -8,8 +8,11 @@
  *   view_kind        the first view (home, onboard, signin, skin-setup, ...)
  *   waited_auth_ms   how long the boot routing waited on main's auth snapshot
  *   renderer_ms      renderer navigation start to the first view
+ *   renderer_<phase>_ms  261205 (T627): the renderer's boot phases on the
+ *                    same clock (shared/firstViewMarks.ts, lib/rendererMarks.ts)
  */
 import { sei } from './ipcClient';
+import { rendererMarkProps } from './rendererMarks';
 
 export const FIRST_VIEW_EVENT = 'app_first_view';
 
@@ -46,6 +49,7 @@ export function reportFirstView(viewKind: string, opts: { signin?: boolean } = {
       view_kind: kind,
       waited_auth_ms: authWaitMs ?? 0,
       renderer_ms: Math.max(0, Math.round(nowMs())),
+      ...rendererMarkProps(),
     });
   } catch {
     /* analytics never breaks the boot */
