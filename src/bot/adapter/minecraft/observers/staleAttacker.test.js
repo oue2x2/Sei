@@ -163,7 +163,8 @@ describe('snapshot low-health line (261019)', () => {
 
   it('appears at 6 hp or less and not above', () => {
     const low = composeSnapshot(snapBot(5), {})
-    expect(low).toContain('low health: attackEntity will not start a mob fight at 6 hp or less.')
+    expect(low).toContain('low health: two hits from dying. attackEntity still fights a mob that is on you or on the player')
+    expect(low).toContain('Your food bar is full, so eating does nothing right now')
     expect(low.split('\n').find((l) => l.startsWith('low health:'))).not.toMatch(/—/)
     expect(composeSnapshot(snapBot(7), {})).not.toContain('low health:')
     expect(composeSnapshot(snapBot(0), {})).not.toContain('low health:')

@@ -3341,6 +3341,23 @@ function maybeWarnByteCap(loop, warned) {
       deathHeld.push({ event, data })
       return
     }
+    // 261204 (quality pass 74): a hit / defend / heads-up event whose mob has
+    // died or gone, when she has spoken since it fired. A turn ran after the
+    // fight it was about and talked to the player; this one only had "it is
+    // not there anymore" to say, and she told the player the creeper was gone
+    // a second time 2s later (12-04 scorecard combat_night-01).
+    if (event === 'sei:attacked' && data && typeof data === 'object' && Number.isFinite(data._at) && !data.survivalKind) {
+      let gone = false
+      try { gone = caps.attackerGone(event, data) === true } catch { gone = false }
+      if (gone) {
+        let last = null
+        try { last = convoMemory.recentChat.lastSelf?.() ?? null } catch { last = null }
+        if (Number.isFinite(last?.at) && last.at >= data._at) {
+          logger.info?.('[sei/orch] attack event dropped: its mob is gone and she has spoken since it fired')
+          return
+        }
+      }
+    }
     // 261113 (pass 54): a game notice (the player's death) that a turn's
     // snapshot already showed, with a line of hers decided since: she has
     // reacted, and waking again made her say it twice ("oof alex. creeper

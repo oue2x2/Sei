@@ -314,7 +314,7 @@ export const ACTION_DESCRIPTIONS = {
     'Read a sign\'s text: `{block:"oak_sign"}` for the nearest, or aim with a target/coords. Must be within reach. Read-only — changes nothing.',
 
   shelter:
-    'Build a simple enclosed shelter in one call — hollow walls, a roof, and a doorway you can walk through. `{size?:3-5, material?:"cobblestone", center?:{x,y,z}}`. Fast night/mob protection; comes out blocky. Short of blocks, it digs in instead: the middle goes 3 down with a roof on top, a few seconds (a 3x3 holds one: whoever stands in the middle). Defaults to your current position, so when the player wants it where they are ("here", "next to me"), pass their position from the snapshot as center.',
+    'Build a simple enclosed shelter in one call — hollow walls, a roof, and a doorway you can walk through. `{size?:3-5, material?:"cobblestone", center?:{x,y,z}}`. Fast night/mob protection; comes out blocky. Short of blocks, it digs in instead: the middle goes 3 down with a roof on top, a few seconds. With the player near you, leave size out: it goes where they stand and makes room inside for you both. Defaults to your current position when you are alone; when the player wants it where they are ("here", "next to me"), pass their position from the snapshot as center.',
 
   // Only present when the active provider supports vision (D-10). Keep it short.
   look:
@@ -380,12 +380,61 @@ export const attackedMobBusy = (action) => {
   const cut = ATTACKED_ADDENDUM_MOB.indexOf(' Then:')
   return (cut >= 0 ? ATTACKED_ADDENDUM_MOB.slice(0, cut) : ATTACKED_ADDENDUM_MOB) + fillTemplate(ATTACKED_BUSY_THEN, { action })
 }
-export const ATTACKED_ADDENDUM = (label, kind, pvp = false, unarmed = false, busyAction = null) => {
+// 261204 (quality pass 74): the same hit while her own health is at or under
+// attackEntity's critical line (attack.js CRITICAL_HP), set by the adapter
+// when the turn is written (`lowHp`). combat_night 12-04: at 5 and 2 hp the
+// turn still read "your reflexes swing back", she called attackEntity, it
+// refused, and the next hit killed her.
+// 261204 (pass 74 rework): the first version said attackEntity would not
+// swing and to get clear and eat. In the paired eval she then backed away
+// from the player she was guarding, tried to eat on a full food bar, asked
+// the unarmed player to fight while she held the only sword, and died at
+// 1-2 hp with bread in her bag (one run went from 0 to 21 deaths).
+// attackEntity now fights a mob that is on her or on the player at any
+// health, so the text states what is true (her health, who holds a weapon,
+// what food can do right now) and points her to the player's side.
+// `lowHpFacts` (adapter attack.js lowHpFacts): { weapon, ownerName, ownerHeld,
+// ownerArmed, food, foodItem }; any field may be missing.
+const ownerOr = (owner) => (typeof owner === 'string' && owner.trim() ? owner.trim() : 'the player')
+/** Who holds a weapon, from real state: " You hold the stone_sword and Alex is holding nothing, so the fighting is yours to do." */
+export function lowHpGearText(facts, owner = null) {
+  const f = facts && typeof facts === 'object' ? facts : {}
+  const who = typeof owner === 'string' && owner.trim() ? owner.trim() : (typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : null)
+  const held = typeof f.ownerHeld === 'string' && f.ownerHeld ? f.ownerHeld : null
+  const ownerPart = who && held ? ` and ${who} is holding ${held === 'nothing' ? 'nothing' : held}` : ''
+  if (typeof f.weapon === 'string' && f.weapon) {
+    const yours = who && held && f.ownerArmed !== true ? ', so the fighting is yours to do' : ''
+    return ` You hold the ${f.weapon}${ownerPart}${yours}.`
+  }
+  return ` You have no weapon, so your swings do 1 damage${ownerPart}.`
+}
+/** What eating can do right now, from her food bar and bag (eating is refused on a full bar). */
+export function lowHpFoodText(facts) {
+  const f = facts && typeof facts === 'object' ? facts : {}
+  const food = typeof f.food === 'number' && Number.isFinite(f.food) ? Math.round(f.food) : null
+  if (food == null) return ''
+  const item = typeof f.foodItem === 'string' && f.foodItem ? f.foodItem : null
+  if (food >= 20) return ' Your food bar is full, so eating does nothing right now, and your health comes back by itself a little at a time while it stays full.'
+  if (item) return ` Your food bar is at ${food}/20 and you carry ${item}, which you eat by yourself between hits; a fuller food bar is what brings your health back.`
+  if (food >= 18) return ` You have no food, and your health comes back slowly by itself while your food bar stays at 18 or more (it is at ${food}/20).`
+  return ` You have no food and your food bar is at ${food}/20, too low for your health to come back by itself.`
+}
+export const ATTACKED_LOW_HP_THEN = ` Then: you are at {hp} health, two hits from dying.{gear} A mob this close keeps pace with you on foot, so walking off only gives it free hits. Fight it with attackEntity while it is on you or on {owner}: attackEntity fights at any health when the mob is that close. If it hangs back a few blocks, go to {owner}'s side and meet it there together.{food}`
+export const attackedMobLowHp = (hp, facts = null) => {
+  const cut = ATTACKED_ADDENDUM_MOB.indexOf(' Then:')
+  const owner = ownerOr(facts?.ownerName)
+  return (cut >= 0 ? ATTACKED_ADDENDUM_MOB.slice(0, cut) : ATTACKED_ADDENDUM_MOB)
+    + fillTemplate(ATTACKED_LOW_HP_THEN, { hp, owner, gear: lowHpGearText(facts), food: lowHpFoodText(facts) })
+}
+export const ATTACKED_ADDENDUM = (label, kind, pvp = false, unarmed = false, busyAction = null, lowHp = null, lowHpFacts = null) => {
   const isPlayer = kind === 'player' || kind === 'players'
   const busy = typeof busyAction === 'string' && busyAction.trim() ? busyAction.trim() : null
+  const low = Number.isFinite(lowHp) ? Math.max(1, Math.round(lowHp)) : null
+  // After a death took her weapon the unarmed text leads (getting it back);
+  // the low-health text is for a fight she can still win.
   const tmpl = isPlayer
     ? (pvp ? ATTACKED_ADDENDUM_PVP_ON : ATTACKED_ADDENDUM_PVP)
-    : (unarmed ? attackedMobUnarmed() : busy ? attackedMobBusy(busy) : ATTACKED_ADDENDUM_MOB)
+    : (unarmed ? attackedMobUnarmed() : low != null ? attackedMobLowHp(low, lowHpFacts) : busy ? attackedMobBusy(busy) : ATTACKED_ADDENDUM_MOB)
   return fillTemplate(tmpl, { label })
 }
 
@@ -484,6 +533,15 @@ export const DEFEND_ACTION_GOES_ON = `After this kill it goes on by itself to th
 export const DEFEND_UNARMED_TEXT = `You have no weapon since you died, and your swings do 1 damage, so do not attackEntity it. Getting your weapon back comes first while nothing stands by it: the weapon line in your snapshot says where it lies, which mobs are by it and how to pick it up, and if you are already on your way to a clear spot, let that run. If mobs stand by it or it has despawned, stay with {owner} and lead them away from the mobs. You are the one looking after them, so tell them what you are doing in one short line rather than asking them to fight it.`
 export const DEFEND_ADDENDUM_THREAT_UNARMED = `{closing} {owner}: the nearest is {ownerDist} blocks from them and {dist} blocks from you.{hp} ` + DEFEND_UNARMED_TEXT
 export const DEFEND_ADDENDUM_HELD_UNARMED = `{owner} is being hit by {label}{dist}. ` + DEFEND_UNARMED_TEXT
+// 261204 (quality pass 74): a threat or hit on the player while her own
+// health is critical (`lowHp`, see ATTACKED_LOW_HP_THEN).
+// 261204 (pass 74 rework): attackEntity fights a mob on the player at any
+// health, so a hit on them keeps the usual text with her state added; a mob
+// still closing in sends her to their side first (attackEntity does not chase
+// one that is away from them both at this health).
+export const DEFEND_LOW_HP_STATE = `You are at {myHp} health yourself, two hits from dying.{gear}`
+export const DEFEND_LOW_HP_HELD = ` attackEntity fights a mob on {owner} or on you at any health, since walking off would leave them to it.`
+export const DEFEND_ADDENDUM_THREAT_LOW_HP = `{closing} {owner}: the nearest is {ownerDist} blocks from them and {dist} blocks from you.{hp} ` + DEFEND_LOW_HP_STATE + ` Stay at {owner}'s side, or go to it now if you are apart, so you face it together, and attackEntity it once it is on them or on you. Tell {owner} in one short line what you are doing.{food}`
 export const DEFEND_ADDENDUM = (label, data) => {
   // Number(null) is 0, so test the raw value before coercing — a missing
   // distance must drop the clause, not claim the mob is on top of us.
@@ -493,12 +551,15 @@ export const DEFEND_ADDENDUM = (label, data) => {
   const owner = data?.ownerLabel || 'the player'
   const hpRaw = data?.ownerHp
   const hpKnown = typeof hpRaw === 'number' && Number.isFinite(hpRaw)
+  // 261204 (pass 74): her own health at the critical line (adapter weaponState).
+  const lowHp = typeof data?.lowHp === 'number' && Number.isFinite(data.lowHp) ? Math.max(1, Math.round(data.lowHp)) : null
   if (data?.threat) {
     const n = typeof data?.count === 'number' && data.count > 1 ? data.count : 1
     const closing = n > 1 ? `${n} hostiles are closing in on` : `A ${label} is closing in on`
     const od = typeof data?.ownerDistance === 'number' ? data.ownerDistance : '?'
     const hp = hpKnown ? ` ${fillTemplate(DEFEND_OWNER_HP_CLAUSE, { hp: hpRaw })}` : ''
-    return fillTemplate(data?.unarmed ? DEFEND_ADDENDUM_THREAT_UNARMED : DEFEND_ADDENDUM_THREAT, { closing, owner, ownerDist: od, dist: Number.isFinite(d) ? d : '?', hp })
+    const tpl = data?.unarmed ? DEFEND_ADDENDUM_THREAT_UNARMED : lowHp != null ? DEFEND_ADDENDUM_THREAT_LOW_HP : DEFEND_ADDENDUM_THREAT
+    return fillTemplate(tpl, { closing, owner, ownerDist: od, dist: Number.isFinite(d) ? d : '?', hp, myHp: lowHp ?? '', gear: lowHpGearText(data?.lowHpFacts, owner), food: lowHpFoodText(data?.lowHpFacts) })
   }
   const held = data?.unarmed ? DEFEND_ADDENDUM_HELD_UNARMED : DEFEND_ADDENDUM_HELD
   const busy = typeof data?.busyAction === 'string' && data.busyAction.trim() ? data.busyAction.trim() : null
@@ -513,6 +574,9 @@ export const DEFEND_ADDENDUM = (label, data) => {
   }
   if (data?.actionOnIt && data?.runGoesOn === true) text += ` ${DEFEND_ACTION_GOES_ON}`
   if (hpKnown && hpRaw <= 10) text += ` ${fillTemplate(DEFEND_OWNER_HP_CLAUSE, { hp: hpRaw })}`
+  if (lowHp != null && !data?.unarmed) {
+    text += ' ' + fillTemplate(DEFEND_LOW_HP_STATE + DEFEND_LOW_HP_HELD, { myHp: lowHp, owner, gear: lowHpGearText(data?.lowHpFacts, owner) }) + lowHpFoodText(data?.lowHpFacts)
+  }
   return text
 }
 
@@ -2050,7 +2114,7 @@ export function eventAddendum(event, data, visionMode = 'on-demand') {
     // the turn is written, and picks the get-away wording for a mob hit.
     // 261115 (pass 56): `busyAction` (orchestrator mid-action delivery) names
     // the long action still running when a mob hits her.
-    return entry(label, kind, !!data?.pvp, data?.unarmed === true, data?.busyAction ?? null)
+    return entry(label, kind, !!data?.pvp, data?.unarmed === true, data?.busyAction ?? null, typeof data?.lowHp === 'number' ? data.lowHp : null, data?.lowHpFacts ?? null)
   }
   return entry ?? ''
 }

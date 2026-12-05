@@ -65,6 +65,25 @@ export const RECENT_LOSS_MS = 60_000
 // and every arrow in a skeleton fight was kept as a "disappeared" entry.
 const NOT_A_MOB = new Set(['object', 'orb', 'global', 'other', 'projectile', 'player'])
 
+// 261204 (quality pass 74): the mobs she is fighting herself (hit her, or
+// she hit them) in the last FOUGHT_MS. The owner-threat watch (combat.js)
+// leaves these to her own fight: in the 12-04 combat_night run three zombies
+// that were on her followed her back to the player, the watch woke a fresh
+// turn about them 1s after she had told the player she was pulling back, and
+// she said it again ("three of them now ... pulling back" / "three on me,
+// falling back").
+export const FOUGHT_MS = 10_000
+export function noteFought(bot, id, now = Date.now()) {
+  if (!bot || id == null) return
+  const m = bot._seiFoughtAt instanceof Map ? bot._seiFoughtAt : (bot._seiFoughtAt = new Map())
+  m.set(id, now)
+  if (m.size > 64) for (const [k, at] of m) if (now - at > FOUGHT_MS) m.delete(k)
+}
+export function foughtRecently(bot, id, now = Date.now()) {
+  const at = bot?._seiFoughtAt instanceof Map ? bot._seiFoughtAt.get(id) : undefined
+  return Number.isFinite(at) && now - at <= FOUGHT_MS
+}
+
 export function trackEntityDeaths(bot) {
   if (!bot || bot._seiDeadEntityIds) return
   const ids = new Set()

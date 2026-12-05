@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import { Vec3 } from 'vec3'
-import { weakWeaponNote, attackEntityAction, goneResult, CRITICAL_HP, continueAttack, fightHealthNote, attackRunState, attackInFlightSuffix, withAttackRunState } from './attack.js'
+import { weakWeaponNote, weaponOnGround, attackEntityAction, lowHpMustFight, lowHpFacts, goneResult, CRITICAL_HP, continueAttack, fightHealthNote, attackRunState, attackInFlightSuffix, withAttackRunState } from './attack.js'
 import { DEFEND_ADDENDUM } from '../../../brain/promptLibrary.js'
 
 function makeBot({ held = null, items = [] } = {}) {
@@ -63,21 +63,24 @@ function fightBot({ health = 20, held = 'stone_sword', items = ['stone_sword', '
   return bot
 }
 
-describe('attackEntity at critical health (261011)', () => {
-  it('does not start a mob fight at critical health, and says what to do instead', async () => {
+describe('attackEntity at critical health (261011, pass 74 rework 261204)', () => {
+  // The paired combat_night eval: refused at 1-2 hp with the zombie on her,
+  // she died with bread in her bag, over and over. Cornered, she fights.
+  it('fights a mob that is on her at critical health instead of refusing', async () => {
     const bot = fightBot({ health: CRITICAL_HP - 2 })
     const r = await attackEntityAction({ entity_id: 7, times: 3 }, bot, {})
-    expect(r).toMatch(/^did not attack zombie: you are at 4 health/)
-    expect(r).toMatch(/Get away first/)
-    expect(bot.attack).not.toHaveBeenCalled()
+    expect(bot.attack).toHaveBeenCalledTimes(3)
+    expect(r).not.toMatch(/^did not attack/)
+    expect(r).toMatch(/You fought at low health because the zombie was right on you/)
+    expect(r).not.toMatch(/\.\./)
   })
 
-  it('stops trading hits once the fight brings her to critical health', async () => {
+  it('keeps swinging when the fight brings her to critical health with the mob in reach', async () => {
     const bot = fightBot()
     bot.attack.mockImplementation(() => { bot.health = 5 })
     const r = await attackEntityAction({ entity_id: 7, times: 3 }, bot, {})
-    expect(bot.attack).toHaveBeenCalledTimes(1)
-    expect(r).toMatch(/^1\/3 hits on zombie, then stopped: you are down to 5 health/)
+    expect(bot.attack).toHaveBeenCalledTimes(3)
+    expect(r).not.toMatch(/then stopped/)
   })
 
   it('puts the weapon back before the next swing when the hand changed mid-fight', async () => {
@@ -348,11 +351,11 @@ describe('attackEntity says what the fight cost her (261022)', () => {
     expect(bot.handlers.health).toHaveLength(0) // listener removed
   })
 
-  it('leaves the note off the critical-health stop, which already names her health', async () => {
+  it('says what a fight that went on at critical health cost her', async () => {
     const bot = withEvents(fightBot())
     bot.attack.mockImplementation(() => { bot.health = 5; bot.emit('health') })
     const r = await attackEntityAction({ entity_id: 7, times: 3 }, bot, {})
-    expect(r).not.toMatch(/in this fight/)
+    expect(r).toMatch(/You took 15 damage in this fight and are at 5\/20 health/)
   })
 
   it('leaves the note off a spar with a player', async () => {
@@ -563,5 +566,159 @@ describe('attackEntity keeps a fight near the player (261126)', () => {
       await attackEntityAction({ entity: 'zombie', times: 4, timeout_ms: 800 }, bot, {})
       expect(text).toBe(', back by Alex, waiting for the zombie to come within 12 blocks of them again, then it fights it there.')
     } finally { bot.stopSim() }
+  })
+  // 261204 (quality pass 74): combat_night 12-04, she chased a drowned she
+  // never reached while a zombie killed the player beside her.
+  it('leaves a mob she is chasing for one that reaches the player', async () => {
+    const bot = guardBot({ name: 'drowned', mob: 'flee' })
+    const zombie = { id: 9, name: 'zombie', type: 'hostile', position: new Vec3(-2, 64, 1), height: 1.95 }
+    setTimeout(() => { bot.entities[9] = zombie }, 300)
+    try {
+      const r = await attackEntityAction({ entity: 'drowned', times: 2, timeout_ms: 3000 }, bot, {})
+      expect(r).toMatch(/^left the drowned for the zombie on Alex: /)
+      expect(bot.attack.mock.calls.some(([e]) => e === zombie)).toBe(true)
+      expect(toAlex(bot)).toBeLessThan(5)
+    } finally { bot.stopSim() }
+  })
+
+  it('a far zombie is met by the player, not 20 blocks out', async () => {
+    const bot = guardBot({ name: 'zombie', mobAt: new Vec3(20, 64, 0) })
+    try {
+      await attackEntityAction({ entity: 'zombie', times: 1, timeout_ms: 1500 }, bot, {})
+      expect(bot.attack).not.toHaveBeenCalled()
+      expect(toAlex(bot)).toBeLessThan(4)
+    } finally { bot.stopSim() }
+  })
+})
+
+describe('weaponOnGround (261204, pass 74)', () => {
+  const drop = (id, name, pos) => ({ id, name: 'item', position: pos, getDroppedItem: () => ({ name, count: 1 }) })
+  const bot = (entities) => ({ entity: { position: new Vec3(0, 64, 0) }, entities })
+  it('finds a sword lying close by and skips one a mob stands on or one too far', () => {
+    expect(weaponOnGround(bot({ 1: drop(1, 'stone_sword', new Vec3(7, 64, 0)) }))?.name).toBe('stone_sword')
+    expect(weaponOnGround(bot({ 1: drop(1, 'stone_sword', new Vec3(12, 64, 0)) }))).toBeNull()
+    expect(weaponOnGround(bot({ 1: drop(1, 'bread', new Vec3(2, 64, 0)) }))).toBeNull()
+    expect(weaponOnGround(bot({
+      1: drop(1, 'iron_sword', new Vec3(5, 64, 0)),
+      2: { id: 2, name: 'zombie', type: 'hostile', position: new Vec3(6, 64, 0) },
+    }))).toBeNull()
+  })
+})
+
+// 261204 (quality pass 74 rework): at critical health she fights what is on
+// her or on the player, does not go after one farther off, and is sent to the
+// player's side, never away from them.
+describe('attackEntity at critical health with the player near (261204)', () => {
+  function lowBot({ health = 4, meAt = new Vec3(0, 64, 0), alexAt = new Vec3(-1, 64, 0), mobAt = new Vec3(10, 64, 0), food = 20, items = ['stone_sword', 'bread'], moves = 'still', alexHeld = null } = {}) {
+    const mob = { id: 7, name: 'zombie', type: 'hostile', position: mobAt, height: 1.95 }
+    const alex = { id: 2, username: 'Alex', type: 'player', position: alexAt, heldItem: alexHeld ? { name: alexHeld } : null }
+    const bot = {
+      health, food,
+      entity: { position: meAt },
+      entities: { 7: mob, 2: alex },
+      players: { Alex: { username: 'Alex', entity: alex } },
+      _seiOwnerNames: ['alex'],
+      heldItem: { name: 'stone_sword' },
+      inventory: { items: () => items.map((name) => ({ name })) },
+      lookAt: vi.fn(), swingArm: vi.fn(), attack: vi.fn(),
+      equip: vi.fn(),
+      setControlState: vi.fn(),
+      pathfinder: { goal: null, setGoal: vi.fn((g) => { bot.pathfinder.goal = g }), setMovements: vi.fn(), stop: vi.fn() },
+    }
+    const step = setInterval(() => {
+      const g = bot.pathfinder.goal
+      if (g?.entity?.position) {
+        const to = g.entity.position, from = bot.entity.position
+        const d = from.distanceTo(to)
+        if (d > 2) { const k = Math.min(1, d - 2) / d; bot.entity.position = from.offset((to.x - from.x) * k, 0, (to.z - from.z) * k) }
+      }
+      if (moves === 'flee' && mob.position.distanceTo(bot.entity.position) < 8) mob.position = mob.position.offset(1, 0, 0)
+    }, 100)
+    bot.stopSim = () => clearInterval(step)
+    return bot
+  }
+
+  it('does not go after a mob away from them both, and sends her to the player', async () => {
+    const bot = lowBot({ meAt: new Vec3(6, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(16, 64, 0) })
+    try {
+      const r = await attackEntityAction({ entity_id: 7, times: 3 }, bot, {})
+      expect(bot.attack).not.toHaveBeenCalled()
+      expect(r).toMatch(/^did not attack zombie: you are at 4 health/)
+      expect(r).toContain('10 blocks from you and not on Alex')
+      expect(r).toContain(`Go to Alex's side (goTo with player "Alex")`)
+      expect(r).not.toMatch(/away from/)
+      expect(r).not.toMatch(/\u2014/)
+    } finally { bot.stopSim() }
+  })
+
+  it('beside the player, it says to stay there', async () => {
+    const bot = lowBot({ mobAt: new Vec3(12, 64, 0) })
+    try {
+      const r = await attackEntityAction({ entity_id: 7, times: 3 }, bot, {})
+      expect(r).toContain("Stay at Alex's side and fight what comes to you there")
+    } finally { bot.stopSim() }
+  })
+
+  it('fights a mob on the player even when it is not on her', async () => {
+    const bot = lowBot({ meAt: new Vec3(8, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(-1, 64, 0) })
+    try {
+      const r = await attackEntityAction({ entity_id: 7, times: 1, timeout_ms: 3000 }, bot, {})
+      expect(bot.attack).toHaveBeenCalled()
+      expect(r).toMatch(/because the zombie was on Alex/)
+    } finally { bot.stopSim() }
+  })
+
+  it('stops chasing at critical health a mob that moved off and is not on the player', async () => {
+    const bot = lowBot({ health: 12, mobAt: new Vec3(2, 64, 0), moves: 'flee' })
+    bot.attack.mockImplementation(() => { bot.health = 5 })
+    try {
+      const r = await attackEntityAction({ entity_id: 7, times: 4, timeout_ms: 4000 }, bot, {})
+      expect(r).toMatch(/^1\/4 hits on zombie, then stopped: you are down to 5 health and it moved off/)
+      expect(r).toContain("Stay at Alex's side")
+    } finally { bot.stopSim() }
+  })
+
+  it('after a death took her weapon, does not punch a mob away from them both, but hits one on the player', async () => {
+    const far = lowBot({ health: 20, meAt: new Vec3(6, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(20, 64, 0), items: ['bread'] })
+    far.heldItem = null
+    far._seiLostWeapon = { at: Date.now(), weapon: 'stone_sword' }
+    const near = lowBot({ health: 20, meAt: new Vec3(6, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(-1, 64, 0), items: ['bread'] })
+    near.heldItem = null
+    near._seiLostWeapon = { at: Date.now(), weapon: 'stone_sword' }
+    try {
+      const r = await attackEntityAction({ entity_id: 7, times: 1 }, far, {})
+      expect(far.attack).not.toHaveBeenCalled()
+      expect(r).toMatch(/^did not attack zombie: you have no weapon since you died/)
+      expect(r).toContain("otherwise stay at Alex's side.")
+      await attackEntityAction({ entity_id: 7, times: 1, timeout_ms: 3000 }, near, {})
+      expect(near.attack).toHaveBeenCalled()
+    } finally { far.stopSim(); near.stopSim() }
+  })
+
+  it('tells her what eating can do from her real food bar', async () => {
+    const full = lowBot({ meAt: new Vec3(6, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(16, 64, 0), food: 20 })
+    const hungry = lowBot({ meAt: new Vec3(6, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(16, 64, 0), food: 14 })
+    const empty = lowBot({ meAt: new Vec3(6, 64, 0), alexAt: new Vec3(0, 64, 0), mobAt: new Vec3(16, 64, 0), food: 12, items: ['stone_sword'] })
+    try {
+      const a = await attackEntityAction({ entity_id: 7 }, full, {})
+      expect(a).toContain('Your food bar is full, so eating does nothing right now')
+      const b = await attackEntityAction({ entity_id: 7 }, hungry, {})
+      expect(b).toContain('Your food bar is at 14/20 and you carry bread')
+      const c = await attackEntityAction({ entity_id: 7 }, empty, {})
+      expect(c).toContain('You have no food and your food bar is at 12/20')
+    } finally { full.stopSim(); hungry.stopSim(); empty.stopSim() }
+  })
+})
+
+describe('lowHpMustFight and lowHpFacts (261204)', () => {
+  const owner = { id: 2, username: 'Alex', type: 'player', position: new Vec3(0, 64, 0), heldItem: null }
+  const bot = (meAt) => ({ entity: { position: meAt }, players: { Alex: { entity: owner } }, _seiOwnerNames: ['alex'], inventory: { items: () => [{ name: 'iron_sword' }, { name: 'bread' }, { name: 'rotten_flesh' }] }, food: 17 })
+  it('is cornered by a mob within reach of her or on the player, not by one away from both', () => {
+    expect(lowHpMustFight(bot(new Vec3(10, 64, 0)), { position: new Vec3(13, 64, 0) })).toBe('on you')
+    expect(lowHpMustFight(bot(new Vec3(10, 64, 0)), { position: new Vec3(1, 64, 0) })).toBe('on owner')
+    expect(lowHpMustFight(bot(new Vec3(10, 64, 0)), { position: new Vec3(20, 64, 0) })).toBeNull()
+  })
+  it('reads who holds a weapon and what food she has', () => {
+    expect(lowHpFacts(bot(new Vec3(3, 64, 0)))).toEqual({ weapon: 'iron_sword', ownerName: 'Alex', ownerHeld: 'nothing', ownerArmed: false, food: 17, foodItem: 'bread' })
   })
 })

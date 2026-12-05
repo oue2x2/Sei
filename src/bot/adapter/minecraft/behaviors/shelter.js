@@ -139,6 +139,64 @@ function isPlayerName(bot, name) {
   return Object.values(bot.entities ?? {}).some(e => e?.username === name)
 }
 
+// 261204 (quality pass 74): a shelter with the player close by is for both
+// of them. In the 12-04 scorecard (combat_night, 2 of 2 sessions) the scared
+// player asked her to stay close, she centered the shelter on them, and the
+// pit came out 1x1 with only her in it: the snapshot rounds positions
+// (Alex @178 for x 177.6), so the column she dug was the one beside the
+// player, nobody stood in it, and she walked in and roofed herself over
+// while the player stood on top in the dark.
+export const PLAYER_NEAR_M = 6
+// A center this close to a player's feet (each axis) means that player.
+const CENTER_SNAP = 1
+
+/** Other players within `r` blocks (flat, and a few blocks up or down) of `at`, nearest first. */
+export function playersNear(bot, at, r = PLAYER_NEAR_M) {
+  const out = []
+  if (!at || ![at.x, at.y, at.z].every(Number.isFinite)) return out
+  for (const e of Object.values(bot.entities ?? {})) {
+    if (!e || e === bot.entity || !(e.type === 'player' || e.username)) continue
+    const p = e.position
+    if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) continue
+    const d = Math.hypot(p.x - at.x, p.z - at.z)
+    if (d <= r && Math.abs(p.y - at.y) <= 4) out.push({ name: e.username ?? 'the player', pos: p, d })
+  }
+  return out.sort((a, b) => a.d - b.d)
+}
+
+/** The player whose feet a model-given center names (rounded snapshot position), else null. */
+function playerAtCenter(bot, c) {
+  const x = Math.round(c.x), z = Math.round(c.z), y = Math.floor(c.y)
+  let best = null
+  for (const p of playersNear(bot, { x: x + 0.5, y, z: z + 0.5 }, CENTER_SNAP * 2)) {
+    if (Math.abs(Math.floor(p.pos.x) - x) <= CENTER_SNAP && Math.abs(Math.floor(p.pos.z) - z) <= CENTER_SNAP && Math.abs(p.pos.y - c.y) <= 2) { best = p; break }
+  }
+  return best
+}
+
+/** Is a body at `pos` in the room (the cells inside the walls) of a `size` shelter centered on cx,cz? */
+export function insideRoom(pos, cx, cz, size) {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return false
+  const half = Math.floor((size - 1) / 2)
+  const minX = cx - half, maxX = minX + size - 1
+  const minZ = cz - half, maxZ = minZ + size - 1
+  const bx = Math.floor(pos.x), bz = Math.floor(pos.z)
+  return bx > minX && bx < maxX && bz > minZ && bz < maxZ
+}
+
+/** An inner column of the footprint with no one else standing in it, the middle first; null when none. */
+function freeInnerColumn(bot, minX, maxX, minZ, maxZ, baseY, cx, cz) {
+  const cols = innerColumns(minX, maxX, minZ, maxZ)
+    .sort((a, b) => (Math.abs(a.x - cx) + Math.abs(a.z - cz)) - (Math.abs(b.x - cx) + Math.abs(b.z - cz)))
+  for (const c of cols) {
+    const who = bodyInCell(bot, { x: c.x, y: baseY, z: c.z }, false) ?? bodyInCell(bot, { x: c.x, y: baseY + 1, z: c.z }, false)
+    if (who) continue
+    if (isOccupied(bot, { x: c.x, y: baseY, z: c.z }) || isOccupied(bot, { x: c.x, y: baseY + 1, z: c.z })) continue
+    return c
+  }
+  return null
+}
+
 /**
  * She stands in the middle cell but her hitbox pokes into a wall cell (she
  * stood near the edge of her block), so that wall block could not go down.
@@ -399,12 +457,30 @@ async function pitShelter(bot, config, deps, g) {
 
   // Nobody in the middle yet: she goes in herself, like the walled shelter.
   let inside = whoInside(bot, minX, maxX, minZ, maxZ, baseY)
+  // 261204 (pass 74): a pit for her alone while the player stands by in
+  // the open is hiding, not sheltering (combat_night 12-04, 2 of 2).
+  if (!inside.players.length) {
+    const by = playersNear(bot, bot.entity?.position)[0] ?? playersNear(bot, { x: cx + 0.5, y: baseY, z: cz + 0.5 })[0]
+    if (by) {
+      const at = `${Math.floor(by.pos.x)},${Math.floor(by.pos.y + 0.01)},${Math.floor(by.pos.z)}`
+      return `no shelter dug: ${by.name} is ${Math.max(1, Math.round(by.d))} blocks from you and not on this spot, so a pit here would hold only you while they stay out in the open. Call shelter with ${by.name}'s position (${at}) as center and no size: it digs in where they stand with room for you both. Or stay at ${by.name}'s side and guard them.`
+    }
+  }
   if (!inside.me && !inside.players.length) {
     if (isOccupied(bot, { x: cx, y: baseY, z: cz }) || isOccupied(bot, { x: cx, y: baseY + 1, z: cz })) return null
     try { await walk(bot, cx, baseY, cz, 0, 6000, signal) } catch {}
     if (signal?.aborted) return 'aborted'
     inside = whoInside(bot, minX, maxX, minZ, maxZ, baseY)
     if (!inside.me) return null
+  } else if (!inside.me && innerColumns(minX, maxX, minZ, maxZ).length > 1) {
+    // 261204 (pass 74): the player is in the middle and there is room for
+    // two: she joins them, so both end up under the roof.
+    const spot = freeInnerColumn(bot, minX, maxX, minZ, maxZ, baseY, cx, cz)
+    if (spot) {
+      try { await walk(bot, spot.x, baseY, spot.z, 0, 6000, signal) } catch {}
+      if (signal?.aborted) return 'aborted'
+      inside = whoInside(bot, minX, maxX, minZ, maxZ, baseY)
+    }
   }
 
   // She stays outside (the player is in the middle): the dug blocks fall
@@ -484,7 +560,7 @@ async function pitShelter(bot, config, deps, g) {
     return `shelter UNFINISHED: dug a pit ${PIT_DEPTH} deep at ${where} (${whoText} in it), but the roof has gaps and it is not safe yet (roof: ${roof.res}${extra})`
   }
   bot._seiPit = { minX: minX + 1, maxX: maxX - 1, minZ: minZ + 1, maxZ: maxZ - 1, roofY: plan.roofY }
-  const room = size === 3 ? ' It is 1x1 inside, room for one.' : ''
+  const room = size === 3 ? ' It is 1x1 inside, room for one.' : size === 4 ? ' It is 2x2 inside, room for two.' : ''
   return `dug in: a ${size}x${size} pit shelter, ${PIT_DEPTH} blocks down at ${where} with the ground as its walls and a roof of ${roof.used.join(' and ') || material} (${roof.res}${extra}). Inside: ${whoText}, out of reach of mobs.${outside}${room} It has no door: any walk (follow, goTo) digs out of it again.`
 }
 
@@ -504,14 +580,29 @@ export async function shelterAction(args, bot, config, deps = {}) {
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
 
-  const size = args?.size ?? 3
   const material = args?.material ?? 'cobblestone'
 
-  // Default center = the bot's current position.
+  // Default center = the bot's current position. 261204 (pass 74): a center
+  // that names a player's feet lands on the block they really stand in (the
+  // snapshot rounds, the shelter floors), and with no center and no size
+  // and the player close by, the shelter goes where they are, for both.
   const p = bot.entity?.position ?? { x: 0, y: 64, z: 0 }
-  const cx = args?.center ? Math.round(args.center.x) : Math.floor(p.x)
-  const cz = args?.center ? Math.round(args.center.z) : Math.floor(p.z)
-  const y0 = args?.center ? Math.floor(args.center.y) : Math.floor(p.y)
+  const nearMe = playersNear(bot, p)
+  let target = null
+  const named = args?.center ? playerAtCenter(bot, args.center) : null
+  // Size 4 (2x2 inside) when a player is with her, so the room fits both.
+  const size = args?.size ?? (nearMe.length || named ? 4 : 3)
+  // 261204 (pass 74 rework): the snap to the player's own block only when the
+  // given center would leave them out of the room. In the 12-04 paired
+  // benchmark a 5x5 whose room already held the player moved a block (the
+  // snapshot rounds), a crafting table landed in its wall line, 7 wall cells
+  // failed in both runs that snapped, and the run took 77s; the run that
+  // did not snap took 32s, like before pass 74.
+  if (named && !insideRoom(named.pos, Math.round(args.center.x), Math.round(args.center.z), size)) target = named
+  else if (!args?.center && args?.size == null && nearMe.length) target = nearMe[0]
+  const cx = target ? Math.floor(target.pos.x) : args?.center ? Math.round(args.center.x) : Math.floor(p.x)
+  const cz = target ? Math.floor(target.pos.z) : args?.center ? Math.round(args.center.z) : Math.floor(p.z)
+  const y0 = target ? Math.floor(target.pos.y + 0.01) : args?.center ? Math.floor(args.center.y) : Math.floor(p.y)
   const baseY = shelterBaseY(bot, cx, y0, cz)
 
   const half = Math.floor((size - 1) / 2)
@@ -582,8 +673,11 @@ export async function shelterAction(args, bot, config, deps = {}) {
   const wallCells = enumerateBuildCells(wallFrom, wallTo, true)
   // After digging around, she goes back in the middle when that is where she
   // was going to be.
-  const awayFromMiddle = () => { const q = bot.entity?.position; return !!q && (Math.floor(q.x) !== cx || Math.floor(q.z) !== cz) }
-  await standClearOfWalls(bot, wallCells, cx, baseY, cz, signal, walk, startedInside && wentDigging && awayFromMiddle())
+  // 261204 (pass 74): her spot inside is a free one (in a shelter centered
+  // on the player, the middle is where they stand).
+  const home = freeInnerColumn(bot, minX, maxX, minZ, maxZ, baseY, cx, cz) ?? { x: cx, z: cz }
+  const awayFromMiddle = () => { const q = bot.entity?.position; return !!q && (Math.floor(q.x) !== home.x || Math.floor(q.z) !== home.z) }
+  await standClearOfWalls(bot, wallCells, home.x, baseY, home.z, signal, walk, startedInside && wentDigging && awayFromMiddle())
   if (signal?.aborted) return 'aborted'
   let inRing = playersInRing(bot, minX, maxX, minZ, maxZ, baseY)
   const waitEnd = Date.now() + BODY_WAIT_MS
@@ -652,7 +746,7 @@ export async function shelterAction(args, bot, config, deps = {}) {
   // 3 dirt shelters; cobblestone dug by hand drops nothing, so it never
   // showed). Step back in when she was in the middle before the doorway.
   if (inMiddleBeforeDoor && awayFromMiddle()) {
-    await standClearOfWalls(bot, wallCells, cx, baseY, cz, signal, walk, true)
+    await standClearOfWalls(bot, wallCells, home.x, baseY, home.z, signal, walk, true)
     if (signal?.aborted) return 'aborted'
   }
 

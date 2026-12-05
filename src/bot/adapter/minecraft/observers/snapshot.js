@@ -10,11 +10,11 @@ import { wornArmor, offHandItem, wornCounts } from '../behaviors/armor.js'
 import { aroundFeet } from './blocks.js'
 import { surveyBlocks } from './veins.js'
 import { nearbyEntities, droppedItemName, isDeadEntity, trackEntityDeaths, sameNameDeathAge } from './entities.js'
-import { sameNameDeathTag } from '../../../brain/promptLibrary.js'
+import { sameNameDeathTag, lowHpFoodText } from '../../../brain/promptLibrary.js'
 import { givenDropFor } from './givenDrops.js'
 import { trackItemSources, pickupSourcesSince } from './itemSources.js'
 import { HOSTILE_MOBS } from '../behaviors/hostiles.js'
-import { CRITICAL_HP, attackRunState, attackInFlightSuffix } from '../behaviors/attack.js'
+import { CRITICAL_HP, attackRunState, attackInFlightSuffix, lowHpFacts } from '../behaviors/attack.js'
 import { setHandles, HANDLE_TTL_MS } from './targeting.js'
 import { getCraftableEntries } from './craftable.js'
 import { craftShortLine } from '../behaviors/craft.js'
@@ -378,8 +378,13 @@ export function composeSnapshot(bot, opts = {}) {
   // the combat_night eval she called attackEntity again right after it refused
   // at low health (on another mob, or after eating and expecting the bread to
   // heal her at once).
+  // 261204 (pass 74 rework): it fights a mob on her or the player at any
+  // health and only skips one farther off; the food part is read from her
+  // food bar (eating on a full bar does nothing).
   if (Number.isFinite(v.hp) && v.hp > 0 && v.hp <= CRITICAL_HP) {
-    lines.push(`low health: attackEntity will not start a mob fight at ${CRITICAL_HP} hp or less. Health comes back on its own over time while your food bar is nearly full; eating does not heal you at once.`)
+    let food = ''
+    try { food = lowHpFoodText(lowHpFacts(bot)) } catch { food = '' }
+    lines.push(`low health: two hits from dying. attackEntity still fights a mob that is on you or on the player, since walking off gives it free hits, and does not go after one farther off; the player's side is the place to be.${food}`)
   }
   if (v.sleeping) lines.push('status: sleeping')
 

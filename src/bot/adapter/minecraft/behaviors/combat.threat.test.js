@@ -106,6 +106,26 @@ describe('owner-threat watch', () => {
     expect(seen[0].attackerLabel).toBe('zombie') // nearest to the owner
   })
 
+  // 261204 (quality pass 74): zombies already in her own fight followed her
+  // back to the player; the watch woke a second turn about them and she
+  // repeated her "pulling back" line.
+  it('leaves mobs in her own fight to her: one that just hit her does not wake a threat turn', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 10 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    const z = mob(bot, 'zombie', 21, 14)
+    vi.advanceTimersByTime(500)
+    bot.emit('entityHurt', bot.entity, { id: 21 })
+    vi.advanceTimersByTime(1500) // her swing-back has ended
+    closeIn([z])
+    expect(seen).toHaveLength(0)
+    // Ten seconds on, with no more hits, it is the player's threat again.
+    vi.advanceTimersByTime(10_500)
+    closeIn([z])
+    expect(seen).toHaveLength(1)
+  })
+
   it('ignores a mob that is not getting closer', () => {
     vi.useFakeTimers()
     const bot = makeBot({ ownerHp: 6 })

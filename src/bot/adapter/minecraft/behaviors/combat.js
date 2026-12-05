@@ -6,7 +6,7 @@ import { HOSTILE_MOBS, NO_MELEE_DEFEND, NO_AUTO_ENGAGE } from './hostiles.js'
 import { equipBestWeapon, keepWeaponInHand, lostWeaponUnarmed } from './weaponSelect.js'
 import { noteCombat } from './autoEat.js'
 import { ownerHealth } from '../observers/snapshot.js'
-import { isDeadEntity, trackEntityDeaths } from '../observers/entities.js'
+import { isDeadEntity, trackEntityDeaths, noteFought, foughtRecently } from '../observers/entities.js'
 
 const { goals } = pkg
 
@@ -289,7 +289,9 @@ export function startCombat(bot, config) {
     if (!hurt && closing.length < 2) return
     const now = Date.now()
     closing.sort((a, b) => a.dOwner - b.dOwner)
-    const fresh = closing.find((c) => now - (threatAnnouncedAt.get(c.e.id) ?? 0) >= THREAT_REPEAT_MS)
+    // 261204 (pass 74): mobs in her own fight are hers already (entities.js
+    // noteFought); her hit turns cover them.
+    const fresh = closing.find((c) => now - (threatAnnouncedAt.get(c.e.id) ?? 0) >= THREAT_REPEAT_MS && !foughtRecently(bot, c.e.id, now))
     if (!fresh) return
     for (const c of closing) threatAnnouncedAt.set(c.e.id, now)
     for (const [id, at] of [...threatAnnouncedAt]) if (now - at > THREAT_REPEAT_MS * 4) threatAnnouncedAt.delete(id)
@@ -448,6 +450,7 @@ export function startCombat(bot, config) {
     if (!target) return
 
     const isPlayer = Boolean(target.username) || target.type === 'player'
+    if (!isPlayer) noteFought(bot, target.id)
 
     // ── PvP opponent lock (Task 2) ────────────────────────────────────────────
     // When a player lands a hit and PvP spar mode is on, lock them as THE
