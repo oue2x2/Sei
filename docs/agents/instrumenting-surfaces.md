@@ -87,6 +87,23 @@ closed session itself ends as `bot_session_ended` reason `world_closed` with
 `LAN_NOT_OPEN` ends are unchanged. Tests set `worldWaitMs: 0` for the old
 immediate refusal.
 
+**Why a Minecraft body dropped (261111, 261205).** `mc_session_actions`
+counts post-spawn drops: `body_drops`, `body_rejoins`, `drop_<class>`
+(`dropClassFor` in connect.js: kick / keepalive / socket / reset / other;
+`reset` = a socket error ECONNRESET / ECONNABORTED / EPIPE before nmp's bare
+`socketClosed` end), `drop_ping_failed` plus how the 3 liveness pings failed
+(`drop_ping_refused` = the LAN port closed, `drop_ping_timeout` = the host
+hung), `drop_kick_code` (latest kicked drop, `kickReasonCode`), and
+`rejoin_ms_total` / `rejoin_ms_max` (drop to re-spawn of in-process
+rejoins). Main adds `host_process` (alive / gone / unknown: is the Java
+process that hosted the world still running, `lastLanWorldPid` +
+`hostProcessState` in lanWatcher.ts) to `bot_session_ended` reason
+`world_closed`, and `host_restarted` (the world came back in a different
+process) to `world_wait_ended` trigger `world_closed` when both pids are
+known. In 14 days to 261205 every drop without a kick was followed by a
+dead ping and the world stayed away 17 s or more, so these fields are what
+tells a player leaving the world from a Minecraft crash or hang.
+
 **Goodbyes can set up the next session (261008, retention fix 2(c)).** Every
 goodbye tool (bot `quit_game` / `end_call`, chat-surface `quit_game` /
 `end_call`) takes an optional `next_time` field (prompt text in

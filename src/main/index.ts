@@ -55,6 +55,7 @@ import { WORLD_NOT_OPEN_CLASSES, worldWaitBucket } from './worldWait';
 import { createBotSupervisor, SUMMON_CANCELLED } from './botSupervisor';
 import { registerGameModule, getGameModule, listGameModules } from './games';
 import { createMinecraftGameModule } from './games/minecraft';
+import { hostProcessState, lastLanWorldPid } from './lanWatcher';
 import { createDontStarveGameModule } from './games/dontstarve';
 import { createStardewGameModule } from './games/stardew';
 import type { GameId, WorldState, WorldStates } from '../shared/gameIpc';
@@ -783,6 +784,9 @@ function broadcastAction(
  * that ended on an error also fires `bot_session_failed`, the post-join
  * counterpart of summon_failed. No-op when the session never went live.
  */
+/** 261205: host pid of the world that closed under each character (see closePlaySession). */
+const worldClosedPid = new Map<string, number | null>();
+
 function closePlaySession(id: string, end: SessionEndProps, failed: boolean): void {
   // Taken before the live check so a session that never went live leaves
   // nothing behind for the next one.
@@ -813,12 +817,24 @@ function closePlaySession(id: string, end: SessionEndProps, failed: boolean): vo
   }
   // One event name across games (the analytics dashboard sums playtime by
   // event name, keyed on `duration_ms`); `game` is the split.
+  // 261205 (user feedback 5014439d): a Minecraft world that closed under the
+  // companion. Is the Java process that hosted it still running ('alive' =
+  // Minecraft left the world or hangs, 'gone' = it exited or crashed)? The
+  // pid is kept so world_wait_ended can say whether the world came back in a
+  // new process (host_restarted).
+  const hostProps: { host_process?: 'alive' | 'gone' | 'unknown' } = {};
+  if (started.game === 'minecraft' && end.reason === 'world_closed') {
+    const pid = lastLanWorldPid();
+    hostProps.host_process = hostProcessState(pid);
+    worldClosedPid.set(id, pid);
+  }
   capture('bot_session_ended', {
     character_id: id,
     duration_ms: durationMs,
     duration_s: durationS,
     game: started.game,
     ...actionSummary,
+    ...hostProps,
     // 261104: respawns, deaths and last_death_cause (a game id).
     ...(started.game === 'dontstarve' ? dstLives : {}),
     ...end,
@@ -1606,6 +1622,15 @@ async function bootstrap(): Promise<void> {
         capture('world_wait_started', { character_id: ev.characterId, game: ev.game, trigger: ev.trigger });
         return;
       }
+      // 261205: did the world come back in a new Minecraft process (it was
+      // restarted: a crash or the player closed the game) or the same one?
+      const closedPid = worldClosedPid.get(ev.characterId);
+      worldClosedPid.delete(ev.characterId);
+      const reopenedPid = ev.worldOpened ? lastLanWorldPid() : null;
+      const restartProps =
+        ev.game === 'minecraft' && ev.trigger === 'world_closed' && closedPid != null && reopenedPid != null
+          ? { host_restarted: closedPid !== reopenedPid }
+          : {};
       capture('world_wait_ended', {
         character_id: ev.characterId,
         game: ev.game,
@@ -1615,6 +1640,7 @@ async function bootstrap(): Promise<void> {
         wait_ms: ev.waitMs,
         wait_bucket: worldWaitBucket(ev.waitMs),
         ...(ev.errorClass ? { error_class: ev.errorClass } : {}),
+        ...restartProps,
       });
     },
     onSummonFailure: (info) => {

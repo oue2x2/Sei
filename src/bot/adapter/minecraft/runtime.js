@@ -116,13 +116,35 @@ const LIVENESS_PING_GAP_MS = 1000
 export const STABLE_CONNECTION_MS = 5 * 60_000
 
 /**
+ * 261205 (user feedback 5014439d, "she randomly disconnects, sometimes takes
+ * a while to rejoin"): how the liveness ping failed, for the session
+ * telemetry. 'refused' = nothing listens on the LAN port any more (the world
+ * closed or Minecraft exited); 'timeout' = the port took the connection but
+ * never answered (the host is frozen or badly lagging); 'other' = anything
+ * else. Every drop without a kick ended with a dead ping and nothing said
+ * which of these it was. Exported for tests.
+ * @param {unknown} err  the last failed ping's error
+ * @returns {'refused'|'timeout'|'other'}
+ */
+export function pingFailKind(err) {
+  const code = String(err?.code ?? '')
+  if (code === 'ECONNREFUSED') return 'refused'
+  if (code === 'LAN_PING_TIMEOUT' || code === 'ETIMEDOUT') return 'timeout'
+  return 'other'
+}
+
+/**
  * True when any of the pings answers. Exported for tests.
  * @param {() => Promise<unknown>} ping  one status ping with the given timeout
+ * @param {object} [opts]
+ * @param {(err: unknown) => void} [opts.onMiss]  each failed ping's error
  */
-export async function worldAnswers(ping, { timeouts = LIVENESS_PING_TIMEOUTS_MS, gapMs = LIVENESS_PING_GAP_MS, stopped = () => false } = {}) {
+export async function worldAnswers(ping, { timeouts = LIVENESS_PING_TIMEOUTS_MS, gapMs = LIVENESS_PING_GAP_MS, stopped = () => false, onMiss } = {}) {
   for (let i = 0; i < timeouts.length; i++) {
     if (stopped()) return false
-    try { await ping(timeouts[i]); return true } catch { /* try again */ }
+    try { await ping(timeouts[i]); return true } catch (err) {
+      try { onMiss?.(err) } catch { /* telemetry only */ }
+    }
     if (i < timeouts.length - 1 && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs))
   }
   return false
@@ -154,6 +176,9 @@ export async function createRuntime(config, hooks) {
   let _readyFired = false
   let _reconnectAttempts = 0
   let _lastSpawnAt = 0
+  // 261205: when the drop that a pending rejoin follows happened (null when
+  // no rejoin is pending), for the drop-to-spawn time.
+  let _rejoinDropAt = null
   // 261203: the latest connection's Fabric registry sync outcome, so every
   // terminal failure (not just the modded one) reports it.
   let _lastFabricSync = null
@@ -213,7 +238,17 @@ export async function createRuntime(config, hooks) {
         // the first time mineflayer's spawn event lands so the supervisor's
         // "Connecting…" → "Online" flip happens at the right moment.
         _lastSpawnAt = Date.now()
-        if (_readyFired) return
+        if (_readyFired) {
+          // 261205: a rejoin after a post-spawn drop landed; how long the
+          // player saw her gone (drop to spawn) goes in the session telemetry.
+          if (_rejoinDropAt != null) {
+            const gone = _lastSpawnAt - _rejoinDropAt
+            _rejoinDropAt = null
+            logger.info(`[sei] Rejoined ${gone}ms after the drop.`)
+            try { sessionActionStats.noteRejoinSpawn(gone) } catch {}
+          }
+          return
+        }
         _readyFired = true
         // A successful spawn means the server is reachable; reset the
         // reconnect counter so future drops don't count against the original cap.
@@ -361,18 +396,24 @@ export async function createRuntime(config, hooks) {
             }
             if (_stopped) return
             // closed, unreachable, or version weirdness on every ping → terminal path
+            let lastMiss = null
             const worldStillOpen = await worldAnswers((timeoutMs) => resolveServerVersion({
               host: mc.host, port: mc.port, timeoutMs,
               logger: { info: () => {} }, // quiet — this is a liveness probe, not version resolution
-            }), { stopped: () => _stopped })
+            }), { stopped: () => _stopped, onMiss: (err) => { lastMiss = err } })
             if (_stopped) return
-            const noteDrop = (o) => { try { sessionActionStats.noteBodyDrop({ cls: info?.dropClass, ...o }) } catch {} }
+            const noteDrop = (o) => {
+              try {
+                sessionActionStats.noteBodyDrop({ cls: info?.dropClass, kickCode: info?.kickCode ?? null, ...o })
+              } catch {}
+            }
 
             if (worldStillOpen) {
               if (_lastSpawnAt && droppedAt - _lastSpawnAt >= STABLE_CONNECTION_MS) _reconnectAttempts = 0
               _reconnectAttempts += 1
               if (_reconnectAttempts <= MAX_RECONNECT_ATTEMPTS) {
                 noteDrop({ rejoin: true })
+                _rejoinDropAt ??= droppedAt
                 logger.info(
                   `[sei] Kicked from the world but it is still open (${humanizedReason}) — ` +
                   `rejoining in ${mc.reconnect_delay_ms}ms ` +
@@ -403,10 +444,12 @@ export async function createRuntime(config, hooks) {
               return
             }
 
-            noteDrop({ pingFailed: true })
+            const pingFail = pingFailKind(lastMiss)
+            noteDrop({ pingFailed: true, pingFail })
             _stopped = true
             logger.info(
-              `[sei] Lost connection to the LAN world (${humanizedReason}) — stopping. ` +
+              `[sei] Lost connection to the LAN world (${humanizedReason}; ` +
+              `drop ${info?.dropClass ?? 'other'}, ping ${pingFail}) — stopping. ` +
               `Re-open the world to LAN and click Summon again.`,
             )
             try { onDisconnected({ reason: humanizedReason, willRetry: false }) } catch {}

@@ -568,14 +568,23 @@ export function fabricSyncOutcome(bot) {
  * sent a disconnect; 'keepalive' = no keep-alive from the server for 30s
  * (nmp ends the client with 'keepAliveError'); 'socket' = the socket closed
  * with no reason; 'reset' = ECONNRESET / EPIPE; 'other' = anything else.
+ *
+ * 261205: nmp reports a socket error (ECONNRESET when the host process dies
+ * or aborts the connection) as an 'error' event followed by a plain
+ * 'socketClosed' end, so 'reset' never fired and every drop without a kick
+ * read as 'socket'. `errCode` is the code of the socket error seen just
+ * before the end, which splits a reset from a clean close.
  * @param {string} raw  the end reason text
  * @param {string|null} kickCode
+ * @param {string|null} [errCode]  socket error code seen before the end
  */
-export function dropClassFor(raw, kickCode) {
+export function dropClassFor(raw, kickCode, errCode = null) {
   if (kickCode) return 'kick'
   const r = String(raw ?? '')
   if (/keepalive/i.test(r)) return 'keepalive'
-  if (/^\s*socketclosed\s*$/i.test(r)) return 'socket'
+  if (/^\s*socketclosed\s*$/i.test(r)) {
+    return /^(ECONNRESET|ECONNABORTED|EPIPE)$/.test(String(errCode ?? '')) ? 'reset' : 'socket'
+  }
   if (/ECONNRESET|EPIPE|reset/i.test(r)) return 'reset'
   return 'other'
 }
@@ -783,7 +792,12 @@ export function createBotInstance({
     },
   })
 
+  // 261205: the code of the last socket-level error (ECONNRESET, EPIPE, ...),
+  // for dropClassFor. nmp ends the client with a bare 'socketClosed' after it.
+  let _lastSocketErrCode = null
+
   bot.on('error', (err) => {
+    if (err && typeof err.code === 'string') _lastSocketErrCode = err.code
     const reason = humanizeReason(err && (err.message || err))
     logger.warn?.(`[sei] Connection error: ${reason}`)
     // 260508-nkk: surfaced 'error' before spawn means the connection died
@@ -842,7 +856,7 @@ export function createBotInstance({
         modded: isModdedHostRejection(effective),
         onlineMode: isOnlineModeRejection(effective),
         kickCode,
-        dropClass: dropClassFor(raw, kickCode),
+        dropClass: dropClassFor(raw, kickCode, _lastSocketErrCode),
         // 261203: how the Fabric registry sync went, for summon analytics.
         fabricSync: fabricSyncOutcome(bot),
       })

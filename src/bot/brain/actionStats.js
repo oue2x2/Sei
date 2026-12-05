@@ -200,6 +200,8 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
   let latencySink = null
   let meta = {}
   let metaProvider = null
+  /** 261205: kick code of the latest kicked drop (noteBodyDrop), or null. */
+  let dropKickCode = null
   let dirty = false
 
   function reset() {
@@ -225,6 +227,7 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
     llmCalls = []
     turns = { game: 0, app: 0 }
     lastLlmErrorAt = -Infinity
+    dropKickCode = null
     dirty = false
   }
   reset()
@@ -408,11 +411,26 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
      * and she is rejoining; `pingFailed` = no status ping answered, so the
      * session ends as world_closed.
      */
-    noteBodyDrop({ cls = 'other', rejoin = false, pingFailed = false } = {}) {
+    noteBodyDrop({ cls = 'other', rejoin = false, pingFailed = false, pingFail = null, kickCode = null } = {}) {
       bump('body_drops')
       bump(`drop_${DROP_CLASSES.includes(cls) ? cls : 'other'}`)
       if (rejoin) bump('body_rejoins')
       if (pingFailed) bump('drop_ping_failed')
+      // 261205: how the dead ping failed (refused = port closed, timeout =
+      // host hung) and the kick code of the latest kicked drop (a short
+      // allowlisted code from kickReasonCode, never the server's text).
+      if (pingFailed && (pingFail === 'refused' || pingFail === 'timeout')) bump(`drop_ping_${pingFail}`)
+      if (typeof kickCode === 'string' && /^[a-z0-9_.]{1,40}$/.test(kickCode)) dropKickCode = kickCode
+    },
+    /**
+     * 261205: a rejoin after a post-spawn drop spawned `ms` after the drop
+     * (how long the player saw her gone). Total and max for the session.
+     */
+    noteRejoinSpawn(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return
+      const v = Math.round(ms)
+      bump('rejoin_ms_total', v)
+      if (v > (counters.rejoin_ms_max ?? 0)) counters.rejoin_ms_max = v
     },
     /**
      * A player line that should get a response. `voice` lines are counted but
@@ -469,7 +487,7 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
       return {
         v: 1,
         session_ms: Math.max(0, t - startedAt),
-        meta: { ...meta, ...provided },
+        meta: { ...meta, ...provided, ...(dropKickCode ? { drop_kick_code: dropKickCode } : {}) },
         actions: acts,
         counters: { ...counters, pending_chats: pendingChats.length },
         llm_errors: { ...llmErrors },
