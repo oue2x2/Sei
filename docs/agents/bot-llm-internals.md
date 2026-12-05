@@ -202,6 +202,28 @@ ends at it lay past the player, out of reach, while the result said
 gather_coal_give, give_far, dig_coal_cube, gather_coal_cube,
 gather_stone_outcrop); micro bench `gather_coal`.
 
+**Her own state in what she says (261204, pass 75 and its rework 75b).**
+Kept: craft results end with what the craft used up (", used up 1 oak_log",
+`usedNote`, craft.js), a refused craft names matching drops within 8m
+(`groundPartsNote`), and pickup's description says a toss from the player can
+land a few blocks past her. Added in 75b: the running gather's in_flight line
+says how many of the held items she had before it started ("you hold 5
+oak_log right now, 5 of them from before this gather started") and, once no
+new item has come in for `GATHER_STALL_MS` (20s), says so ("No new coal has
+come in for 25s"), inflight.js. Dropped after the paired compare on held-out
+characters (off-rate 2% to 13%): the ledger sentence telling her to count
+from the inventory (she read the held total as gather progress: "five logs
+in, five to go" with 5 old logs and 0 new), give's "keep back what you still
+need" (it leaked into speech: "i'm keeping the last one", then "keeping the
+last log in my pocket" to "forget the logs, just meet me over here"), the
+came hold after walking to the player, the after-work note for put-off lines
+(it called a player's own gather "your own" work and brought back lines she
+had already answered), and the open ask on a running action. The two U1
+greeting silences in that compare were not the bot: both arms took the same
+`greetCrossed` turn, and only the timing of her hello against the eval's
+session_start decided whether the eval counted it. Tests:
+`qualityPass75.test.js`, craft.test.js, qualityPass7a.test.js.
+
 **Event-sourced FSM.** `src/bot/brain/fsm.js` is a priority queue with a
 single-flight dispatcher and one `AbortController`:
 

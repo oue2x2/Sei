@@ -21,6 +21,8 @@ import { goTo } from './pathfind.js'
 import { placeBlockAction } from './place.js'
 import { digReachDistance, DIG_REACH } from './dig.js'
 import { liveInventoryItems, liveCount, hasLiveInventory, waitInventoryQuiet } from '../observers/liveInventory.js'
+import { droppedItemName } from '../observers/entities.js'
+import { givenDropFor } from '../observers/givenDrops.js'
 
 export const CRAFT_TIMEOUT_MS = 8000
 
@@ -109,9 +111,61 @@ function missingFor(bot, itemId, craftingTable) {
 
 function notEnoughText(bot, itemId, item, craftingTable) {
   const miss = missingFor(bot, itemId, craftingTable)
+  const ground = groundPartsNote(bot, (shortfallFor(bot, itemId, craftingTable) ?? []).map((m) => m.id))
   return miss
-    ? `not enough materials to craft ${item}: it takes ${miss}`
-    : `not enough materials to craft ${item}`
+    ? `not enough materials to craft ${item}: it takes ${miss}${ground}`
+    : `not enough materials to craft ${item}${ground}`
+}
+
+// 261204 (quality pass 75): a refused craft says when what it is short of
+// lies on the ground near her. In gather_craft-02 of the 12-04 scorecard the
+// player said "here take 2 logs" and she called craft(crafting_table) twice
+// and craft(oak_planks) once into "not enough materials" before ever
+// calling pickup. A toss lands two or three blocks past her, outside the
+// auto-pickup box, so offered items often wait on the ground. Counts the
+// missing parts and what they are made from (logs for planks and sticks),
+// within GROUND_PARTS_M and not far above her; items she tossed to the
+// player herself stay theirs (givenDropFor).
+export const GROUND_PARTS_M = 8
+const GROUND_PARTS_ABOVE = 3
+function partNames(bot, ids) {
+  const out = new Set()
+  const add = (id, depth) => {
+    const name = nameById(bot, id)
+    if (out.has(name)) return
+    out.add(name)
+    if (depth <= 0) return
+    for (const v of recipeVariants(bot, id)) for (const sub of variantIngredients(v).keys()) add(sub, depth - 1)
+  }
+  for (const id of ids) add(id, MAX_PART_DEPTH)
+  return out
+}
+
+function groundPartsNote(bot, missIds) {
+  if (!missIds?.length) return ''
+  const here = bot?.entity?.position
+  if (!here) return ''
+  const want = partNames(bot, missIds)
+  const found = new Map()
+  let far = 0
+  for (const e of Object.values(bot.entities ?? {})) {
+    if (!e?.position || e.isValid === false) continue
+    const it = droppedItemName(e)
+    if (!it || !want.has(it.name)) continue
+    const p = e.position
+    if (p.y > here.y + GROUND_PARTS_ABOVE) continue
+    const d = Math.hypot(p.x - here.x, p.y - here.y, p.z - here.z)
+    if (d > GROUND_PARTS_M) continue
+    try { if (givenDropFor(bot, e)) continue } catch { /* count it */ }
+    found.set(it.name, (found.get(it.name) ?? 0) + it.count)
+    far = Math.max(far, d)
+  }
+  if (!found.size) return ''
+  const list = [...found].map(([name, n]) => `${n} ${name}`)
+  const what = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0]
+  const within = Math.max(1, Math.ceil(far))
+  const one = found.size === 1 && [...found.values()][0] === 1
+  return `. ${what} ${one ? 'lies' : 'lie'} on the ground within ${within} blocks of you: pickup collects ${one ? 'it' : 'them'}, then craft again`
 }
 
 const SHORT_LINE_MAX_AGE_MS = 5 * 60_000
@@ -387,6 +441,8 @@ export async function craftAction(args, bot, config) {
     }
   }
 
+  // 261204 (pass 75): what the craft used up, from the bag before and after.
+  const startCounts = countsByName(bot)
   let recipes
   try { recipes = bot.recipesFor(itemId, null, 1, tableBlock) } catch { recipes = null }
   let partsMade = []
@@ -444,7 +500,7 @@ export async function craftAction(args, bot, config) {
   if (first !== 'ok') return first === 'failed' ? `cannot craft ${item}` : `cannot craft ${item}: ${first}`
   // 261017 (pass 14b): a table she crafted at counts as hers for the spine.
   if (tableBlock?.position) recordOwnStation(bot, 'crafting_table', tableBlock.position)
-  if (!live) return `crafted ${produced} ${item}${over}${partsNote}${tableNote}${placeNote(item)}`
+  if (!live) return `crafted ${produced} ${item}${over}${partsNote}${usedNote(bot, startCounts, item)}${tableNote}${placeNote(item)}`
 
   if (await waitInventoryQuiet(bot, withSignal(SETTLE_AFTER, signal)) === 'aborted') return 'aborted'
   let got = liveCount(bot, itemId) - before
@@ -469,8 +525,42 @@ export async function craftAction(args, bot, config) {
   if (got <= 0) {
     return `the craft of ${item} did not go through: the server put the materials back${retried ? ' twice' : ''}, and you have ${have} ${item}. Check your inventory and try craft again`
   }
+  const used = usedNote(bot, startCounts, item)
   if (got < produced) {
-    return `crafted ${got} ${item}, not ${produced}: the server undid the rest (you have ${have} ${item})${partsNote}${tableNote}${placeNote(item)}`
+    return `crafted ${got} ${item}, not ${produced}: the server undid the rest (you have ${have} ${item})${partsNote}${used}${tableNote}${placeNote(item)}`
   }
-  return `crafted ${got} ${item}${over}${partsNote}${tableNote}${placeNote(item)}`
+  return `crafted ${got} ${item}${over}${partsNote}${used}${tableNote}${placeNote(item)}`
+}
+
+// 261204 (quality pass 75): the craft result names what it used up. The
+// result line is what the conversation transcript keeps of a craft ("game:
+// you used craft: crafted 1 crafting_table, made 4 oak_planks for it
+// first"), and nothing in it said the logs were gone: in work_session-02 of
+// the 12-04 scorecard she said "six logs" four times while gathering, two
+// crafts took three of them, and asked a minute later she said "still
+// standing with six logs" with oak_log×3 in her snapshot. The clause sits
+// before the first ';' so the transcript keeps it (sessionEvents clip). Net
+// per item over the whole craft, parts included, so planks made from logs
+// and then used read as the logs they came from.
+function countsByName(bot) {
+  const out = new Map()
+  for (const it of liveInventoryItems(bot)) {
+    if (!it?.name) continue
+    out.set(it.name, (out.get(it.name) ?? 0) + (it.count ?? 0))
+  }
+  return out
+}
+
+function usedNote(bot, before, item) {
+  if (!before) return ''
+  const after = countsByName(bot)
+  const parts = []
+  for (const [name, n] of before) {
+    if (name === item) continue
+    const d = n - (after.get(name) ?? 0)
+    if (d > 0) parts.push(`${d} ${name}`)
+  }
+  if (!parts.length) return ''
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
+  return `, used up ${list}`
 }

@@ -305,7 +305,7 @@ export const ACTION_DESCRIPTIONS = {
     'Hand items to the player: `{item, count?}` (default: all you have of it). Walks over to them first when they are more than a few blocks away, faces them, and tosses the items at their feet. Giving something to them always takes this call; until it runs, the items stay in your inventory. One call hands over one kind of item, so to hand over two kinds, call give once for each in the same turn.',
 
   pickup:
-    'Walk over dropped items near you so they land in your inventory: `{item?:"<id>", maxDistance?:1-32}` (default 16). Without `item` it collects every drop in range, closest first. The result lists what actually reached your inventory. Use it to get your things back after you die or to collect mob drops.',
+    'Walk over dropped items near you so they land in your inventory: `{item?:"<id>", maxDistance?:1-32}` (default 16). Without `item` it collects every drop in range, closest first. The result lists what actually reached your inventory. Use it to get your things back after you die, to collect mob drops, and to take what the player tossed you, which can land a few blocks past you: pick it up before you craft with it.',
 
   activateBlock:
     'Open or toggle a world block — door, gate, trapdoor, lever, button: `{block:"oak_door"}` for the nearest, or aim with a target/coords. Must be within reach. Use it to pass through a closed door or gate. Distinct from activating a HELD item.',
