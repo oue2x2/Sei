@@ -408,7 +408,10 @@ range (`A–Z`), never as prose punctuation.
   let the ready-time system-proxy install load the undici package (~110
   files, synchronous) in front of the window.
   `startupMarks.ts` stamps each phase; `app_window_shown` and the renderer's
-  `app_first_view` carry them as `<phase>_ms` props. The window's first
+  `app_first_view` carry them as `<phase>_ms` props; `app_first_view` also
+  splits its `renderer_ms` into the renderer's own phases
+  (`renderer_<phase>_ms`, same clock, `shared/firstViewMarks.ts`; 261205).
+  A new await on the boot path gets a phase there. The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.

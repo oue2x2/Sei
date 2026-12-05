@@ -56,6 +56,34 @@ describe('createGatedIpc', () => {
     expect(raw.send).toHaveBeenCalledWith('app:renderer-ready');
   });
 
+  it('reports the gate opening once, before the held calls run, and a throwing reporter never blocks it (T627)', async () => {
+    let open!: () => void;
+    const order: string[] = [];
+    const raw = {
+      invoke: vi.fn((channel: string) => {
+        if (channel === 'app:ipc-ready') return new Promise<void>((r) => (open = r));
+        order.push(`invoke ${channel}`);
+        return Promise.resolve('ok');
+      }),
+      send: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    const onOpen = vi.fn(() => {
+      order.push('open');
+      throw new Error('no timeline');
+    });
+    const ipc = createGatedIpc(raw as unknown as GatedIpc, 'app:ipc-ready', onOpen);
+    const a = ipc.invoke('config:get');
+    await flush();
+    expect(onOpen).not.toHaveBeenCalled();
+    open();
+    await expect(a).resolves.toBe('ok');
+    await ipc.invoke('chars:list');
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['open', 'invoke config:get', 'invoke chars:list']);
+  });
+
   it('never delays push listeners', () => {
     const { raw, ipc } = fakeIpc(new Promise(() => {}));
     const h = () => {};

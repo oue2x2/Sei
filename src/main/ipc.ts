@@ -3711,6 +3711,11 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
           /* shape only; leave it out */
         }
         console.log(`[sei] startup: first_view ${String(fv.view_kind)} +${String(fv.ms_since_process_start)}ms (auth wait ${String(fv.waited_auth_ms ?? 0)}ms)`);
+        // 261205 (T627): the renderer's own phases, ms since its navigation start.
+        const phases = Object.entries(fv)
+          .filter(([k]) => k.startsWith('renderer_') && k !== 'renderer_ms')
+          .map(([k, v]) => `${k.replace(/^renderer_/, '').replace(/_ms$/, '')}=${String(v)}`);
+        console.log(`[sei] startup: renderer ${String(fv.renderer_ms ?? '?')}ms: ${phases.join(' ')}`);
         trackAnalytics(event, fv);
         return;
       }

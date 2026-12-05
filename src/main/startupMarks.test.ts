@@ -58,6 +58,26 @@ describe('firstViewProps', () => {
     expect(p.waited_auth_ms).toBe(30 * 60_000);
   });
 
+  it('keeps the renderer boot phases bounded and drops anything else (T627)', () => {
+    const p = firstViewProps(
+      {
+        view_kind: 'home',
+        renderer_ms: 1500,
+        renderer_script_start_ms: 120.4,
+        renderer_ipc_ready_ms: 800.6,
+        renderer_route_ms: 1e12,
+        renderer_config_ms: -3,
+        renderer_bogus_ms: 5,
+        email: 'user@example.com',
+      },
+      3000,
+    );
+    expect(p).toMatchObject({ renderer_script_start_ms: 120, renderer_ipc_ready_ms: 801, renderer_route_ms: 30 * 60_000 });
+    expect(p).not.toHaveProperty('renderer_config_ms');
+    expect(p).not.toHaveProperty('renderer_bogus_ms');
+    expect(p).not.toHaveProperty('email');
+  });
+
   it('accepts a malformed payload', () => {
     expect(firstViewProps(null, 5)).toMatchObject({ view_kind: 'other', ms_since_process_start: 5 });
   });

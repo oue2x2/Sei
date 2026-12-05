@@ -47,9 +47,19 @@ import type { AnimaStatus } from '../shared/anima';
 import type { AvatarLibraryView } from '../shared/avatarLibrary';
 import { unwrapIpcRejection } from '../shared/ipcError';
 import { createGatedIpc } from './mainReadyGate';
+import { rendererMarkName } from '../shared/firstViewMarks';
 
 // 261123: calls wait until main has registered its handlers (mainReadyGate.ts).
-const ipcRenderer = createGatedIpc(rawIpcRenderer, IpcChannel.app.ipcReady);
+// 261205 (T627): the gate opening is the renderer's ipc_ready launch phase, a
+// performance mark on the page's timeline (the renderer reads it for
+// app_first_view, renderer lib/rendererMarks.ts).
+const ipcRenderer = createGatedIpc(rawIpcRenderer, IpcChannel.app.ipcReady, () => {
+  try {
+    performance.mark(rendererMarkName('ipc_ready'));
+  } catch {
+    /* timing only */
+  }
+});
 
 /** 261123: main's process start (epoch ms) for the boot splash, from `--sei-process-start=` (windowChrome.ts). */
 function launchStartedAtFromArgv(argv: readonly string[]): number | undefined {

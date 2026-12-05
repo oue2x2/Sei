@@ -18,7 +18,7 @@ import type { IpcRenderer } from 'electron';
 
 export type GatedIpc = Pick<IpcRenderer, 'invoke' | 'send' | 'on' | 'off'>;
 
-export function createGatedIpc(raw: GatedIpc, readyChannel: string): GatedIpc {
+export function createGatedIpc(raw: GatedIpc, readyChannel: string, onOpen?: () => void): GatedIpc {
   let open = false;
   // A probe that throws or returns no promise opens the gate too.
   const ready: Promise<void> = new Promise<unknown>((resolve) => resolve(raw.invoke(readyChannel)))
@@ -28,6 +28,12 @@ export function createGatedIpc(raw: GatedIpc, readyChannel: string): GatedIpc {
     )
     .then(() => {
       open = true;
+      // 261205 (T627): launch timing (the renderer's ipc_ready phase). Never blocks the gate.
+      try {
+        onOpen?.();
+      } catch {
+        /* timing only */
+      }
     });
   return {
     invoke: (channel: string, ...args: unknown[]) =>
