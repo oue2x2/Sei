@@ -67,6 +67,12 @@ const COUNTER_KEYS = [
   'drop_reset',
   'drop_other',
   'drop_ping_failed',
+  // 261205: how that dead ping failed (refused = the port closed, timeout =
+  // the host hung), and how long in-process rejoins left her gone.
+  'drop_ping_refused',
+  'drop_ping_timeout',
+  'rejoin_ms_total',
+  'rejoin_ms_max',
   // 261126: personality calls the bot's client-side rate limit dropped.
   'llm_rate_limited',
 ] as const;
@@ -174,6 +180,9 @@ export function mcSessionActionsProps(
     cleanString(meta.model_id, /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/, 80),
   );
   out.mc_version = cleanString(meta.mc_version, /^\d+\.\d+(\.\d+)?([-.][A-Za-z0-9.]+)?$/, 20);
+  // 261205: kick code of the latest kicked drop (kickReasonCode: a vanilla
+  // disconnect key or a fixed code, never the server's text).
+  out.drop_kick_code = cleanString(meta.drop_kick_code, /^[a-z0-9_.]{1,40}$/, 40);
 
   // Per-action rows, validated; ranked by attempts so the cap keeps the busiest.
   const rows: Array<{ key: string; e: z.infer<typeof ActionEntrySchema> }> = [];

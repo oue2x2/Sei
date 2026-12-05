@@ -11,4 +11,16 @@ describe('dropClassFor', () => {
     expect(dropClassFor(undefined, null)).toBe('other')
     expect(dropClassFor('socketClosed', 'timeout')).toBe('kick')
   })
+
+  // 261205: nmp ends a reset socket with a bare 'socketClosed' after an
+  // 'error' event, so the error code is what tells a reset from a clean close.
+  it('a socketClosed end after a reset error is a reset', () => {
+    expect(dropClassFor('socketClosed', null, 'ECONNRESET')).toBe('reset')
+    expect(dropClassFor('socketClosed', null, 'ECONNABORTED')).toBe('reset')
+    expect(dropClassFor('socketClosed', null, 'EPIPE')).toBe('reset')
+    expect(dropClassFor('socketClosed', null, 'ERR_SOMETHING')).toBe('socket')
+    expect(dropClassFor('socketClosed', null, null)).toBe('socket')
+    expect(dropClassFor('keepAliveError', null, 'ECONNRESET')).toBe('keepalive')
+    expect(dropClassFor('socketClosed', 'server_shutdown', 'ECONNRESET')).toBe('kick')
+  })
 })

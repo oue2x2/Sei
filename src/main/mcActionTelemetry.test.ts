@@ -110,6 +110,25 @@ describe('mcSessionActionsProps', () => {
     expect(Object.keys(props).length).toBeLessThan(200);
   });
 
+  // 261205: why the body dropped, shape only.
+  it('carries the drop kick code and the ping / rejoin counters, and drops a kick text', () => {
+    const ok = mcSessionActionsProps(
+      parseActionStats(
+        snap({
+          meta: { mc_version: '26.3', drop_kick_code: 'timeout' },
+          counters: { body_drops: 2, drop_ping_refused: 1, drop_ping_timeout: 0, rejoin_ms_total: 9000, rejoin_ms_max: 9000 },
+        }),
+      ),
+      ctx,
+    );
+    expect(ok).toMatchObject({ drop_kick_code: 'timeout', drop_ping_refused: 1, drop_ping_timeout: 0, rejoin_ms_max: 9000, rejoin_ms_total: 9000 });
+    const junk = mcSessionActionsProps(
+      parseActionStats(snap({ meta: { drop_kick_code: 'Kicked by Steve: go away' } })),
+      ctx,
+    );
+    expect(junk.drop_kick_code).toBeNull();
+  });
+
   it('drops anything that is not a count, enum or identifier', () => {
     const props = mcSessionActionsProps(
       parseActionStats(
