@@ -1,6 +1,6 @@
 /**
  * 261207: the WorldLink avatar menu's Sei looks (which looks a character
- * offers, their labels, which one is on) and the analytics shape of a switch.
+ * offers, in which order, which one is on) and the analytics shape of a switch.
  */
 import { describe, expect, it } from 'vitest';
 import type { AvatarItem, AvatarLibraryView } from './avatarLibrary';
@@ -49,35 +49,48 @@ const suiRows = (): AvatarItem[] => [
   item({ id: CHIBI_ID, source: 'card', name: 'Chibi', sort_order: 1 }),
 ];
 
+const shape = (r: ReturnType<typeof seiLooksOf>) => r.looks.map((l) => [l.avatarId, l.card]);
+
 describe('seiLooksOf', () => {
   it('offers the one Sei avatar with no library (signed out, offline, old proxy)', () => {
     for (const v of [null, undefined, { state: 'none', list: null, pick_id: null, effective_id: null } as AvatarLibraryView]) {
-      const r = seiLooksOf(SUI, v);
-      expect(r.looks).toEqual([{ avatarId: null, label: null, translate: false, card: false }]);
+      const r = seiLooksOf(v);
+      expect(r.looks).toEqual([{ avatarId: null, card: false }]);
       expect(r.activeId).toBeNull();
     }
   });
 
   it('offers the one Sei avatar with a single portrait (most characters)', () => {
-    const r = seiLooksOf(OTHER, view([item({ source: 'card' })], { characterId: OTHER }));
+    const r = seiLooksOf(view([item({ source: 'card' })], { characterId: OTHER }));
     expect(r.looks).toHaveLength(1);
     expect(r.looks[0].avatarId).toBeNull();
   });
 
-  it('gives Sui Chibi then Classic, Classic on by default', () => {
-    const r = seiLooksOf(SUI, view(suiRows()));
-    expect(r.looks.map((l) => [l.avatarId, l.label, l.translate, l.card])).toEqual([
-      [CHIBI_ID, 'Chibi', true, true],
-      [ADULT_ID, 'Classic', true, false],
+  it('gives Sui her default (current) look first, then her chibi card look, default on', () => {
+    // The card row sorts first on the server; the default still leads.
+    const rows = [item({ id: CHIBI_ID, source: 'card', name: 'Chibi', sort_order: 0 }), item({ id: ADULT_ID, name: 'Sui', is_default: true, sort_order: 1, rev: 'b'.repeat(32) })];
+    const r = seiLooksOf(view(rows));
+    expect(shape(r)).toEqual([
+      [ADULT_ID, false],
+      [CHIBI_ID, true],
     ]);
     expect(r.activeId).toBe(ADULT_ID);
     expect(r.defaultId).toBe(ADULT_ID);
   });
 
+  it('treats any character with the same library data exactly like Sui (nothing keyed on her id, no names)', () => {
+    const sui = seiLooksOf(view(suiRows()));
+    const other = seiLooksOf(view(suiRows(), { characterId: OTHER }));
+    expect(other).toEqual(sui);
+    expect(JSON.stringify(other)).not.toMatch(/Chibi|Sui|Classic/);
+  });
+
   it("follows the viewer's own pick", () => {
-    const r = seiLooksOf(SUI, view(suiRows(), { pick: CHIBI_ID }));
+    const r = seiLooksOf(view(suiRows(), { pick: CHIBI_ID }));
     expect(r.activeId).toBe(CHIBI_ID);
     expect(r.defaultId).toBe(ADULT_ID);
+    // The order does not move with the pick.
+    expect(r.looks[0].avatarId).toBe(ADULT_ID);
   });
 
   it('leaves out model rows and rows that are not clean', () => {
@@ -86,28 +99,24 @@ describe('seiLooksOf', () => {
       item({ id: '33333333-3333-4333-8333-333333333333', kind: 'live2d', rev: 'c'.repeat(32) }),
       item({ id: '44444444-4444-4444-8444-444444444444', moderation: 'pending', rev: 'd'.repeat(32) }),
     ];
-    expect(seiLooksOf(SUI, view(rows)).looks.map((l) => l.avatarId)).toEqual([CHIBI_ID, ADULT_ID]);
+    expect(seiLooksOf(view(rows)).looks.map((l) => l.avatarId)).toEqual([ADULT_ID, CHIBI_ID]);
     // Only one clean portrait left: the single option.
     const one = [item({ source: 'card' }), item({ id: ADULT_ID, moderation: 'needs_review', rev: 'e'.repeat(32) })];
-    expect(seiLooksOf(OTHER, view(one, { characterId: OTHER })).looks[0].avatarId).toBeNull();
+    expect(seiLooksOf(view(one, { characterId: OTHER })).looks[0].avatarId).toBeNull();
   });
 
-  it('labels another character by card image or the row name', () => {
-    const rows = [item({ source: 'card', name: 'Card image' }), item({ id: ADULT_ID, name: '  Winter outfit  ', rev: 'f'.repeat(32) }), item({ id: '55555555-5555-4555-8555-555555555555', name: null, rev: '9'.repeat(32) })];
-    const r = seiLooksOf(OTHER, view(rows, { characterId: OTHER, def: null }));
-    expect(r.looks.map((l) => [l.label, l.translate])).toEqual([
-      ['Card image', true],
-      ['Winter outfit', false],
-      ['Image', true],
-    ]);
-    // No default and no pick: the first look is on.
+  it('with no default keeps the library order and turns the first look on', () => {
+    const third = '55555555-5555-4555-8555-555555555555';
+    const rows = [item({ id: third, sort_order: 2, rev: '9'.repeat(32) }), item({ source: 'card', sort_order: 0 }), item({ id: ADULT_ID, sort_order: 1, rev: 'f'.repeat(32) })];
+    const r = seiLooksOf(view(rows, { characterId: OTHER, def: null }));
+    expect(r.looks.map((l) => l.avatarId)).toEqual([CHIBI_ID, ADULT_ID, third]);
     expect(r.activeId).toBe(CHIBI_ID);
   });
 
   it('ignores a stale effective id that is not one of the looks', () => {
     const v = view(suiRows());
     v.effective_id = '66666666-6666-4666-8666-666666666666';
-    expect(seiLooksOf(SUI, v).activeId).toBe(ADULT_ID);
+    expect(seiLooksOf(v).activeId).toBe(ADULT_ID);
   });
 });
 
@@ -132,7 +141,7 @@ describe('look analytics', () => {
       error: 'server',
     });
     expect(
-      sanitizeSeilinkTrack(WORLDLINK_AVATAR_MENU_EVENT, { character_id: SUI, looks: 2, preview_face: 1, preview_card: 1, silhouettes: 500, extra: 'x' }),
-    ).toEqual({ character_id: SUI, looks: 2, preview_face: 1, preview_cutout: 0, preview_portrait: 0, preview_card: 1, silhouettes: 99 });
+      sanitizeSeilinkTrack(WORLDLINK_AVATAR_MENU_EVENT, { character_id: SUI, looks: 2, preview_face: 1, preview_keyed: 1, silhouettes: 500, extra: 'x' }),
+    ).toEqual({ character_id: SUI, looks: 2, preview_face: 1, preview_cutout: 0, preview_keyed: 1, preview_picture: 0, silhouettes: 99 });
   });
 });

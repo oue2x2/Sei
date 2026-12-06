@@ -10,6 +10,7 @@ import type { AvatarLibraryView } from '@shared/avatarLibrary';
 import { seiLooksOf, type SeiLooks } from '@shared/seilinkLooks';
 import { sei } from '../ipcClient';
 import { portraitSrc } from '../portraitSrc';
+import { framePreview } from './lookFrame';
 
 /** Her library view (cached in main; a pick or a sync pushes the new one). */
 export function useSeiLooks(characterId: string | undefined): { looks: SeiLooks; view: AvatarLibraryView | null; setView(v: AvatarLibraryView): void } {
@@ -40,12 +41,16 @@ export function useSeiLooks(characterId: string | undefined): { looks: SeiLooks;
       off?.();
     };
   }, [characterId]);
-  const looks = useMemo(() => seiLooksOf(characterId ?? '', view), [characterId, view]);
+  const looks = useMemo(() => seiLooksOf(characterId ? view : null), [characterId, view]);
   return { looks, view, setView };
 }
 
-/** Where a preview came from (analytics shape): main's three sources, her card picture, or none. */
-export type LookPreviewSource = 'face' | 'cutout' | 'portrait' | 'card' | 'silhouette';
+/**
+ * Where a preview came from (analytics shape): her face set frame, the cloud
+ * cut-out, a picture cut out here (keyed), a picture with its own background
+ * (the key found no clean figure), or none.
+ */
+export type LookPreviewSource = 'face' | 'cutout' | 'keyed' | 'picture' | 'silhouette';
 
 export interface LookPreview {
   url: string | null;
@@ -55,8 +60,10 @@ export interface LookPreview {
 }
 
 /**
- * The preview of one look. `card` looks (and her one Sei avatar) fall back to
- * her card picture; anything else with no preview is the silhouette.
+ * The preview of one look, framed like every other tile (lookFrame.ts):
+ * main's face set frame or cut-out, else the look's picture (main's
+ * download, or her card picture for her card look and her one Sei avatar)
+ * cut out here, else that picture as it is, else the silhouette.
  * `refresh` re-asks main (her face set landed, she switched looks).
  */
 export function useLookPreview(
@@ -64,40 +71,53 @@ export function useLookPreview(
   avatarId: string | null,
   opts: { card: boolean; portrait: string | null | undefined; refresh: number },
 ): LookPreview {
-  const fallback = useMemo<LookPreview>(() => {
-    const src = (avatarId === null || opts.card) && opts.portrait ? portraitSrc(opts.portrait) : null;
-    return src ? { url: src, source: 'card', settled: true } : { url: null, source: 'silhouette', settled: true };
-  }, [avatarId, opts.card, opts.portrait]);
+  const cardSrc = useMemo(() => ((avatarId === null || opts.card) && opts.portrait ? portraitSrc(opts.portrait) : null), [avatarId, opts.card, opts.portrait]);
   const [state, setState] = useState<LookPreview>({ url: null, source: 'silhouette', settled: false });
 
   useEffect(() => {
-    if (!characterId || !sei?.seilinkLookThumb) {
-      setState(fallback);
-      return;
-    }
     let live = true;
-    let made: string | null = null;
-    void Promise.resolve()
-      .then(() => sei.seilinkLookThumb?.(characterId, avatarId))
-      .catch(() => null)
-      .then((t) => {
-        if (!live) return;
-        if (!t?.bytes?.byteLength) {
-          setState(fallback);
-          return;
+    const made: string[] = [];
+    const own = (u: string): string => {
+      made.push(u);
+      return u;
+    };
+    void (async () => {
+      let raw: { url: string; input: 'figure' | 'picture'; source: 'face' | 'cutout' | null } | null = null;
+      try {
+        const t = characterId && sei?.seilinkLookThumb ? await sei.seilinkLookThumb(characterId, avatarId) : null;
+        if (t?.bytes?.byteLength) {
+          const url = own(URL.createObjectURL(new Blob([t.bytes as BlobPart], { type: t.mime })));
+          raw = t.source === 'portrait' ? { url, input: 'picture', source: null } : { url, input: 'figure', source: t.source };
         }
-        made = URL.createObjectURL(new Blob([t.bytes as BlobPart], { type: t.mime }));
-        setState({ url: made, source: t.source, settled: true });
-      });
+      } catch {
+        raw = null;
+      }
+      if (!raw && cardSrc) raw = { url: cardSrc, input: 'picture', source: null };
+      if (!live) return;
+      if (!raw) {
+        setState({ url: null, source: 'silhouette', settled: true });
+        return;
+      }
+      const framed = await framePreview(raw.url, raw.input);
+      if (!live) {
+        if (framed?.owned) URL.revokeObjectURL(framed.url);
+        return;
+      }
+      if (!framed) {
+        setState({ url: null, source: 'silhouette', settled: true });
+        return;
+      }
+      if (framed.owned) own(framed.url);
+      const source: LookPreviewSource = framed.kind === 'picture' ? 'picture' : framed.kind === 'keyed' ? 'keyed' : (raw.source ?? 'keyed');
+      setState({ url: framed.url, source, settled: true });
+    })();
     return () => {
       live = false;
       // The <img> keeps what it decoded; the next preview replaces it.
-      if (made) {
-        const u = made;
-        setTimeout(() => URL.revokeObjectURL(u), 2_000);
-      }
+      const urls = made.splice(0);
+      if (urls.length) setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 2_000);
     };
-  }, [characterId, avatarId, fallback, opts.refresh]);
+  }, [characterId, avatarId, cardSrc, opts.refresh]);
 
   return state;
 }

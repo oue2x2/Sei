@@ -748,8 +748,8 @@ if (
     // (the local fallback on, nothing in the cache), so it asks first.
     if (harnessParams.get('voicegate') === 'consent') answers.getConfig = async () => ({ stt_local_fallback: true });
   }
-  // &looks=sui (261207): the WorldLink avatar menu's two Sui looks (Chibi = her card row, Classic =
-  // her default). &lookpacks=<url of a packs dir>&chibipack=<pack id>: the chibi look's face set;
+  // &looks=sui (261207): the WorldLink avatar menu with Sui's library data (her card row and her
+  // default upload row). &lookpacks=<url of a packs dir>&chibipack=<pack id>: the chibi look's face set;
   // &classiccut=<png url>: the classic look's figure (as the cloud cut-out); &lookpick=chibi starts
   // on the chibi look; &lookthumb=0: main has no previews (the card picture / silhouette fallback).
   // A pick lands like main's: the library view, then (after &lookms, default 600) an avatar-manifest push.
@@ -821,7 +821,8 @@ if (
       if (id === CLASSIC && classicCut) {
         cut ??= getBytes(classicCut);
         const bytes = await cut;
-        return bytes ? { bytes, mime: 'image/png', source: 'portrait' } : null;
+        // Her current look: main's cloud cut-out; otherwise main's downloaded picture (keyed in the renderer).
+        return bytes ? { bytes, mime: 'image/png', source: shown === CLASSIC ? 'cutout' : 'portrait' } : null;
       }
       return null;
     };

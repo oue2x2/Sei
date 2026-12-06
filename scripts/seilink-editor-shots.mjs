@@ -75,7 +75,7 @@ const SHOTS = {
   'night-walls': ['time=night&items=1&panel=shell'],
   'night-avatar': ['time=night&items=1&panel=avatar'],
   // 261207: the Avatar panel's look previews (pass the looks with --extra), and picking the other Sui look.
-  avatar: ['time=day&panel=avatar'],
+  avatar: ['time=day&panel=avatar', async (page) => previewsSettled(page)],
   'avatar-pick-classic': ['time=day&panel=avatar', async (page) => pickLook(page, 'upload')],
   'avatar-pick-chibi': ['time=day&panel=avatar', async (page) => pickLook(page, 'card')],
   'night-item': ['time=night&items=1&panel=items&selected=3'],
@@ -274,6 +274,15 @@ async function pickLook(page, look) {
   await page.waitForFunction((l) => document.querySelector(`[data-room-editor] [data-look="${l}"]`)?.getAttribute('aria-pressed') === 'true', look, { timeout: 10_000 });
   // The stub lands the new face set after ~600 ms; then RoomAvatar crossfades (700 ms).
   await page.waitForTimeout(2500);
+  await previewsSettled(page);
+}
+/** Wait until every look tile shows its final preview (none still loading). */
+async function previewsSettled(page) {
+  await page.waitForFunction(() => {
+    const tiles = [...document.querySelectorAll('[data-room-editor] [data-look]')];
+    return tiles.length > 0 && tiles.every((t) => t.getAttribute('data-preview') !== 'loading');
+  }, null, { timeout: 15_000 });
+  await page.waitForTimeout(300);
 }
 const names = arg('shots', Object.keys(SHOTS).join(',')).split(',');
 let ROOM_CANVAS = [2560, 1440];

@@ -5,10 +5,13 @@
  * switch between").
  *
  * One tile per Sei look (shared/seilinkLooks.ts): her one Sei avatar, or for
- * a character with several library portraits (Sui: Chibi and Classic) one
- * each. Each tile shows a preview of that look (lib/seilink/useSeiLooks.ts:
- * her face set's neutral frame, the cut-out, the look's picture, her card
- * picture), and the silhouette only when there is nothing to show.
+ * any character with several library portraits one each, her default look
+ * first. Tiles carry no text (looks cannot be named; the aria-label is
+ * "Look 1", "Look 2"). Each tile shows that look as a cut-out figure, framed
+ * the same way (lib/seilink/useSeiLooks.ts, lookFrame.ts: her face set's
+ * neutral frame, the cloud cut-out, or her picture keyed out here); a
+ * picture with its own background only when it cannot be cut out, and the
+ * silhouette only when there is nothing to show.
  *
  * Picking a library look is the viewer's own avatar pick (avatarLibraryPick:
  * per user, remembered in UserConfig.avatar_prefs); main then switches her
@@ -88,8 +91,8 @@ export function AvatarLooks(props: AvatarLooksProps): React.ReactElement {
       looks: looks.looks.length,
       preview_face: n('face'),
       preview_cutout: n('cutout'),
-      preview_portrait: n('portrait'),
-      preview_card: n('card'),
+      preview_keyed: n('keyed'),
+      preview_picture: n('picture'),
       silhouettes: n('silhouette'),
     });
   };
@@ -127,9 +130,9 @@ export function AvatarLooks(props: AvatarLooksProps): React.ReactElement {
   const many = looks.looks.length > 1;
   return (
     <>
-      {looks.looks.map((look) => {
+      {looks.looks.map((look, i) => {
         const on = roomKind === 'sei' && (look.avatarId === null || look.avatarId === activeId);
-        const label = look.label === null ? t('Sei avatar') : look.translate ? t(look.label) : look.label;
+        const label = many ? t('Look {n}', { n: i + 1 }) : t('Sei avatar');
         return (
           <LookTile
             key={look.avatarId ?? 'single'}
@@ -138,7 +141,6 @@ export function AvatarLooks(props: AvatarLooksProps): React.ReactElement {
             portrait={props.portrait}
             refresh={refresh}
             label={label}
-            caption={many}
             on={on}
             busy={pending === look.avatarId && pending !== null}
             classes={props.classes}
@@ -157,7 +159,6 @@ function LookTile(p: {
   portrait?: string | null;
   refresh: number;
   label: string;
-  caption: boolean;
   on: boolean;
   busy: boolean;
   classes: AvatarLooksProps['classes'];
@@ -179,7 +180,6 @@ function LookTile(p: {
       className={p.on ? `${p.classes.option} ${p.classes.optionOn}` : p.classes.option}
       aria-pressed={p.on}
       aria-busy={p.busy}
-      title={p.label}
       aria-label={p.label}
       data-look={p.look.avatarId === null ? 'single' : p.look.card ? 'card' : 'upload'}
       data-preview={preview.settled ? source : 'loading'}
@@ -187,7 +187,7 @@ function LookTile(p: {
     >
       {url ? (
         <img
-          className={`${styles.preview} ${source === 'face' || source === 'cutout' ? styles.figure : ''}`}
+          className={`${styles.preview} ${source === 'picture' ? styles.picture : styles.figure}`}
           src={url}
           alt=""
           draggable={false}
@@ -196,7 +196,6 @@ function LookTile(p: {
       ) : preview.settled ? (
         <span className={p.classes.figureIcon} />
       ) : null}
-      {p.caption ? <span className={styles.caption}>{p.label}</span> : null}
       {p.busy ? <span className={styles.busy} aria-hidden="true" /> : null}
     </button>
   );

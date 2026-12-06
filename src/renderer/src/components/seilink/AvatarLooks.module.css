@@ -5,39 +5,19 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  /* Her face sits in the top half of every picture and bust. */
-  object-position: 50% 12%;
   pointer-events: none;
   user-select: none;
 }
 
-/* A face set frame or cut-out is a figure on transparency: show it whole, head to shoulders. */
+/* A figure framed head and shoulders on transparency (lookFrame.ts): the tile's background shows round her. */
 .figure {
-  inset: 8% 6% 0;
-  width: 88%;
-  height: 92%;
-  object-fit: cover;
-  object-position: 50% 0;
+  object-fit: contain;
 }
 
-.caption {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 10px 4px 4px;
-  font-family: var(--display);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: rgb(255 255 255 / 0.96);
-  background: linear-gradient(to top, rgb(0 0 0 / 0.5), rgb(0 0 0 / 0));
-  pointer-events: none;
+/* Last resort: a picture that could not be cut out, with its own background. Her face sits in the top half. */
+.picture {
+  object-fit: cover;
+  object-position: 50% 12%;
 }
 
 .busy {

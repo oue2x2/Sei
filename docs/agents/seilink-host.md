@@ -531,11 +531,14 @@ Shots: `scripts/seilink-host-shots.mjs --shots host-expression --facepacks ...`.
 The room editor's Avatar panel shows a preview of each Sei look instead of
 the old silhouette, and offers one tile per look when her avatar library
 lists two or more clean portrait rows (`shared/seilinkLooks.ts`
-`seiLooksOf`). Sui gets "Chibi" (her card row) and "Classic" (her current
-adult look, the default), chibi first; another character with several
-portraits gets "Card image" or the row's own name. Everyone else keeps the
-one "Sei avatar" tile. Tiles: `components/seilink/AvatarLooks.tsx`; the
-Live2D and upload tiles are unchanged.
+`seiLooksOf`). It is the same rule for every character: nothing is keyed on
+a character id. Sui's two looks are her library's card row (chibi) and an
+upload row that is her default (seeded server-side, the same shape an owner
+gets by uploading a picture and making it the default). The default look is
+the first tile, then the library order. Tiles carry no text (looks cannot
+be named); the aria-label is "Look 1", "Look 2" (or "Sei avatar" for the one
+tile). Tiles: `components/seilink/AvatarLooks.tsx`; the Live2D and upload
+tiles are unchanged.
 
 Picking a look is the viewer's own library pick (`avatarLibraryPick`,
 `UserConfig.avatar_prefs`, per user; the default clears the pick), so it
@@ -544,16 +547,27 @@ pack (a spare from disk, else one download), the avatar manifest goes out,
 and every RoomAvatar (editor, desktop host) crossfades. The editor shows the
 usual "Preparing {name}'s look…" line while it downloads.
 
-Previews (`main/seilink/lookThumbs.ts`, IPC `seilink:look-thumb`, no extra
-AI spend): the face set on disk when it is this look's (its neutral frame:
-`default_expression` / `default_pose` base), cached by the look's rev so it
-stays after a switch; the cloud cut-out for the one Sei avatar; a cached
-still; for a non-card library portrait not yet seen, one download shrunk to
-256 px PNG and cached. Card rows are never fetched here (the renderer shows
-her card picture, already loaded on the cards). Silhouette only when there is
-nothing. Cache: `<userData>/anima/thumbs/`, newest 48. Dev preview:
+Previews are all cut-out figures on the tile's own background, framed the
+same way (head and shoulders, `lib/seilink/lookFrame.ts` `figureCrop`), no
+extra AI spend:
+1. the face set on disk when it is this look's (main,
+   `main/seilink/lookThumbs.ts`, IPC `seilink:look-thumb`: its neutral frame,
+   `default_expression` / `default_pose` base), cached by the look's rev so
+   it stays after a switch;
+2. the cloud cut-out (the one Sei avatar);
+3. the look's picture keyed out in the renderer with the existing colour
+   key (`portraitCutout.ts` `buildCutout`, $0): her card picture (already
+   loaded on the cards; card rows are never fetched by main), or for a
+   non-card library portrait not seen yet, one download by main shrunk to a
+   256 px PNG and cached;
+4. that picture with its own background, only when the key finds no clean
+   figure (a painted room, a photo);
+5. the silhouette.
+
+Cache: `<userData>/anima/thumbs/`, newest 48. Dev preview:
 `?seilink=...&looks=sui` (`devHarnessStubs.ts`), shots with
-`scripts/seilink-editor-shots.mjs --extra '&looks=sui&...'`.
+`scripts/seilink-editor-shots.mjs --extra '&looks=sui&...'` (the avatar
+shots wait for every tile's `data-preview` to settle).
 
 ### Uploaded pictures (261116, product call 261116)
 

@@ -603,7 +603,7 @@ export function sanitizeSeilinkTrack(event: string, raw: Record<string, unknown>
 const LOOK_KINDS = ['single', 'card', 'upload', 'live2d'] as const;
 /** avatarLibraryPick failures (AvatarLibraryError, the reasons a pick can give). */
 const LOOK_ERRORS = ['not_found', 'offline', 'signed_out', 'rate_limited', 'network', 'server'] as const;
-const MENU_COUNTS = ['looks', 'preview_face', 'preview_cutout', 'preview_portrait', 'preview_card', 'silhouettes'] as const;
+const MENU_COUNTS = ['looks', 'preview_face', 'preview_cutout', 'preview_keyed', 'preview_picture', 'silhouettes'] as const;
 
 function avatarMenuProps(p: Record<string, unknown>): Record<string, Scalar> {
   const out: Record<string, Scalar> = { character_id: charId(p.character_id) };
