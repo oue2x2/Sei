@@ -1123,7 +1123,7 @@ public static class SeiCiCache {
       while ($sw.Elapsed.TotalSeconds -lt 90 -and -not (PidMark 'window-loaded' $p.Id $isApp)) { Start-Sleep -Milliseconds 100 }
       foreach ($k in $ExtraEnv.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
       $run = PidMark 'velopack-run' $p.Id
-      $probe = PidMark 'scan-probe' $p.Id
+      $probeMark = PidMark 'scan-probe' $p.Id
       $boot = PidMark 'boot' $p.Id
       $loaded = PidMark 'window-loaded' $p.Id $isApp
       $row = [ordered]@{
@@ -1131,8 +1131,8 @@ public static class SeiCiCache {
         scan = if ($run) { $run.scan } else { $null }
         precheck_ms = if ($run) { $run.precheck_ms } else { $null }
         run_ms = if ($run) { $run.run_ms } else { $null }
-        probe_ms = if ($probe) { $probe.ms } else { $null }
-        probe_pending = if ($probe) { $probe.pending } else { $null }
+        probe_ms = if ($probeMark) { $probeMark.ms } else { $null }
+        probe_pending = if ($probeMark) { $probeMark.pending } else { $null }
         boot_ms = if ($boot) { $boot.t - $t0 } else { $null }
         loaded_ms = if ($loaded) { $loaded.t - $t0 } else { $null }
         installed = if ($boot) { $boot.velopackInstalled } else { $null }
