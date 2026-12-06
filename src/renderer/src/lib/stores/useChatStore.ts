@@ -129,6 +129,15 @@ let offChatMessage: (() => void) | null = null;
 const pushQueue: Record<string, Promise<void>> = {};
 /** Bubbles queued but not yet revealed, per character. Drives `awaiting`. */
 const pushPending: Record<string, number> = {};
+/**
+ * sei#62: the send token of a typed (off-call) turn still waiting on main,
+ * per character. A line main pushes DURING the turn (the "let me check" before
+ * a web lookup) used to drop the typing indicator when it revealed, so the
+ * lookup and the answer's model call ran behind a silent screen; players read
+ * that as a stall and sent "???", which supersedes (aborts) the working turn.
+ * While this is set, a revealed push keeps `awaiting` up.
+ */
+const turnHold: Record<string, number> = {};
 
 /**
  * Account scope generation. Bumped by resetForScope(); every async path
@@ -308,8 +317,9 @@ export const useChatStore = create<ChatState>((set, get) => {
         appended = true;
         return {
           messages: { ...s.messages, [characterId]: [...list, message] },
-          // Stay "typing" while more of this burst is still queued behind us.
-          awaiting: { ...s.awaiting, [characterId]: (pushPending[characterId] ?? 0) > 0 },
+          // Stay "typing" while more of this burst is still queued behind us,
+          // or while the turn that pushed it is still running (sei#62).
+          awaiting: { ...s.awaiting, [characterId]: (pushPending[characterId] ?? 0) > 0 || turnHold[characterId] !== undefined },
         };
       });
       return appended;
@@ -625,6 +635,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       // Not sent (the share just ended, or no frame yet): the chat turn below
       // answers instead. Main persists its own copy of the line there.
     }
+    // sei#62: hold the typing indicator over lines main pushes mid-turn (see
+    // turnHold). Released the moment main answers, before the reveal below.
+    if (!inCall) turnHold[characterId] = token;
+    const releaseHold = (): void => {
+      if (turnHold[characterId] === token) delete turnHold[characterId];
+    };
     // Kick the reply off NOW so model generation overlaps the reading pause.
     const replyPromise = sei.chatSend({
       characterId,
@@ -635,6 +651,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       ...(typed ? { typed: true } : {}),
       ...(attachments ? { attachments } : {}),
     });
+    void replyPromise.then(releaseHold, releaseHold);
     try {
       if (realism) {
         // Task 2 — "reading" pause before the companion starts typing, scaled to
@@ -704,6 +721,11 @@ export const useChatStore = create<ChatState>((set, get) => {
         // its bubble lands; the broadcast drops it unless that chat is open.
         else offerChatLine(characterId, replies[i], lineCtx);
       }
+      // sei#62: every line of this turn was pushed early (or there was none):
+      // nothing above cleared the indicator the hold kept up.
+      if (!replies.length && !inCall) {
+        put((s) => ({ awaiting: { ...s.awaiting, [characterId]: (pushPending[characterId] ?? 0) > 0 } }));
+      }
       // Voice calls (260705): the companion called end_call() this turn. Its
       // goodbye replies are already queued for TTS above; the voice store ends
       // the call once they finish playing.
@@ -770,6 +792,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     for (const k of Object.keys(sendSeq)) delete sendSeq[k];
     for (const k of Object.keys(pushQueue)) delete pushQueue[k];
     for (const k of Object.keys(pushPending)) delete pushPending[k];
+    for (const k of Object.keys(turnHold)) delete turnHold[k];
     set({
       messages: {},
       awaiting: {},

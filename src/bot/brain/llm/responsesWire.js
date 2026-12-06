@@ -328,7 +328,7 @@ export function createResponsesAccumulator() {
         const done = ev.item ?? {}
         if (done.type === 'function_call') {
           const it = ensure(idx, { type: 'function_call' })
-          Object.assign(it, done, { arguments: typeof done.arguments === 'string' ? done.arguments : it.arguments })
+          Object.assign(it, done, { arguments: typeof done.arguments === 'string' ? done.arguments : it.arguments, closed: true })
           return { completedCall: callOf(it) }
         }
         if (done.type === 'message') {
@@ -460,8 +460,24 @@ export function finalizeResponses(acc) {
     : [...state.items.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v)
   // A completed response whose output array came back empty while text did
   // stream: trust the stream.
+  const streamed = [...state.items.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v)
   const useStream = state.finalOutput && ordered.length === 0 && state.items.size > 0
-  const list = useStream ? [...state.items.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v) : ordered
+  const list = useStream ? streamed : ordered
+  // sei#62 hardening: the terminal output is authoritative for what it
+  // carries, but a function call the stream already CLOSED
+  // (response.output_item.done) is never dropped because that output left it
+  // out, and neither is streamed text when it carries no message at all. A
+  // dropped call reads to the player as a "let me check" that never checks.
+  if (state.finalOutput && !useStream) {
+    const callKey = it => String(it?.call_id || it?.id || '')
+    const have = new Set(list.filter(it => it?.type === 'function_call').map(callKey))
+    if (!list.some(it => it?.type === 'message')) {
+      for (const it of streamed) if (it.type === 'message' && it.text) list.push(it)
+    }
+    for (const it of streamed) {
+      if (it.type === 'function_call' && it.closed && callKey(it) && !have.has(callKey(it))) list.push(it)
+    }
+  }
   let text = ''
   const toolUses = []
   for (const it of list) {

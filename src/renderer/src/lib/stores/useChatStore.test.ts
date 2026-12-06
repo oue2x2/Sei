@@ -534,3 +534,58 @@ describe('useChatStore.load: guided first moment', () => {
     expect(fm.getState().status).toBe('failed');
   });
 });
+
+describe('useChatStore.send: a line pushed mid-turn keeps the typing indicator (sei#62)', () => {
+  function companion(id: string, text: string): ChatMessage {
+    return { id, role: 'companion', text, ts: 0 };
+  }
+
+  async function sendWithDeferredReply() {
+    const reply = deferred<{ replies: ChatMessage[] }>();
+    const w = globalThis as unknown as { window: { sei: Record<string, unknown> } };
+    w.window.sei.chatSend = vi.fn(() => reply.promise);
+    w.window.sei.getCharacter = vi.fn(async () => null);
+    const store = await loadStore();
+    const { useUiStore } = await import('./useUiStore');
+    useUiStore.setState({ realisticTyping: false });
+    const sent = store.getState().send('c1', "what's the latest release?");
+    await flush();
+    return { store, reply, sent };
+  }
+
+  it('the "let me check" line reveals and the indicator stays up until the answer lands', async () => {
+    const { store, reply, sent } = await sendWithDeferredReply();
+    expect(store.getState().awaiting.c1).toBe(true);
+
+    // Main pushes the lead line before the web lookup; the turn keeps running.
+    pushHandler({ characterId: 'c1', message: companion('lead', 'lemme check') });
+    await flush();
+    expect(store.getState().messages.c1.map((m) => m.text)).toEqual(["what's the latest release?", 'lemme check']);
+    expect(store.getState().awaiting.c1).toBe(true);
+
+    reply.resolve({ replies: [companion('ans', 'latest is 0.7.1')] });
+    await sent;
+    expect(store.getState().messages.c1.map((m) => m.text).at(-1)).toBe('latest is 0.7.1');
+    expect(store.getState().awaiting.c1).toBe(false);
+  });
+
+  it('a turn whose every line was pushed early still clears the indicator when it ends', async () => {
+    const { store, reply, sent } = await sendWithDeferredReply();
+    pushHandler({ characterId: 'c1', message: companion('lead', 'one sec') });
+    await flush();
+    expect(store.getState().awaiting.c1).toBe(true);
+    reply.resolve({ replies: [] });
+    await sent;
+    expect(store.getState().awaiting.c1).toBe(false);
+  });
+
+  it('a pushed line with no turn running still drops the indicator once revealed', async () => {
+    const store = await loadStore();
+    const { useUiStore } = await import('./useUiStore');
+    useUiStore.setState({ realisticTyping: false });
+    pushHandler({ characterId: 'c1', message: companion('x', 'gg') });
+    await flush();
+    expect(store.getState().messages.c1).toHaveLength(1);
+    expect(store.getState().awaiting.c1).toBe(false);
+  });
+});
