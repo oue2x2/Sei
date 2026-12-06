@@ -35,6 +35,12 @@
  * sharing stops. Hanging up stops it too: the share cannot outlive the call it
  * belongs to.
  *
+ * 261207 (T641): the WorldLink pin, while the companion who lives in WorldLink
+ * is on this call (shared/seilinkPin.ts). Lit while she floats on top; a
+ * press floats her for calls (this one and the next ones: calls reuse the
+ * last mode) or, while she floats, brings her back to her room. Main decides
+ * (seilink:pin-press, via 'call').
+ *
  * The one-time discovery tip is NOT here (260803). It was, briefly, pointing at
  * this button. But you cannot reach these controls without already being on a
  * call, and a notice about a feature is worth nothing to someone who has
@@ -47,6 +53,10 @@ import { useUiStore } from '../../lib/stores/useUiStore';
 import { useVoiceStore } from '../../lib/stores/useVoiceStore';
 import { useBackseatStore } from '../../lib/stores/useBackseatStore';
 import { useDataStore } from '../../lib/stores/useDataStore';
+import { useSeilinkStore } from '../../lib/stores/useSeilinkStore';
+import { sei } from '../../lib/ipcClient';
+import { pinAvailable, worldlinkCompanion } from '@shared/seilinkPin';
+import { PinIcon } from '../seilink/roomEditorIcons';
 import {
   MicIcon,
   MicOffIcon,
@@ -136,6 +146,13 @@ export function CallControls({
           ? t('Start a voice call to share your screen')
           : null;
 
+  // 261207: the WorldLink pin (only while she is on this call).
+  const wlAvailable = useSeilinkStore((s) => s.availability?.enabled === true);
+  const wlStatus = useSeilinkStore((s) => s.status);
+  const wlId = worldlinkCompanion(wlStatus);
+  const showPin = pinAvailable({ available: wlAvailable, status: wlStatus }) && !!wlId && participants.includes(wlId);
+  const floating = wlStatus.floating === true;
+  const pinLabel = floating ? t('Back to the room') : t('Float on top');
   const small = size === 'sm';
   const btn = small ? `${styles.pillBtn} ${styles.pillBtnSm}` : styles.pillBtn;
   const iconPx = small ? 16 : 22;
@@ -233,6 +250,20 @@ export function CallControls({
         {sharing ? <ScreenShareOffIcon size={iconPx} /> : <ScreenShareIcon size={iconPx} />}
       </button>
 
+      {showPin ? (
+        <button
+          type="button"
+          className={floating ? `${btn} ${styles.pillBtnToggled}` : btn}
+          onClick={() => void sei.seilinkPinPress?.('call').catch(() => {})}
+          aria-pressed={floating}
+          aria-label={pinLabel}
+          data-tip={pinLabel}
+          data-tip-up={tipUp}
+          data-testid="call-pin"
+        >
+          <PinIcon size={iconPx} />
+        </button>
+      ) : null}
       <button
         type="button"
         className={`${btn} ${styles.pillBtnHangup}`}

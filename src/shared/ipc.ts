@@ -2543,12 +2543,17 @@ export interface RendererApi {
   /** 261107: the profile's Idle lines toggle; writes seilink_deafened (inverted). Resolves with the new state. */
   seilinkSetIdleLines?(on: boolean): Promise<boolean>;
   /**
-   * 261120: pin the WorldLink companion on top (she floats in the always-on-top avatar
-   * overlay, her room draws without her) or bring her back into her room. The avatar
-   * overlay's "back to the room" button sends `via: 'overlay'`. Resolves with the status
-   * (its `pinned`); a refused toggle (nobody moved in, WorldLink unavailable) leaves it as it was.
+   * 261120 / 261207: a pin button press for the WorldLink companion (the call bar's pin, the
+   * avatar overlay's "Back to the room"; the dock's goes through the host). While she floats
+   * it brings her back to her room; otherwise the call bar floats her for calls
+   * (shared/seilinkPin.ts pinPress). Resolves with the status (`pinned`, `floating`, `float`);
+   * a refused press (nobody moved in, WorldLink unavailable) leaves it as it was.
    */
-  seilinkPinSet?(pinned: boolean, via: 'overlay'): Promise<SeilinkHostStatus>;
+  seilinkPinPress?(via: 'overlay' | 'call'): Promise<SeilinkHostStatus>;
+  /** 261207: Float on top picked from a list (Settings > Appearance, the room editor). */
+  seilinkFloatSet?(mode: 'off' | 'calls' | 'always', via: 'settings' | 'editor'): Promise<SeilinkHostStatus>;
+  /** 261207: whether a call, share or game is live with this companion (CallOverlayPusher); main floats her in the `calls` mode. */
+  seilinkActivity?(characterId: string | null, active: boolean): void;
   onSeilinkHostStatus?(cb: (status: SeilinkHostStatus) => void): Unsubscribe;
   /** She was clicked on the desktop: open her chat (characterId). */
   onSeilinkOpenChat?(cb: (characterId: string) => void): Unsubscribe;
@@ -4784,8 +4789,12 @@ export const IpcChannel = {
     hostStatus: 'seilink:host-status',
     /** Invoke (261107): (on: boolean) → boolean. The profile's Idle lines toggle (config seilink_deafened, inverted). */
     setIdleLines: 'seilink:set-idle-lines',
-    /** Invoke (261120): ({pinned, via}) → SeilinkHostStatus. Pin on top / back to her room (seilinkHost.setSeilinkPinned). */
-    pinSet: 'seilink:pin-set',
+    /** Invoke (261120, 261207): ({via}) → SeilinkHostStatus. A pin press: float / back to her room (seilinkHost.pressSeilinkPin). */
+    pinPress: 'seilink:pin-press',
+    /** Invoke (261207): ({mode, via}) → SeilinkHostStatus. Float on top off / calls / always (seilinkHost.setSeilinkFloatMode). */
+    floatSet: 'seilink:float-set',
+    /** Send (261207): ({characterId, active}) a call, share or game is live with her (seilinkHost.setSeilinkActivity). */
+    activity: 'seilink:activity',
     /** Push (main → main window): SeilinkHostStatus on every change. */
     hostStatusChanged: 'seilink:host-status-changed',
     /** Push (main → main window): characterId she was clicked on the desktop; open her chat. */

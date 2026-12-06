@@ -602,7 +602,7 @@ export function CallOverlay(): React.ReactElement | null {
               aria-label={t('Back to the room')}
               onClick={() => {
                 setEditing(false);
-                void sei.seilinkPinSet?.(false, 'overlay').catch(() => {});
+                void sei.seilinkPinPress?.('overlay').catch(() => {});
               }}
             >
               <PinIcon size={14} />

@@ -334,7 +334,7 @@ async function tick(): Promise<void> {
   const block = idleBlock({
     covered: st.covered,
     paused: st.paused,
-    pinned: st.pinned === true,
+    pinned: st.pinned === true || st.floating === true,
     deafened: cfg?.seilink_deafened === true,
     idleSeconds: systemIdleSeconds(),
     busy: seilinkHostBusy(),

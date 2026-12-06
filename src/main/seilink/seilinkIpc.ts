@@ -8,8 +8,8 @@ import { IpcChannel } from '../../shared/ipc';
 import { listPacks, publicPack, seilinkDevEnabled, seilinkDevInfo } from './packs';
 import { seilinkAvailability, seilinkEnabled } from './gate';
 import { getRoomPayload, isRoomCharacterId, onRoomChange, setRoomState } from './roomStore';
-import { seilinkHostStatus, sendSeilinkVoice, setSeilinkIdleLines, setSeilinkPinned, startSeilinkHost, stopSeilinkHost } from './host/seilinkHost';
-import { isPinSource } from '../../shared/seilinkPin';
+import { seilinkHostStatus, sendSeilinkVoice, pressSeilinkPin, setSeilinkActivity, setSeilinkFloatMode, setSeilinkIdleLines, startSeilinkHost, stopSeilinkHost } from './host/seilinkHost';
+import { isFloatMode, isFloatSource } from '../../shared/seilinkPin';
 import { ANIMA_TRIGGERS, isAnimaShownKind, type AnimaTrigger } from '../../shared/anima';
 import { live2dManifestShape } from '../../shared/live2dParams';
 import { anima, readAnimaCutout } from '../anima/animaRuntime';
@@ -71,11 +71,22 @@ export function registerSeilinkIpc(opts: { preloadPath: string; rendererTarget: 
     if (typeof on !== 'boolean') throw new Error('SEILINK_BAD_ARG');
     return setSeilinkIdleLines(on);
   });
-  // 261120: pin on top / back to her room (the overlay's button; the dock's goes through the host).
-  ipcMain.handle(IpcChannel.seilink.pinSet, async (_e, args: unknown) => {
-    const a = args as { pinned?: unknown; via?: unknown } | null;
-    if (typeof a?.pinned !== 'boolean') throw new Error('SEILINK_BAD_ARG');
-    return setSeilinkPinned(a.pinned, isPinSource(a.via) ? a.via : 'overlay');
+  // 261120 / 261207: a pin press (the overlay's "Back to the room", the call bar's pin; the dock's goes through the host).
+  ipcMain.handle(IpcChannel.seilink.pinPress, async (_e, args: unknown) => {
+    const via = (args as { via?: unknown } | null)?.via;
+    return pressSeilinkPin(via === 'call' ? 'call' : 'overlay');
+  });
+  // 261207: Float on top from a list (Settings, the room editor).
+  ipcMain.handle(IpcChannel.seilink.floatSet, async (_e, args: unknown) => {
+    const a = args as { mode?: unknown; via?: unknown } | null;
+    if (!isFloatMode(a?.mode)) throw new Error('SEILINK_BAD_ARG');
+    return setSeilinkFloatMode(a.mode, isFloatSource(a?.via) && (a.via === 'settings' || a.via === 'editor') ? a.via : 'settings');
+  });
+  // 261207: a call, share or game is live with her (CallOverlayPusher).
+  ipcMain.on(IpcChannel.seilink.activity, (_e, args: unknown) => {
+    const a = args as { characterId?: unknown; active?: unknown } | null;
+    const id = typeof a?.characterId === 'string' && isRoomCharacterId(a.characterId) ? a.characterId : null;
+    setSeilinkActivity(id, a?.active === true);
   });
   ipcMain.handle(IpcChannel.seilink.availability, async () => seilinkAvailability());
   // 261107: "Open on login" (openAtLogin.ts). Main sends the analytics.

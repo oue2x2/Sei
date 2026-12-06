@@ -50,6 +50,7 @@ import { IpcChannel, type AvatarCamera, type CallOverlayState } from '../shared/
 import { loadConfig, updateConfig } from './configStore';
 import { loadAnalytics } from './lazyAnalytics';
 import { pinDurationBucket, type OverlayFailure } from '../shared/seilinkPin';
+import { OVERLAY_DEFAULT_PLACE, overlayPlaceFor, withOverlayPlace, type OverlayPlace } from '../shared/overlayPlaces';
 import {
   samplePointer,
   shouldPushPointer,
@@ -82,8 +83,9 @@ let lastState: CallOverlayState | null = null;
 // 261120: she floats as a standing figure now (RoomAvatar), not a round
 // portrait tile, so the default box is a tall rectangle. A size saved by the
 // old overlay is kept (the user chose it).
-const DEFAULT_TILE = 220;
-const DEFAULT_TILE_W = 150;
+// 261207: per companion (shared/overlayPlaces.ts); these are the defaults.
+const DEFAULT_TILE = OVERLAY_DEFAULT_PLACE.size;
+const DEFAULT_TILE_W = OVERLAY_DEFAULT_PLACE.width;
 const GAP = 10;
 const PAD_X = 14;
 const PAD_TOP = 16; // window height = tileSize + PAD_TOP (bottom is flush)
@@ -103,6 +105,10 @@ let storedPos: { x: number; y: number } | null = null;
 /** Per-character tile cameras (260806): character zoom + pan WITHIN the tile,
  * streamed up from edit-mode wheel/drag, enriched into the forwarded state. */
 let cameras: Record<string, AvatarCamera> = {};
+/** 261207: every companion's saved geometry (avatar_overlay.places), hydrated once, kept in step. */
+let places: Record<string, OverlayPlace> = {};
+/** 261207: whose geometry tileSize / tileWidth / storedPos hold now (the shown companion), null = none yet. */
+let placeId: string | null = null;
 /** True once hydrateGeometry has read config (so we only read it once). */
 let geometryHydrated = false;
 /** UserConfig.avatar_in_captures — see setAvatarCaptureVisible. */
@@ -172,32 +178,36 @@ async function hydrateGeometry(): Promise<void> {
     const config = await loadConfig();
     captureVisible = config.avatar_in_captures === true;
     const g = config.avatar_overlay;
-    if (g) {
-      tileSize = Math.min(MAX_TILE, Math.max(MIN_TILE, g.size));
-      tileWidth = Math.min(MAX_TILE, Math.max(MIN_TILE, g.width ?? g.size));
-      if (typeof g.x === 'number' && typeof g.y === 'number') storedPos = { x: g.x, y: g.y };
-      if (g.cameras) cameras = { ...g.cameras };
-    }
+    // 261207: geometry is per companion (places); the old top-level one is not read.
+    if (g?.places) places = { ...g.places };
+    if (g?.cameras) cameras = { ...g.cameras };
   } catch {
     /* defaults */
   }
 }
 
-/** Persist the current geometry (fire-and-forget, main-owned config field). */
+/** 261207: load this companion's geometry into the layout state (the default box when she has none). */
+function usePlaceOf(characterId: string): void {
+  const g = overlayPlaceFor({ places }, characterId);
+  tileSize = g.size;
+  tileWidth = g.width;
+  storedPos = g.pos;
+  placeId = characterId;
+}
+
+/** Persist the current geometry for the shown companion (fire-and-forget, main-owned config field). */
 function persistGeometry(): void {
-  const pos = storedPos;
-  const size = Math.round(tileSize);
-  const width = Math.round(tileWidth);
+  const id = placeId;
+  const geom = { size: tileSize, width: tileWidth, pos: storedPos };
+  if (id) places = withOverlayPlace({ places }, id, geom).places ?? places;
   const cams = Object.keys(cameras).length > 0 ? { cameras } : {};
-  void updateConfig((current) => ({
-    ...current,
-    avatar_overlay: {
-      size,
-      ...(width !== size ? { width } : {}),
-      ...(pos ? { x: Math.round(pos.x), y: Math.round(pos.y) } : {}),
-      ...cams,
-    },
-  })).catch(() => {
+  void updateConfig((current) => {
+    const prev = current.avatar_overlay;
+    // The top-level size stays as it was (legacy, required by the schema); places carry the real geometry.
+    const base = { size: prev?.size ?? Math.round(DEFAULT_TILE), ...(prev?.width !== undefined ? { width: prev.width } : {}), ...(prev?.x !== undefined && prev?.y !== undefined ? { x: prev.x, y: prev.y } : {}) };
+    const withPlace = id ? withOverlayPlace({ ...base, places: prev?.places }, id, geom) : { ...base, ...(prev?.places ? { places: prev.places } : {}) };
+    return { ...current, avatar_overlay: { ...withPlace, ...cams } };
+  }).catch(() => {
     /* geometry is a nicety; a failed write means default placement next run */
   });
 }
@@ -464,13 +474,17 @@ export function updateCallOverlay(state: CallOverlayState): void {
     // iff captions toggled on && (onCall || edit mode)).
     updateCaptionOverlay(enrichedState());
     const count = lastState.participants.length;
-    // Only (re)position when the window is new or the tile count changed. This
+    // 261207: each companion floats at her own place and size.
+    const firstId = lastState.participants[0]?.id ?? null;
+    const placeChanged = !!firstId && firstId !== placeId;
+    if (placeChanged) usePlaceOf(firstId);
+    // Only (re)position when the window is new, the tile count or (261207) the companion changed. This
     // push fires on every speaking-state change; running setBounds each time made
     // the overlay jump during a Minecraft fullscreen transition (a speaking update
     // landing while macOS reported a transient work area moved the window, then the
     // next update moved it back). Otherwise it stays put; genuine display changes
     // are handled by the debounced listener in initCallOverlay.
-    if (!existed || count !== lastCount) {
+    if (!existed || count !== lastCount || placeChanged) {
       setBoundsProgrammatic(desiredBounds(count));
       lastCount = count;
     }

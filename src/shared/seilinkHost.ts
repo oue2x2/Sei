@@ -89,6 +89,14 @@ export interface SeilinkHostStatus {
    * See shared/seilinkPin.ts.
    */
   pinned?: boolean;
+  /**
+   * 261207 (T641): she floats on top right now: pinned, or the mode is
+   * `calls` and a call, share or game with her is live. The room draws
+   * without her exactly while this is true. Absent = false.
+   */
+  floating?: boolean;
+  /** 261207: her Float on top mode (seilinkPin.ts FloatMode). Set while someone lives there. */
+  float?: 'off' | 'calls' | 'always';
 }
 
 /**
@@ -246,7 +254,7 @@ export interface SeilinkDockState {
   deafened: boolean;
   /** 261106: the decorate-together offer (absent = none). */
   offer?: SeilinkDockOffer;
-  /** 261120: she is pinned on top: the room draws without her and the dock's pin button is on. */
+  /** 261120: she floats on top (261207: pinned, or floated by a call): the room draws without her and the dock's pin button is on. */
   pinned?: boolean;
 }
 

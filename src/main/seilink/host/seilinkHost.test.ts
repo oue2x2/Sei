@@ -333,15 +333,18 @@ describe('seilink host start / stop / restore', () => {
     await host.startSeilinkHost(SUI);
     await settle();
     expect(host.seilinkHostStatus().pinned).toBeUndefined();
-    const st = await host.setSeilinkPinned(true, 'dock');
-    expect(st.pinned).toBe(true);
+    const st = await host.setSeilinkFloatMode('always', 'settings');
+    expect(st).toMatchObject({ pinned: true, floating: true, float: 'always' });
     expect(state.config.seilink_moved_in).toMatchObject({ character_id: SUI, pinned: true });
-    expect(state.events).toContainEqual(['seilink_pin', { pinned: true, via: 'dock', character_id: SUI }]);
+    expect(state.events).toContainEqual(['seilink_pin', { pinned: true, via: 'settings', character_id: SUI, active: false }]);
+    expect(state.events).toContainEqual(['seilink_float_mode', { mode: 'always', prev_mode: 'off', via: 'settings', character_id: SUI, active: false }]);
     // The host hears it (the room hides her, the dock lights the pin).
     await settle(20);
     expect(state.received.filter((m) => m.type === 'dock-state').pop()).toMatchObject({ pinned: true });
-    const off = await host.setSeilinkPinned(false, 'overlay');
+    const off = await host.pressSeilinkPin('overlay');
     expect(off.pinned).toBeUndefined();
+    expect(off.floating).toBeUndefined();
+    expect(off.float).toBe('off');
     expect(state.config.seilink_moved_in).toEqual({ character_id: SUI, moved_in_at: expect.any(Number) });
     const ended = state.events.filter(([e]) => e === 'seilink_pin_ended');
     expect(ended).toEqual([['seilink_pin_ended', { character_id: SUI, reason: 'unpin', duration_bucket: 'lt1m' }]]);
@@ -367,7 +370,8 @@ describe('seilink host start / stop / restore', () => {
     expect(host.seilinkHostStatus().pinned).toBeUndefined();
     expect((state.config.seilink_moved_in as { pinned?: boolean }).pinned).toBeUndefined();
     expect(state.events.find(([e]) => e === 'seilink_pin_ended')?.[1]).toMatchObject({ character_id: SUI, reason: 'replaced' });
-    await host.setSeilinkPinned(true, 'dock');
+    await host.pressSeilinkPin('overlay');
+    expect(host.seilinkHostStatus().pinned).toBe(true);
     state.events = [];
     await host.stopSeilinkHost('user_stop');
     expect(host.seilinkHostStatus().pinned).toBeUndefined();
@@ -376,9 +380,65 @@ describe('seilink host start / stop / restore', () => {
   });
 
   it('261120: nobody moved in = no pin (failure reported, nothing written)', async () => {
-    const st = await host.setSeilinkPinned(true, 'overlay');
+    const st = await host.pressSeilinkPin('overlay');
     expect(st.pinned).toBeUndefined();
     expect(state.config).toEqual({});
     expect(state.events).toContainEqual(['seilink_pin_failed', { failure_class: 'not_moved_in', via: 'overlay' }]);
+  });
+
+  it('261207: the calls mode floats her only while something is live with her', async () => {
+    await host.startSeilinkHost(SUI);
+    await settle();
+    const st = await host.setSeilinkFloatMode('calls', 'settings');
+    expect(st).toMatchObject({ float: 'calls' });
+    expect(st.floating).toBeUndefined();
+    expect(state.config.seilink_float_calls).toBe(true);
+    // A call with someone else does nothing; a call with her floats her and hides her in the room.
+    host.setSeilinkActivity(LYRA, true);
+    expect(host.seilinkHostStatus().floating).toBeUndefined();
+    host.setSeilinkActivity(SUI, true);
+    expect(host.seilinkHostStatus()).toMatchObject({ floating: true, float: 'calls' });
+    await settle(20);
+    expect(state.received.filter((m) => m.type === 'dock-state').pop()).toMatchObject({ pinned: true });
+    host.setSeilinkActivity(SUI, false);
+    expect(host.seilinkHostStatus().floating).toBeUndefined();
+    await settle(20);
+    expect(state.received.filter((m) => m.type === 'dock-state').pop()).toMatchObject({ pinned: false });
+  });
+
+  it('261207: calls reuse the last mode: the call bar pin writes it, a press while floating clears it', async () => {
+    await host.startSeilinkHost(SUI);
+    await settle();
+    host.setSeilinkActivity(SUI, true);
+    const on = await host.pressSeilinkPin('call');
+    expect(on).toMatchObject({ floating: true, float: 'calls' });
+    expect(on.pinned).toBeUndefined();
+    // The call ends and a new one starts: she floats again.
+    host.setSeilinkActivity(SUI, false);
+    expect(host.seilinkHostStatus().floating).toBeUndefined();
+    host.setSeilinkActivity(SUI, true);
+    expect(host.seilinkHostStatus().floating).toBe(true);
+    // Back to the room from the overlay mid-call: off for this call and the next ones.
+    const off = await host.pressSeilinkPin('overlay');
+    expect(off.floating).toBeUndefined();
+    expect(off.float).toBe('off');
+    expect(state.config.seilink_float_calls).toBeUndefined();
+    expect(state.events.filter(([e]) => e === 'seilink_float_mode').map(([, p]) => (p as { mode: string }).mode)).toEqual(['calls', 'off']);
+  });
+
+  it('261207: the call choice is per profile and outlives a move-out; the pin does not', async () => {
+    state.config = { seilink_float_calls: true };
+    await host.startSeilinkHost(SUI);
+    await settle();
+    expect(host.seilinkHostStatus().float).toBe('calls');
+    await host.setSeilinkFloatMode('always', 'editor');
+    await host.setSeilinkFloatMode('off', 'editor');
+    expect(host.seilinkHostStatus().float).toBe('off');
+    await host.setSeilinkFloatMode('calls', 'editor');
+    await host.stopSeilinkHost('user_stop');
+    expect(state.config.seilink_float_calls).toBe(true);
+    await host.startSeilinkHost(LYRA);
+    await settle();
+    expect(host.seilinkHostStatus().float).toBe('calls');
   });
 });

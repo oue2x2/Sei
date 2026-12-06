@@ -217,4 +217,8 @@ export const ZH_SEILINK: Record<string, string> = {
   "Back to the room": "回到房间",
   "Pinned on top": "已置顶悬浮",
   "Back in the room": "已回到房间",
+  // 261207 (T641): Float on top modes.
+  "Float on top": "悬浮置顶",
+  "Calls & games": "通话和游戏时",
+  "Always": "始终",
 };

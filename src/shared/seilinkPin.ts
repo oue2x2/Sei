@@ -24,6 +24,16 @@
  *    restart keeps it and a move-out or a new move-in starts unpinned.
  *  - The retired `avatar_mode` / `call_overlay_enabled` keys are never read:
  *    an old 'activity' or 'always' cannot bring the overlay up.
+ *
+ * 261207 (T641, product call (261120) follow-up): "Float on top" has three
+ * modes, `off` (default), `calls` (calls, shares and games with her) and
+ * `always` (= pinned). Stored as two flags so the dock's pin can come and go
+ * without losing the call choice: `seilink_moved_in.pinned` (always) and the
+ * profile's `seilink_float_calls`. She floats while pinned, or while the mode
+ * is `calls` and something is live with her (the main window reports it).
+ * Calls reuse the last mode: the pin on the call bar writes `calls`, so the
+ * next call floats her the same way. A pin press while she floats always
+ * brings her back to her room (`pinPress`).
  */
 import type { SeilinkHostStatus } from './seilinkHost';
 
@@ -43,23 +53,24 @@ export function pinAvailable(i: { available: boolean; status: Pick<SeilinkHostSt
 export interface FloatingAvatarInputs {
   /** WorldLink runs on this install (SeilinkAvailability.enabled). Unknown yet = false. */
   available: boolean;
-  status: Pick<SeilinkHostStatus, 'state' | 'characterId' | 'pinned'>;
+  /** `floating` (261207): main's answer, pinned or floated by a call with her. */
+  status: Pick<SeilinkHostStatus, 'state' | 'characterId' | 'pinned' | 'floating'>;
   /** Companions the app is drawing in their room right now (her room editor, the WorldLink intro). */
   inRoomViews: readonly string[];
 }
 
 /**
- * Who the always-on-top overlay shows: [] or [the pinned WorldLink companion].
+ * Who the always-on-top overlay shows: [] or [the floating WorldLink companion].
  * The only input the overlay's visibility has (CallOverlayPusher).
  */
 export function floatingAvatarIds(i: FloatingAvatarInputs): string[] {
-  if (!i.available || i.status.pinned !== true) return [];
+  if (!i.available || (i.status.pinned !== true && i.status.floating !== true)) return [];
   const id = worldlinkCompanion(i.status);
   if (!id || i.inRoomViews.includes(id)) return [];
   return [id];
 }
 
-/** The wallpaper draws her only while she is not pinned (the room itself always stays). */
+/** The wallpaper draws her only while she is not floating (the room itself always stays). */
 export function roomShowsHer(pinned: boolean | undefined): boolean {
   return pinned !== true;
 }
@@ -85,15 +96,107 @@ export function savedPinned(cfg: { seilink_moved_in?: MovedIn } | null | undefin
   return !!m && m.character_id === characterId && m.pinned === true;
 }
 
+// ── Float on top modes (261207) ─────────────────────────────────────────────
+
+export const FLOAT_MODES = ['off', 'calls', 'always'] as const;
+export type FloatMode = (typeof FLOAT_MODES)[number];
+
+export function isFloatMode(v: unknown): v is FloatMode {
+  return typeof v === 'string' && (FLOAT_MODES as readonly string[]).includes(v);
+}
+
+/** The two stored flags: the pin (on her move-in) and the call choice (profile). */
+export interface FloatFlags {
+  pinned: boolean;
+  calls: boolean;
+}
+
+export function floatModeOf(f: FloatFlags): FloatMode {
+  return f.pinned ? 'always' : f.calls ? 'calls' : 'off';
+}
+
+/** The flags for a mode picked in a list (Settings, the room editor). Always keeps the call choice for an unpin later. */
+export function flagsForMode(mode: FloatMode, prev: FloatFlags): FloatFlags {
+  if (mode === 'always') return { pinned: true, calls: prev.calls };
+  return { pinned: false, calls: mode === 'calls' };
+}
+
+/** Does she float right now? `active` = a call, share or game with her is live. */
+export function floatsNow(f: FloatFlags, active: boolean): boolean {
+  return f.pinned || (f.calls && active);
+}
+
+/**
+ * A press on a pin button (her dock, the call bar, the overlay's "Back to the
+ * room"). While she floats, any press brings her back to her room: the pin
+ * comes off, and during a call the call choice too (else she would stay up),
+ * so the next call keeps her in the room. While she is in her room, the call
+ * bar's pin floats her for calls (this one and the next ones); the dock's pin
+ * pins her for good.
+ */
+export function pinPress(f: FloatFlags, active: boolean, via: FloatSource): FloatFlags {
+  if (floatsNow(f, active)) return { pinned: false, calls: active ? false : f.calls };
+  if (via === 'call') return { pinned: false, calls: true };
+  return { pinned: true, calls: f.calls };
+}
+
+/** The profile's call choice (`seilink_float_calls`, main-owned; absent = off). */
+export function savedFloatCalls(cfg: { seilink_float_calls?: boolean } | null | undefined): boolean {
+  return cfg?.seilink_float_calls === true;
+}
+
+/** The config write for the call choice: `false` drops the key. */
+export function withFloatCalls<C extends { seilink_float_calls?: boolean }>(cfg: C, calls: boolean): C {
+  if ((cfg.seilink_float_calls === true) === calls) return cfg;
+  if (calls) return { ...cfg, seilink_float_calls: true };
+  const { seilink_float_calls: _drop, ...rest } = cfg;
+  return rest as C;
+}
+
+/**
+ * Inputs for "is something live with her" (the main window decides, main
+ * applies it). Calls, screen shares, chess / Draw! games in play and a
+ * Minecraft companion in the world or joining (not while waiting for the
+ * world to open).
+ */
+export interface FloatActivityInputs {
+  callLive: boolean;
+  callParticipants: readonly string[];
+  backseat: Readonly<Record<string, boolean>>;
+  chess: Readonly<Record<string, { status: string } | null | undefined>>;
+  draw: Readonly<Record<string, { phase: string } | null | undefined>>;
+  summons: Readonly<Record<string, { kind: string; stage?: string } | null | undefined>>;
+}
+
+export function activeWith(id: string | null, i: FloatActivityInputs): boolean {
+  if (!id) return false;
+  if (i.callLive && i.callParticipants.includes(id)) return true;
+  if (i.backseat[id] === true) return true;
+  const chess = i.chess[id];
+  if (chess && chess.status !== 'ended') return true;
+  const draw = i.draw[id];
+  if (draw && draw.phase !== 'gallery' && draw.phase !== 'setup') return true;
+  const s = i.summons[id];
+  if (s?.kind === 'online') return true;
+  return s?.kind === 'connecting' && s.stage !== 'waiting_world';
+}
+
 // ── Analytics (shape only) ──────────────────────────────────────────────────
 
-/** Where a pin toggle came from: her dock on the desktop, or the overlay's own unpin button. */
-export const PIN_SOURCES = ['dock', 'overlay'] as const;
-export type PinSource = (typeof PIN_SOURCES)[number];
+/**
+ * Where a float change came from: her dock on the desktop, the overlay's own
+ * "Back to the room", the call bar's pin, Settings > Appearance, or the room
+ * editor's Float on top panel.
+ */
+export const FLOAT_SOURCES = ['dock', 'overlay', 'call', 'settings', 'editor'] as const;
+export type FloatSource = (typeof FLOAT_SOURCES)[number];
+/** Kept name (261120): a pin toggle's source. */
+export type PinSource = FloatSource;
 
-export function isPinSource(v: unknown): v is PinSource {
-  return typeof v === 'string' && (PIN_SOURCES as readonly string[]).includes(v);
+export function isFloatSource(v: unknown): v is FloatSource {
+  return typeof v === 'string' && (FLOAT_SOURCES as readonly string[]).includes(v);
 }
+export const isPinSource = isFloatSource;
 
 /** How long she floated, bucketed (seilink_pin_ended.duration_bucket, avatar_overlay_shown.duration_bucket). */
 export const PIN_DURATION_BUCKETS = ['lt1m', '1_5m', '5_30m', '30m_2h', '2_8h', 'gt8h'] as const;

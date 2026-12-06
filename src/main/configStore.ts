@@ -933,6 +933,7 @@ export const MAIN_OWNED_KEYS: readonly (keyof UserConfig)[] = [
   'fish_voice_overrides', // voice:fish-override-set IPC (voice/fishTts.ts)
   'seilink_moved_in', // seilink/host/seilinkHost.ts
   'seilink_deafened', // seilink/desktopLines.ts (the dock's deafen button)
+  'seilink_float_calls', // seilink/host/seilinkHost.ts (Float on top during calls, 261207)
   'spend_alert_fired_month', // usage/llmUsageLedger.ts
   'spend_alert_fired_usd', // usage/llmUsageLedger.ts
   'schema_version', // configStore itself, on every write

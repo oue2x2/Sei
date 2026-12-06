@@ -51,6 +51,7 @@ import { ChatgptLinkRow } from '../components/settings/ChatgptLinkRow';
 import { FacepackDevRow } from '../components/settings/FacepackDevRow';
 import { ExperimentalUpdatesRow } from '../components/settings/ExperimentalUpdatesRow';
 import { OpenAtLoginRow } from '../components/settings/OpenAtLoginRow';
+import { FloatOnTopRow } from '../components/settings/FloatOnTopRow';
 import { ClipThatRow } from '../components/settings/ClipThatRow';
 import { clipFpsOf, DEFAULT_CLIP_FPS, type ClipFps } from '@shared/backseatIpc';
 import { UI_LANGUAGES, UI_LANGUAGE_NATIVE_NAMES, isUiLanguage } from '@shared/uiLanguage';
@@ -903,8 +904,10 @@ export function SettingsScreen(): React.ReactElement {
             />
           </div>
           {/* 261120: the Avatar row (overlay off / when active / always) is
-              gone. The floating avatar is WorldLink's "pin on top" now, on
-              her desktop dock (shared/seilinkPin.ts). */}
+              gone. The floating avatar is WorldLink's now (shared/seilinkPin.ts).
+              261207: "Float on top" (off / calls & games / always) for the
+              companion who lives in WorldLink; renders nothing for anyone else. */}
+          <FloatOnTopRow />
           {/* 261107: "Open on login" (WorldLink back after a restart).
               Packaged macOS / Windows only; renders nothing elsewhere. */}
           <OpenAtLoginRow />

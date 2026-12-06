@@ -2652,4 +2652,8 @@ export const JA: Record<string, string> = {
   "Back to the room": "部屋に戻す",
   "Pinned on top": "最前面に固定しました",
   "Back in the room": "部屋に戻りました",
+  // 261207 (T641): Float on top modes.
+  "Float on top": "最前面に表示",
+  "Calls & games": "通話とゲーム中",
+  "Always": "常に",
 };

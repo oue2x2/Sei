@@ -11,7 +11,9 @@
  * character-status update does not re-push.
  *
  * 261120: who shows is floatingAvatarIds (shared/seilinkPin.ts, pure,
- * tested): only the WorldLink companion while she is pinned on top, and
+ * tested): only the WorldLink companion while she floats (pinned on top, or
+ * 261207 the Float on top `calls` mode with a call, share or game live with
+ * her: this component reports that to main, which decides), and
  * never while the app draws her in her room itself (her room editor, the
  * WorldLink intro). Calls, games, shares and summons add nobody; a call
  * with her still drives her mouth, emotion, mute, interrupt and captions
@@ -23,12 +25,14 @@ import { useVoiceStore } from '../lib/stores/useVoiceStore';
 import { useUiStore } from '../lib/stores/useUiStore';
 import { useDataStore } from '../lib/stores/useDataStore';
 import { useBackseatStore } from '../lib/stores/useBackseatStore';
+import { useChessStore } from '../lib/stores/useChessStore';
+import { useDrawStore } from '../lib/stores/useDrawStore';
 import { useSeilinkStore } from '../lib/stores/useSeilinkStore';
 import { classifyEmotion } from '../lib/avatar/emotion';
 import { setAvatarLevelTapEnabled } from '../lib/voice/avatarLevelTap';
 import { sei } from '../lib/ipcClient';
 import { t, useLangStore } from '../lib/i18n';
-import { floatingAvatarIds } from '@shared/seilinkPin';
+import { activeWith, floatingAvatarIds, worldlinkCompanion } from '@shared/seilinkPin';
 import { roomAvatarUse, type RoomAvatarUse } from './seilink/RoomAvatar';
 
 export function CallOverlayPusher(): null {
@@ -36,6 +40,7 @@ export function CallOverlayPusher(): null {
   const hostState = useSeilinkStore((s) => s.status.state);
   const hostCharacterId = useSeilinkStore((s) => s.status.characterId);
   const hostPinned = useSeilinkStore((s) => s.status.pinned === true);
+  const hostFloating = useSeilinkStore((s) => s.status.floating === true);
   // The app drawing her in her room itself: the room editor (also the
   // first-link flow on the desktop) and the intro.
   const editorId = useSeilinkStore((s) => (s.flow?.kind === 'editor' ? s.flow.characterId : null));
@@ -48,10 +53,30 @@ export function CallOverlayPusher(): null {
   const callMuted = useUiStore((s) => s.callMuted);
   const lang = useLangStore((s) => s.lang);
   const backseatActive = useBackseatStore((s) => s.active);
+  const chessGames = useChessStore((s) => s.games);
+  const drawGames = useDrawStore((s) => s.games);
+  const summons = useDataStore((s) => s.summons);
+
+  // 261207: is a call, share or game live with the companion who lives in
+  // WorldLink? Main floats her on it in the `calls` mode (and a pin press
+  // reads it), so it is reported on every change.
+  const resident = worldlinkCompanion({ state: hostState, characterId: hostCharacterId });
+  const residentActive = activeWith(resident, {
+    callLive: callStatus === 'live' || callStatus === 'connecting',
+    callParticipants: participants,
+    backseat: backseatActive,
+    chess: chessGames,
+    draw: drawGames,
+    summons,
+  });
+  useEffect(() => {
+    if (!resident) return;
+    sei.seilinkActivity?.(resident, residentActive);
+  }, [resident, residentActive]);
 
   const ids = floatingAvatarIds({
     available,
-    status: { state: hostState, characterId: hostCharacterId, pinned: hostPinned },
+    status: { state: hostState, characterId: hostCharacterId, pinned: hostPinned, floating: hostFloating },
     inRoomViews: [editorId, introId].filter((x): x is string => !!x),
   });
   const id = ids[0] ?? null;

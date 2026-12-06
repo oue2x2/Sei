@@ -89,7 +89,22 @@ import {
   type WatchdogEmit,
 } from './hostTelemetry';
 import { beginSessionStart } from '../../profile/scopeBarrier';
-import { pinDurationBucket, savedPinned, withPinned, worldlinkCompanion, type PinFailure, type PinSource } from '../../../shared/seilinkPin';
+import {
+  flagsForMode,
+  floatModeOf,
+  floatsNow,
+  pinDurationBucket,
+  pinPress,
+  savedFloatCalls,
+  savedPinned,
+  withFloatCalls,
+  withPinned,
+  worldlinkCompanion,
+  type FloatFlags,
+  type FloatMode,
+  type FloatSource,
+  type PinFailure,
+} from '../../../shared/seilinkPin';
 
 export interface SeilinkHostDeps {
   /** Status to the main window. */
@@ -217,6 +232,10 @@ let opChain: Promise<unknown> = Promise.resolve();
  * room is down. Cleared with the move-in, on an account switch and on quit.
  */
 let pin: { characterId: string; since: number } | null = null;
+/** 261207: the profile's Float on top during calls (`seilink_float_calls`), read on each start and kept in step by setFloat. */
+let floatCalls = false;
+/** 261207: the companion a call, share or game is live with right now (the main window reports it), or null. */
+let activeId: string | null = null;
 
 /**
  * Start, stop and restore run one at a time, in call order. Without this a
@@ -258,8 +277,16 @@ function availability(): ReturnType<typeof addonAvailability> {
 
 function setStatus(raw: SeilinkHostStatus): void {
   // 261120: `pinned` is only ever true for the companion who lives there (absent otherwise).
-  const { pinned: _was, ...rest } = raw;
-  const next: SeilinkHostStatus = pin && rest.characterId === pin.characterId ? { ...rest, pinned: true } : rest;
+  // 261207: so are `floating` and her `float` mode.
+  const { pinned: _was, floating: _wasFloating, float: _wasMode, ...rest } = raw;
+  const next: SeilinkHostStatus = { ...rest };
+  const id = worldlinkCompanion(rest);
+  if (id) {
+    const f = floatFlagsFor(id);
+    if (f.pinned) next.pinned = true;
+    if (floatsNow(f, activeId === id)) next.floating = true;
+    next.float = floatModeOf(f);
+  }
   status = next;
   const key = JSON.stringify(next);
   if (key === lastPushed) return;
@@ -382,7 +409,9 @@ async function startNow(
   if (session) await endSession('replaced');
   if (!guard.stillValid()) throw new Error('ACCOUNT_SWITCHING');
   // 261120: a new move-in starts unpinned (its saved move-in below has no pin); a restore keeps the saved one.
-  const keepPin = opts?.restored === true && savedPinned(await loadConfig().catch(() => null), characterId);
+  const startCfg = await loadConfig().catch(() => null);
+  const keepPin = opts?.restored === true && savedPinned(startCfg, characterId);
+  floatCalls = savedFloatCalls(startCfg);
   if (!keepPin) endPin('replaced');
   else if (pin?.characterId !== characterId) pin = { characterId, since: Date.now() };
   if (!opts?.restored) {
@@ -438,6 +467,9 @@ export function stopSeilinkHostForAccountSwitch(): Promise<void> {
     if (session) await endSession('account_switch');
     // 261120: a pin kept over a failed room (no session) ends with the account too.
     endPin('account_switch');
+    // 261207: the next account reads its own call choice on its restore.
+    floatCalls = false;
+    activeId = null;
   });
 }
 
@@ -955,8 +987,8 @@ async function onDockAction(s: Session, action: SeilinkDockAction): Promise<void
     return;
   }
   if (action === 'pin') {
-    // 261120: seilink_pin has it (setSeilinkPinned).
-    void setSeilinkPinned(pin?.characterId !== characterId, 'dock');
+    // 261120: seilink_pin has it (pressSeilinkPin; 261207 a press while she floats brings her back).
+    void pressSeilinkPin('dock');
     return;
   }
   if (action === 'decorate' || action === 'later') {
@@ -1043,7 +1075,8 @@ export function sendSeilinkVoiceLevel(characterId: string, level: number): void 
 
 /** M4: who is on the desktop right now (attached and drawing), for desktopLines.ts. */
 function sendDockState(s: Session): void {
-  sendTo(s, { type: 'dock-state', deafened: s.deafened, offer: s.offer, pinned: pin?.characterId === s.characterId });
+  // 261207: `pinned` here means "she is not in her room" (pinned, or floated by a call): the page hides her, the pin shows on.
+  sendTo(s, { type: 'dock-state', deafened: s.deafened, offer: s.offer, pinned: floatsNow(floatFlagsFor(s.characterId), activeId === s.characterId) });
 }
 
 // ── 261120: pin on top ──────────────────────────────────────────────────────
@@ -1058,41 +1091,90 @@ function endPin(reason: 'unpin' | 'move_out' | 'replaced' | 'disabled' | 'charac
   if (status.characterId === p.characterId) setStatus(status);
 }
 
-function pinFailed(failure: PinFailure, via: PinSource): SeilinkHostStatus {
+function pinFailed(failure: PinFailure, via: FloatSource): SeilinkHostStatus {
   capture('seilink_pin_failed', { failure_class: failure, via });
   log(`pin failed: ${failure}`);
   return status;
 }
 
+/** 261207: her two Float on top flags (seilinkPin.ts FloatFlags). */
+function floatFlagsFor(characterId: string): FloatFlags {
+  return { pinned: pin?.characterId === characterId, calls: floatCalls };
+}
+
+/** The companion a pin or mode change is for: the live session, else her standing move-in. */
+function floatTarget(): string | null {
+  const live = session && !session.ending ? session.characterId : null;
+  return live ?? worldlinkCompanion(status);
+}
+
+/** Her room and the main window follow a float change (the dock state, then the status). */
+function refreshFloat(): void {
+  if (session && !session.ending) sendDockState(session);
+  setStatus(status);
+}
+
 /**
- * 261120: pin her on top (she floats in the always-on-top avatar overlay, her room draws
- * without her) or bring her back into her room. Only for the companion who lives in WorldLink
- * now (running, starting, restarting, or failed with her move-in kept). Saved on her move-in.
- * Runs in the start / stop queue, so a move-in or move-out in flight finishes first.
+ * Write and apply new flags for her (in the queue). Analytics: seilink_pin when the pin
+ * flips (261120 shape), seilink_float_mode when the mode changes. Both carry `via`.
  */
-export function setSeilinkPinned(pinned: boolean, via: PinSource): Promise<SeilinkHostStatus> {
+async function applyFloat(characterId: string, next: FloatFlags, via: FloatSource): Promise<SeilinkHostStatus> {
+  const prev = floatFlagsFor(characterId);
+  if (prev.pinned === next.pinned && prev.calls === next.calls) return status;
+  try {
+    await updateConfig((c) => withFloatCalls(withPinned(c, characterId, next.pinned), next.calls));
+  } catch (err) {
+    log(`float write failed: ${(err as Error).message}`);
+    return pinFailed('config_write', via);
+  }
+  floatCalls = next.calls;
+  if (next.pinned !== prev.pinned) {
+    capture('seilink_pin', { pinned: next.pinned, via, character_id: characterId, active: activeId === characterId });
+    if (next.pinned) pin = { characterId, since: Date.now() };
+    else endPin('unpin');
+  }
+  const was = floatModeOf(prev);
+  const mode = floatModeOf(next);
+  if (mode !== was) capture('seilink_float_mode', { mode, prev_mode: was, via, character_id: characterId, active: activeId === characterId });
+  refreshFloat();
+  return status;
+}
+
+/**
+ * 261120 / 261207: a press on a pin button (her dock, the call bar, the overlay's "Back to the
+ * room"). While she floats it brings her back to her room; otherwise the dock pins her and the
+ * call bar floats her for calls (seilinkPin.ts pinPress). Only for the companion who lives in
+ * WorldLink now. Runs in the start / stop queue, so a move-in or move-out in flight finishes first.
+ */
+export function pressSeilinkPin(via: FloatSource): Promise<SeilinkHostStatus> {
   return serial(async () => {
     if (!seilinkEnabled()) return pinFailed('unavailable', via);
-    const live = session && !session.ending ? session.characterId : null;
-    const characterId = live ?? worldlinkCompanion(status);
+    const characterId = floatTarget();
     if (!characterId) return pinFailed('not_moved_in', via);
-    if ((pin?.characterId === characterId) === pinned) return status;
-    try {
-      await updateConfig((c) => withPinned(c, characterId, pinned));
-    } catch (err) {
-      log(`pin write failed: ${(err as Error).message}`);
-      return pinFailed('config_write', via);
-    }
-    capture('seilink_pin', { pinned, via, character_id: characterId });
-    if (pinned) {
-      pin = { characterId, since: Date.now() };
-      if (session && !session.ending && session.characterId === characterId) sendDockState(session);
-      setStatus(status);
-    } else {
-      endPin('unpin');
-    }
-    return status;
+    return applyFloat(characterId, pinPress(floatFlagsFor(characterId), activeId === characterId, via), via);
   });
+}
+
+/** 261207: Float on top picked from a list (Settings, the room editor): off, calls or always. */
+export function setSeilinkFloatMode(mode: FloatMode, via: FloatSource): Promise<SeilinkHostStatus> {
+  return serial(async () => {
+    if (!seilinkEnabled()) return pinFailed('unavailable', via);
+    const characterId = floatTarget();
+    if (!characterId) return pinFailed('not_moved_in', via);
+    return applyFloat(characterId, flagsForMode(mode, floatFlagsFor(characterId)), via);
+  });
+}
+
+/**
+ * 261207: the main window says whether a call, share or game is live with this companion
+ * (CallOverlayPusher, on every change). Only the one who lives in WorldLink counts. In the
+ * `calls` mode this floats her up and back; otherwise it only decides what a pin press does.
+ */
+export function setSeilinkActivity(characterId: string | null, active: boolean): void {
+  const next = active && characterId ? characterId : activeId === characterId || !characterId ? null : activeId;
+  if (next === activeId) return;
+  activeId = next;
+  refreshFloat();
 }
 
 /**

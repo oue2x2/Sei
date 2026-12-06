@@ -2652,4 +2652,8 @@ export const RU: Record<string, string> = {
   "Back to the room": "Вернуть в комнату",
   "Pinned on top": "Теперь поверх всех окон",
   "Back in the room": "Снова в комнате",
+  // 261207 (T641): Float on top modes.
+  "Float on top": "Поверх окон",
+  "Calls & games": "Звонки и игры",
+  "Always": "Всегда",
 };

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { UserConfigSchema } from './characterSchema';
 import {
+  activeWith,
+  flagsForMode,
+  floatModeOf,
+  floatsNow,
+  isFloatMode,
+  pinPress,
+  savedFloatCalls,
+  withFloatCalls,
   floatingAvatarIds,
   isPinSource,
   pinAvailable,
@@ -136,7 +144,88 @@ describe('pin analytics shapes', () => {
   it('accepts only known pin sources', () => {
     expect(isPinSource('dock')).toBe(true);
     expect(isPinSource('overlay')).toBe(true);
-    expect(isPinSource('settings')).toBe(false);
+    expect(isPinSource('call')).toBe(true);
+    expect(isPinSource('settings')).toBe(true);
+    expect(isPinSource('editor')).toBe(true);
+    expect(isPinSource('tray')).toBe(false);
     expect(isPinSource(undefined)).toBe(false);
+  });
+});
+
+describe('Float on top modes (261207)', () => {
+  const off = { pinned: false, calls: false };
+  const calls = { pinned: false, calls: true };
+  const always = { pinned: true, calls: false };
+
+  it('reads the two flags as one mode, and back', () => {
+    expect(floatModeOf(off)).toBe('off');
+    expect(floatModeOf(calls)).toBe('calls');
+    expect(floatModeOf(always)).toBe('always');
+    expect(floatModeOf({ pinned: true, calls: true })).toBe('always');
+    expect(flagsForMode('calls', always)).toEqual(calls);
+    expect(flagsForMode('off', { pinned: true, calls: true })).toEqual(off);
+    // Always keeps the call choice, so an unpin later falls back to it.
+    expect(flagsForMode('always', calls)).toEqual({ pinned: true, calls: true });
+    expect(isFloatMode('calls')).toBe(true);
+    expect(isFloatMode('activity')).toBe(false);
+  });
+
+  it('floats: always, or calls while something is live with her', () => {
+    expect(floatsNow(off, true)).toBe(false);
+    expect(floatsNow(calls, false)).toBe(false);
+    expect(floatsNow(calls, true)).toBe(true);
+    expect(floatsNow(always, false)).toBe(true);
+  });
+
+  it('a press while she floats always brings her back to her room', () => {
+    expect(pinPress(always, false, 'dock')).toEqual(off);
+    // Pinned with a call choice, outside a call: the call choice stays.
+    expect(pinPress({ pinned: true, calls: true }, false, 'dock')).toEqual(calls);
+    // During a call: the call choice goes too, or she would stay up (and the next call reuses it).
+    expect(pinPress({ pinned: true, calls: true }, true, 'overlay')).toEqual(off);
+    expect(pinPress(calls, true, 'call')).toEqual(off);
+    expect(pinPress(calls, true, 'dock')).toEqual(off);
+  });
+
+  it('a press while she is in her room: the dock pins, the call bar floats her for calls', () => {
+    expect(pinPress(off, false, 'dock')).toEqual(always);
+    expect(pinPress(off, true, 'dock')).toEqual(always);
+    expect(pinPress(off, true, 'call')).toEqual(calls);
+    // Calls mode outside a call: she is in her room, the dock pins her.
+    expect(pinPress(calls, false, 'dock')).toEqual({ pinned: true, calls: true });
+  });
+
+  it('the call choice is a profile flag that drops its key when off', () => {
+    expect(savedFloatCalls(undefined)).toBe(false);
+    expect(savedFloatCalls({ seilink_float_calls: true })).toBe(true);
+    const on = withFloatCalls({ a: 1 } as { a: number; seilink_float_calls?: boolean }, true);
+    expect(on).toEqual({ a: 1, seilink_float_calls: true });
+    expect(withFloatCalls(on, false)).toEqual({ a: 1 });
+    expect(withFloatCalls(on, true)).toBe(on);
+    expect(UserConfigSchema.parse({ seilink_float_calls: true }).seilink_float_calls).toBe(true);
+  });
+
+  it('the overlay shows her while main says she floats (a call in the calls mode)', () => {
+    const st = { state: 'running' as const, characterId: SUI, floating: true };
+    expect(floatingAvatarIds({ available: true, status: st, inRoomViews: [] })).toEqual([SUI]);
+    expect(floatingAvatarIds({ available: true, status: st, inRoomViews: [SUI] })).toEqual([]);
+    expect(floatingAvatarIds({ available: false, status: st, inRoomViews: [] })).toEqual([]);
+  });
+
+  it('what counts as live with her', () => {
+    const none = { callLive: false, callParticipants: [], backseat: {}, chess: {}, draw: {}, summons: {} };
+    expect(activeWith(SUI, none)).toBe(false);
+    expect(activeWith(null, { ...none, callLive: true, callParticipants: [SUI] })).toBe(false);
+    expect(activeWith(SUI, { ...none, callLive: true, callParticipants: [SUI] })).toBe(true);
+    expect(activeWith(SUI, { ...none, callLive: true, callParticipants: [LYRA] })).toBe(false);
+    expect(activeWith(SUI, { ...none, callLive: false, callParticipants: [SUI] })).toBe(false);
+    expect(activeWith(SUI, { ...none, backseat: { [SUI]: true } })).toBe(true);
+    expect(activeWith(SUI, { ...none, chess: { [SUI]: { status: 'playing' } } })).toBe(true);
+    expect(activeWith(SUI, { ...none, chess: { [SUI]: { status: 'ended' } } })).toBe(false);
+    expect(activeWith(SUI, { ...none, draw: { [SUI]: { phase: 'drawing' } } })).toBe(true);
+    expect(activeWith(SUI, { ...none, draw: { [SUI]: { phase: 'gallery' } } })).toBe(false);
+    expect(activeWith(SUI, { ...none, summons: { [SUI]: { kind: 'online' } } })).toBe(true);
+    expect(activeWith(SUI, { ...none, summons: { [SUI]: { kind: 'connecting', stage: 'waiting_world' } } })).toBe(false);
+    expect(activeWith(SUI, { ...none, summons: { [SUI]: { kind: 'connecting', stage: 'joining' } } })).toBe(true);
   });
 });

@@ -786,6 +786,22 @@ export const UserConfigSchema = z.object({
       x: z.number().int().optional(),
       y: z.number().int().optional(),
       /**
+       * 261207 (T641) — the floating WorldLink companion's window geometry,
+       * per companion (shared/overlayPlaces.ts): tile height, tile width
+       * (absent = square) and the dragged origin (absent = default corner).
+       * The top-level size/width/x/y above are legacy and not read since.
+       */
+      places: z
+        .record(
+          z.object({
+            size: z.number().int().min(48).max(1024),
+            width: z.number().int().min(48).max(1024).optional(),
+            x: z.number().int().optional(),
+            y: z.number().int().optional(),
+          }),
+        )
+        .optional(),
+      /**
        * 260806 — per-character tile camera: how the character is framed WITHIN
        * its tile (edit-mode wheel = zoom, drag on the tile = pan). `zoom`
        * multiplies the contain-fit scale; `x`/`y` are pan offsets in tile
@@ -1241,6 +1257,13 @@ export const UserConfigSchema = z.object({
    * still gets a reply.
    */
   seilink_deafened: z.boolean().optional(),
+  /**
+   * 261207 (T641): "Float on top" during calls, shares and games with the
+   * WorldLink companion (shared/seilinkPin.ts). Main-owned
+   * (seilink/host/seilinkHost.ts). Per profile, so it outlives a move-out:
+   * calls reuse the last choice. Absent = off.
+   */
+  seilink_float_calls: z.boolean().optional(),
   /**
    * 260725: cloud users' opt-in to the local Whisper fallback. Set true once
    * the user accepts the Whisper-install prompt after a Scribe failure, so

@@ -45,3 +45,17 @@
   outline: 1.5px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* 261207: the quiet variant (no frame line; product rule: no visible borders on buttons). */
+.quiet {
+  border: 0;
+  background: var(--surface-2);
+}
+
+.quiet .opt:first-child {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.quiet .opt:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}

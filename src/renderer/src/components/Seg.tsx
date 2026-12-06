@@ -21,6 +21,8 @@ interface SegProps<T extends string> {
   onChange: (next: T) => void;
   'aria-label': string;
   disabled?: boolean;
+  /** 261207: no frame line, a soft fill track instead (buttons have no visible borders). */
+  quiet?: boolean;
 }
 
 export function Seg<T extends string>({
@@ -28,10 +30,11 @@ export function Seg<T extends string>({
   value,
   onChange,
   disabled,
+  quiet,
   ...rest
 }: SegProps<T>): React.ReactElement {
   return (
-    <div className={styles.seg} role="radiogroup" aria-label={rest['aria-label']}>
+    <div className={quiet ? `${styles.seg} ${styles.quiet}` : styles.seg} role="radiogroup" aria-label={rest['aria-label']}>
       {options.map((o) => (
         <button
           key={o.value}

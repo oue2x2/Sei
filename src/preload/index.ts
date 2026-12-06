@@ -474,7 +474,9 @@ const api: RendererApi = {
   seilinkHostStop: (opts) => ipcRenderer.invoke(IpcChannel.seilink.hostStop, opts ?? null),
   seilinkHostStatus: () => ipcRenderer.invoke(IpcChannel.seilink.hostStatus),
   seilinkSetIdleLines: (on) => ipcRenderer.invoke(IpcChannel.seilink.setIdleLines, on),
-  seilinkPinSet: (pinned, via) => ipcRenderer.invoke(IpcChannel.seilink.pinSet, { pinned, via }),
+  seilinkPinPress: (via) => ipcRenderer.invoke(IpcChannel.seilink.pinPress, { via }),
+  seilinkFloatSet: (mode, via) => ipcRenderer.invoke(IpcChannel.seilink.floatSet, { mode, via }),
+  seilinkActivity: (characterId, active) => ipcRenderer.send(IpcChannel.seilink.activity, { characterId, active: active === true }),
   onSeilinkHostStatus: (cb) => {
     const handler = (_e: Electron.IpcRendererEvent, status: SeilinkHostStatus) => cb(status);
     ipcRenderer.on(IpcChannel.seilink.hostStatusChanged, handler);
