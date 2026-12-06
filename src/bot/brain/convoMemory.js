@@ -152,7 +152,11 @@ export function createConvoMemory({ onLine = null, trackHandOvers = false } = {}
     if (!line) return
     const at = Date.now()
     const sentAt = Number.isFinite(opts?.sentAt) && opts.sentAt > at ? opts.sentAt : at
-    pushRing(selfLines, { at, sentAt, who: String(who), text: line.slice(0, RECENT_CHAT_LINE_TRUNC) }, RECENT_CHAT_CAPACITY)
+    // 261206 (pass 76): `started` = said on a quiet turn of her own (idle
+    // tick, loop end), not in answer to anything (ownRepeats startedTurns).
+    const entry = { at, sentAt, who: String(who), text: line.slice(0, RECENT_CHAT_LINE_TRUNC) }
+    if (opts?.started === true) entry.started = true
+    pushRing(selfLines, entry, RECENT_CHAT_CAPACITY)
     tap('you', line)
   }
 

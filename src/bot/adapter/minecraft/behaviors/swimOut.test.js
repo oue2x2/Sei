@@ -3,7 +3,7 @@
 // to the bank failed from the bed, where the pathfinder has no move up.
 import { describe, it, expect, vi } from 'vitest'
 import { Vec3 } from 'vec3'
-import { inDeepWater, waterDepth, targetInWater, findShore, swimToShore, deepWaterLine } from './swimOut.js'
+import { inDeepWater, waterDepth, targetInWater, findShore, swimToShore, deepWaterLine, deepWaterAt } from './swimOut.js'
 
 /**
  * A river: water fills x in [0, 9], all z, from the bed (y=56) up to y=61.
@@ -177,5 +177,30 @@ describe('swimToShore (261123)', () => {
       },
     })
     expect(r.status).toBe('ashore')
+  })
+})
+
+// 261206 (quality pass 76): a mob's spot in deep water, for the chase.
+describe('deepWaterAt', () => {
+  const { bot, extra } = river()
+  it('is true for a body swimming or on the bed of the river', () => {
+    expect(deepWaterAt(bot, new Vec3(4.5, 59, 0.5))).toBe(true)
+    expect(deepWaterAt(bot, new Vec3(4.5, 56, 0.5))).toBe(true)
+  })
+  it('is true for a body bobbing just over the surface of deep water', () => {
+    expect(deepWaterAt(bot, new Vec3(4.5, 62.1, 0.5))).toBe(true)
+  })
+  it('is false on the bank and in the air over it', () => {
+    expect(deepWaterAt(bot, new Vec3(12.5, 62, 0.5))).toBe(false)
+    expect(deepWaterAt(bot, new Vec3(-3.5, 65, 0.5))).toBe(false)
+  })
+  it('is false wading in water one deep', () => {
+    extra.set('20,61,0', 'water')
+    extra.set('20,62,0', 'air')
+    expect(deepWaterAt(bot, new Vec3(20.5, 61, 0.5))).toBe(false)
+  })
+  it('is false with no position or no world', () => {
+    expect(deepWaterAt(bot, null)).toBe(false)
+    expect(deepWaterAt({}, new Vec3(4.5, 59, 0.5))).toBe(false)
   })
 })

@@ -12,6 +12,7 @@ import { givenDropFor } from '../observers/givenDrops.js'
 import { companionMovements } from './pathfind.js'
 import { followMovements } from './follow.js'
 import { noteCombat } from './autoEat.js'
+import { deepWaterAt, inDeepWater, swimToShore } from './swimOut.js'
 
 const { goals } = pkg
 
@@ -132,9 +133,18 @@ function blocksFrom(bot, e) {
 // kept its distance" (pass 1b: none), and one 12s skeleton chase took her
 // from 16 to 4 health before she died. The corner wedge that sprint causes
 // costs a 3.5s path reset on a walk; on a chase the goal moves every tick.
+//
+// 261206 (quality pass 76): water costs a chase far more than land (the
+// pathfinder default is 1, so a route through a lake was as good as the
+// shore path). A drowned chase took her out into the sea; the player came
+// after her and drowned. A mob that is out in deep water is not followed in
+// at all (pursueUntilInReach 'water'); this keeps the route to a mob on land
+// from cutting across water when the land path is longer.
+export const CHASE_LIQUID_COST = 10
 export function pursuitMovements(bot) {
   const m = companionMovements(bot)
   m.allowSprinting = true
+  m.liquidCost = CHASE_LIQUID_COST
   return m
 }
 
@@ -161,11 +171,32 @@ function inStaggerWindow(bot) {
  * `outside` (optional) is the guard check (see guardFor): when it says the
  * mob has left the area around the player, the chase returns 'out'.
  *
- * Returns 'reached' | 'gone' | 'timeout' | 'aborted' | 'out'.
+ * 261206 (quality pass 76): a chase never goes into deep water. It returns
+ * 'water' when the target is out of reach in deep water (deepWaterAt), and
+ * 'swimming' when she started on dry ground and is now in deep water
+ * herself. Either way the follow goal is dropped before it returns, so she
+ * does not keep walking in while the caller decides.
+ *
+ * `opts.followRange` / `opts.pollMs` tune the follow goal and the cadence
+ * (the creeper approach stops farther out and checks more often), and
+ * `opts.stopIf(live)` returns a reason string to stop on, or null.
+ *
+ * Returns 'reached' | 'gone' | 'timeout' | 'aborted' | 'out' | 'water' |
+ * 'swimming' | whatever `opts.stopIf` returned.
  */
-async function pursueUntilInReach(bot, entityId, reach, deadline, signal, outside = null) {
+async function pursueUntilInReach(bot, entityId, reach, deadline, signal, outside = null, opts = {}) {
+  const followRange = opts.followRange ?? PURSUE_FOLLOW_RANGE
+  const pollMs = opts.pollMs ?? PURSUE_POLL_MS
+  const stopIf = typeof opts.stopIf === 'function' ? opts.stopIf : null
+  const startedWet = inDeepWater(bot)
   let goalOwned = false
   let ourGoal = null
+  const dropGoal = (why) => {
+    if (ourGoal && bot.pathfinder?.goal === ourGoal) {
+      try { bot.pathfinder.setGoal(null) } catch (_) {}
+    }
+    return why
+  }
   while (true) {
     if (signal?.aborted) return 'aborted'
     if (Date.now() > (typeof deadline === 'function' ? deadline() : deadline)) return 'timeout'
@@ -174,6 +205,10 @@ async function pursueUntilInReach(bot, entityId, reach, deadline, signal, outsid
     const dist = bot.entity?.position?.distanceTo?.(live.position)
     if (typeof dist === 'number' && dist <= reach) return 'reached'
     if (outside && outside(live)) return 'out'
+    if (deepWaterAt(bot, live.position)) return dropGoal('water')
+    if (!startedWet && inDeepWater(bot)) return dropGoal('swimming')
+    const stop = stopIf ? stopIf(live) : null
+    if (stop) return dropGoal(stop)
     // Yield the goal to a creeper-flee (Plan 01 mutex), a survival takeover
     // (drowning swim-up / critical-HP retreat — survival.js re-asserts its flee
     // goal on any foreign goal_updated, so fighting it would just waste the
@@ -181,7 +216,7 @@ async function pursueUntilInReach(bot, entityId, reach, deadline, signal, outsid
     // Re-assert once they clear.
     if (bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat || inStaggerWindow(bot)) {
       goalOwned = false
-      await sleep(PURSUE_POLL_MS)
+      await sleep(pollMs)
       continue
     }
     // 261012: re-install when something else replaced or cleared the goal
@@ -190,12 +225,12 @@ async function pursueUntilInReach(bot, entityId, reach, deadline, signal, outsid
     if (goalOwned && ourGoal && bot.pathfinder?.goal !== ourGoal) goalOwned = false
     if (!goalOwned) {
       try {
-        ourGoal = new goals.GoalFollow(live, PURSUE_FOLLOW_RANGE)
+        ourGoal = new goals.GoalFollow(live, followRange)
         bot.pathfinder.setGoal(ourGoal, true)
         goalOwned = true
       } catch (_) {}
     }
-    await sleep(PURSUE_POLL_MS)
+    await sleep(pollMs)
   }
 }
 
@@ -474,7 +509,7 @@ export async function attackEntityAction(args, bot, config) {
       // first swing and read as "timeout attacking zombie" on a mob in reach.
       if (Date.now() + SWING_DELAY_MS >= ctx.hardDeadline) break
       const switching = !!result.switchTo
-      const next = switching ? result.switchTo : (pickHostileForOwner(bot, (e) => !NO_AUTO_ENGAGE.has(e.name), {
+      const next = switching ? result.switchTo : (pickHostileForOwner(bot, (e) => chainable(bot, e), {
         ownerRadius: CHAIN_OWNER_RADIUS, excludeIds: deadIds,
       }) ?? nearestTagged(bot, ctx))
       if (!next || next.id === currentId) break
@@ -644,7 +679,7 @@ export function attackRunState(bot) {
   let next = null
   if (run.mobTarget && HOSTILE_MOBS.has(run.name) && ctx.used < ctx.budget) {
     try {
-      next = pickHostileForOwner(bot, (e) => !NO_AUTO_ENGAGE.has(e.name), {
+      next = pickHostileForOwner(bot, (e) => chainable(bot, e), {
         ownerRadius: CHAIN_OWNER_RADIUS, excludeIds: new Set([...ctx.deadIds, ctx.currentId]),
       })
     } catch { next = null }
@@ -727,6 +762,12 @@ function sameFight(bot, live, args) {
 // After a kill, attackEntity moves on to a hostile within this many blocks of
 // the player (the owner-threat watch radius, combat.js).
 const CHAIN_OWNER_RADIUS = 12
+// What the chain after a kill may go on to: not a mob melee is unsafe on
+// (NO_AUTO_ENGAGE), and (261206, pass 76) not one out in deep water, which
+// she does not swim after.
+function chainable(bot, e) {
+  return !NO_AUTO_ENGAGE.has(e.name) && !deepWaterAt(bot, e.position)
+}
 
 // 261126 (quality pass 64c): a fight she starts by the player stays by them.
 // combat_night free play: she told the scared player "i'm right here" or
@@ -940,12 +981,277 @@ function nearestTagged(bot, ctx) {
   for (const id of ctx.tagged) {
     if (ctx.deadIds.has(id)) continue
     const e = bot.entities?.[id]
-    if (!e?.position || isDeadEntity(bot, e)) continue
+    if (!e?.position || isDeadEntity(bot, e) || deepWaterAt(bot, e.position)) continue
     let d
     try { d = e.position.distanceTo(me) } catch { continue }
     if (Number.isFinite(d) && d <= 16 && (!best || d < best.d)) best = { e, d }
   }
   return best?.e ?? null
+}
+
+// ── 261206 (quality pass 76): water ────────────────────────────────────────
+// pass74b combat_night: she chased a drowned out into the sea, the player
+// came after her and drowned. A mob out in deep water is the water's, not
+// hers: she waits on dry ground for it to come back out, and a chase that
+// gets her into deep water ends with a swim back to shore.
+const SHORE_HOLD_MS = 4000
+const SWIM_BACK_MS = 8000
+
+/** True when a safety behavior owns the pathfinder goal (never touch it then). */
+function goalOwnedElsewhere(bot) {
+  return !!(bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat)
+}
+
+/** Drop a follow goal still tracking this entity (a chase that reached it), so she does not walk in after it. */
+function dropFollowOn(bot, entityId) {
+  if (goalOwnedElsewhere(bot)) return
+  const g = bot.pathfinder?.goal
+  if (g instanceof goals.GoalFollow && g.entity?.id === entityId) {
+    try { bot.pathfinder.setGoal(null) } catch (_) {}
+  }
+}
+
+/**
+ * Wait on dry ground while the target is out in deep water: up to
+ * SHORE_HOLD_MS (and the fight's deadline). 'in' = it came into swing reach,
+ * 'land' = it left the deep water, else 'gone' | 'aborted' | 'timeout'.
+ */
+async function holdAtShore(bot, entityId, deadline, signal) {
+  dropFollowOn(bot, entityId)
+  const until = Math.min(Date.now() + SHORE_HOLD_MS, deadline())
+  while (true) {
+    if (signal?.aborted) return 'aborted'
+    const live = bot.entities?.[entityId]
+    if (!live?.position) return 'gone'
+    const d = bot.entity?.position?.distanceTo?.(live.position)
+    if (typeof d === 'number' && d <= REACH) return 'in'
+    if (!deepWaterAt(bot, live.position)) return 'land'
+    if (Date.now() >= until) return 'timeout'
+    const waited = await sleepOrAbort(PURSUE_POLL_MS, signal)
+    if (waited === 'aborted') return 'aborted'
+  }
+}
+
+/** The result when the target stayed out in deep water. */
+export function inWaterResult(bot, entityId, name, hits, of) {
+  const d = blocksFrom(bot, bot.entities?.[entityId])
+  const owner = ownerLabelOf(bot)
+  const where = `deep water${d != null ? ` ${d} blocks from you` : ''}`
+  const head = hits ? `${hits}/${of} hits on ${name}, then it went out into ${where}` : `the ${name} is out in ${where}`
+  return `${head}, so you stayed on dry ground instead of swimming after it. It is still alive. In deep water it has the upper hand and you could drown, so fight it if it comes back onto land${owner ? `, and keep ${owner} out of the water too` : ''}.`
+}
+
+/**
+ * She is in deep water herself: stop going after the target and swim back
+ * to shore. `how` is 'chase' (the chase took her in) or 'in' (she was
+ * already in the water with it out of reach).
+ */
+async function swimBackResult(bot, name, hits, of, signal, how) {
+  dropFollowOn(bot, bot._seiOffensiveTarget)
+  let status = 'not_needed'
+  try { status = (await swimToShore(bot, null, { signal, budgetMs: SWIM_BACK_MS })).status } catch { status = 'stuck' }
+  if (status === 'aborted' || signal?.aborted) return hits ? `aborted after ${hits}/${of} hits on ${name}` : 'aborted'
+  const lead = hits ? `${hits}/${of} hits on ${name}, then ` : ''
+  const why = how === 'chase'
+    ? `the chase took you into deep water, so you stopped going after the ${name}`
+    : `the ${name} is out in deep water and so are you, so you stopped going after it`
+  const back = status === 'ashore' || status === 'not_needed'
+    ? 'and swam back to dry ground'
+    : 'and tried to swim back to shore, but you are still in the water'
+  return `${lead}${why} ${back}. It is still alive; fight it if it comes onto land.`
+}
+
+// ── 261206 (quality pass 76): creepers ─────────────────────────────────────
+// pass74b combat_night: she walked up to a creeper and swung at it from 2-3
+// blocks like at a zombie, and it blew up on her and the player. A creeper
+// starts its fuse when its target is within 3 blocks, keeps it lit while the
+// target stays within 7, and explodes 1.5 s after it starts. Her old chase
+// parked her 2 blocks from it and swung every 600 ms, inside that range the
+// whole time, and a stone sword needs four hits. So a creeper is fought
+// hit-and-back: close to swing reach just outside its fuse range, hit once,
+// step back out (away from the player too), and come in again when the swing
+// is ready. A lit fuse is run from until it goes out.
+const CREEPER_REACH = 4            // the server takes a hit out to ~6 blocks; the fuse starts inside 3
+const CREEPER_FOLLOW_RANGE = 3.5
+const CREEPER_POLL_MS = 50
+const CREEPER_BACKOFF_M = 5.5
+const CREEPER_BACKOFF_MS = 1500
+const CREEPER_SAFE_M = 7.5         // a lit fuse goes out once its target is past 7 blocks
+const CREEPER_RUN_MS = 3000
+const OWNER_CLEAR_M = 6
+
+/** The creeper's fuse is lit (swelling, or ignited). Same metadata as reflex.js. */
+export function creeperFusing(e) {
+  const md = e?.metadata
+  return md != null && (Number(md[16]) === 1 || Boolean(md[18]))
+}
+
+/**
+ * Pathfinder goal: at least `range` blocks (flat) from `from`, and at least
+ * `keepRange` from `keep` when given (the player, so she does not back the
+ * creeper onto them). Dynamic: replans when `from` moves a block.
+ */
+export class GoalClearOf extends goals.Goal {
+  constructor(from, range, keep = null, keepRange = 0) {
+    super()
+    this.from = from
+    this.range = range
+    this.keep = keep?.position ? keep : null
+    this.keepRange = keepRange
+    this._last = from?.position ? { x: from.position.x, z: from.position.z } : null
+  }
+  _flat(node, p) { return Math.hypot(node.x + 0.5 - p.x, node.z + 0.5 - p.z) }
+  heuristic(node) {
+    const need = Math.max(0, this.range - this._flat(node, this.from.position))
+    const keep = this.keep ? Math.max(0, this.keepRange - this._flat(node, this.keep.position)) : 0
+    return need + keep
+  }
+  isEnd(node) {
+    if (this._flat(node, this.from.position) < this.range) return false
+    return !this.keep || this._flat(node, this.keep.position) >= this.keepRange
+  }
+  hasChanged() {
+    const p = this.from?.position
+    if (!p || !this._last) return false
+    if (Math.hypot(p.x - this._last.x, p.z - this._last.z) < 1) return false
+    this._last = { x: p.x, z: p.z }
+    return true
+  }
+  isValid() { return this.from?.position != null }
+}
+
+/**
+ * One creeper, hit-and-back. Same contract as fightOne (text, hits, died).
+ * The guard hold and the switch to a mob on the player are skipped: a
+ * creeper walking at the player is the one to go and meet.
+ */
+async function fightCreeper(entity, ctx) {
+  const { bot, signal, timeoutMs, deadIds } = ctx
+  const name = 'creeper'
+  const entityId = entity.id
+  const deadline = () => Math.min(ctx.fightStartedAt + timeoutMs, ctx.hardDeadline)
+  let hits = 0
+  let hisses = 0
+  let lastSwing = 0
+  const of = () => hits + Math.max(0, ctx.budget - ctx.used)
+  const died = () => deadIds.has(entityId)
+  const done = (text) => ({ text, hits, died: died() })
+  const aborted = () => done(hits ? `aborted after ${hits}/${of()} hits on ${name}` : 'aborted')
+  const distTo = (l) => {
+    const d = bot.entity?.position?.distanceTo?.(l.position)
+    return typeof d === 'number' ? d : Infinity
+  }
+  // Step out to `range` from it (and clear of the player), then wait until
+  // she is there, `ms` runs out, or `until(live)` says stop.
+  const stepBack = async (range, ms, until) => {
+    const live = bot.entities?.[entityId]
+    if (!live?.position) return 'gone'
+    if (!goalOwnedElsewhere(bot)) {
+      try { bot.pathfinder?.setGoal?.(new GoalClearOf(live, range, ownerEntityOf(bot), OWNER_CLEAR_M), true) } catch (_) {}
+    }
+    const stopAt = Math.min(Date.now() + ms, deadline())
+    while (true) {
+      if (signal?.aborted) return 'aborted'
+      const l = bot.entities?.[entityId]
+      if (died() || !l?.position) return 'gone'
+      if (until(l)) return 'clear'
+      if (Date.now() >= stopAt) return 'timeout'
+      const waited = await sleepOrAbort(CREEPER_POLL_MS, signal)
+      if (waited === 'aborted') return 'aborted'
+    }
+  }
+
+  while (true) {
+    if (ctx.used >= ctx.budget) {
+      if (!died()) await sleepOrAbort(DEATH_PACKET_WAIT_MS, signal)
+      if (died() || !bot.entities?.[entityId]) return done(goneResult(name, hits, died()))
+      if (signal?.aborted) return aborted()
+      if (ctx.used >= ctx.budget) break
+    }
+    if (signal?.aborted) return aborted()
+    if (Date.now() > deadline()) {
+      return done(hits ? `timeout after ${hits}/${of()} hits on ${name}` : `timeout attacking ${name}`)
+    }
+    if (died()) return done(goneResult(name, hits, true))
+    const live = bot.entities?.[entityId]
+    if (!live?.position) return done(goneResult(name, hits, false))
+
+    // A creeper-flee (its fuse) or a survival takeover has the body: wait.
+    if (goalOwnedElsewhere(bot) || inStaggerWindow(bot)) {
+      if (await sleepOrAbort(CREEPER_POLL_MS, signal) === 'aborted') return aborted()
+      continue
+    }
+
+    // Its fuse is lit: run out past 7 blocks and stay out until it goes out.
+    if (creeperFusing(live)) {
+      hisses++
+      const r = await stepBack(CREEPER_SAFE_M, CREEPER_RUN_MS, (l) => !creeperFusing(l) && distTo(l) > CREEPER_SAFE_M)
+      if (r === 'aborted') return aborted()
+      continue
+    }
+
+    const dist = distTo(live)
+    if (dist > CREEPER_REACH) {
+      if (deepWaterAt(bot, live.position)) {
+        if (inDeepWater(bot)) return done(await swimBackResult(bot, name, hits, of(), signal, 'in'))
+        const held = await holdAtShore(bot, entityId, deadline, signal)
+        if (held === 'aborted') return aborted()
+        if (held === 'gone') return done(goneResult(name, hits, died()))
+        if (held === 'timeout') return done(inWaterResult(bot, entityId, name, hits, of()))
+        continue
+      }
+      const res = await pursueUntilInReach(bot, entityId, CREEPER_REACH, deadline, signal, null, {
+        followRange: CREEPER_FOLLOW_RANGE,
+        pollMs: CREEPER_POLL_MS,
+        stopIf: (l) => (creeperFusing(l) ? 'fuse' : null),
+      })
+      if (res === 'aborted') return aborted()
+      if (res === 'gone') return done(goneResult(name, hits, died()))
+      if (res === 'swimming') return done(await swimBackResult(bot, name, hits, of(), signal, 'chase'))
+      if (res === 'timeout') {
+        return done(hits
+          ? `${hits}/${of()} hits, then the ${name} stayed out of reach until time ran out`
+          : `couldn't get to the ${name} in time`)
+      }
+      continue // reached, fuse or water: look again before the swing
+    }
+
+    // In reach. Swing only when the swing is ready; until then keep her
+    // back (the creeper walks at her, and standing still lets it in).
+    const wait = lastSwing + SWING_DELAY_MS - Date.now()
+    if (wait > 0) {
+      const r = await stepBack(CREEPER_BACKOFF_M, wait, () => false)
+      if (r === 'aborted') return aborted()
+      continue
+    }
+    dropFollowOn(bot, entityId)
+    if (!bot.autoEat?.isEating) {
+      try { await equipBestWeapon(bot) } catch {}
+      if (signal?.aborted) return aborted()
+    }
+    try {
+      bot.lookAt?.(live.position.offset(0, live.height ? live.height * 0.5 : 0.5, 0), true)
+      bot.attack(live)
+      noteFought(bot, live.id)
+      noteCombat(bot)
+      bot.swingArm?.()
+      hits++
+      ctx.used++
+      lastSwing = Date.now()
+    } catch (err) {
+      const r = reason(err)
+      return done(hits
+        ? `${hits}/${of()} hits then attack failed (${name}): ${r ?? 'unknown'}`
+        : (r ? `attack failed (${name}): ${r}` : `attack failed (${name})`))
+    }
+    // Back out of its fuse range after every hit, the last one too.
+    const r = await stepBack(CREEPER_BACKOFF_M, CREEPER_BACKOFF_MS, (l) => creeperFusing(l) || distTo(l) >= CREEPER_BACKOFF_M)
+    if (r === 'aborted') return aborted()
+  }
+
+  const owner = ownerLabelOf(bot)
+  const hissed = hisses ? `; it started to hiss ${hisses === 1 ? 'once' : `${hisses} times`} and you ran out of its blast range` : ''
+  return done(`hit the ${name} ${hits}× and stepped back out of its reach after each hit (it is still alive)${hissed}. A creeper lights its fuse when someone is within about 3 blocks of it and explodes a second and a half later, so keep it off you${owner ? ` and ${owner}` : ''}${weakWeaponNote(bot)}`)
 }
 
 /**
@@ -981,6 +1287,9 @@ async function fightOne(entity, ctx) {
   // (Task 2) so reflex.js kites this player and only this player. The `at`
   // refreshes on each swing below and decays ~10s after the last blow.
   if (isPlayerTarget && bot._seiPvp) bot._seiPvpOpponent = { id: entityId, at: Date.now() }
+
+  // 261206 (quality pass 76): a creeper is fought hit-and-back (fightCreeper).
+  if (mobTarget && name === 'creeper') return fightCreeper(entity, ctx)
 
   while (true) {
     if (ctx.used >= ctx.budget) {
@@ -1023,6 +1332,16 @@ async function fightOne(entity, ctx) {
         const owner = ownerLabelOf(bot) ?? 'the player'
         return { ...done(`${hits ? `${hits}/${of()} hits on ${name}, then ` : ''}left the ${name} for the ${onOwner.name ?? 'mob'} on ${owner}`), switchTo: onOwner }
       }
+      // 261206 (quality pass 76): a target out in deep water is not chased
+      // in. She waits on dry ground a few seconds for it to come out.
+      if (deepWaterAt(bot, live.position)) {
+        if (inDeepWater(bot)) return done(await swimBackResult(bot, name, hits, of(), signal, 'in'))
+        const held = await holdAtShore(bot, entityId, deadline, signal)
+        if (held === 'aborted') return done(hits ? `aborted after ${hits}/${of()} hits on ${name}` : 'aborted')
+        if (held === 'gone') return done(goneResult(name, hits, died()))
+        if (held === 'timeout') return done(inWaterResult(bot, entityId, name, hits, of()))
+        continue
+      }
       const leave = ctx.ownerMode ? () => (ctx.switches ?? 0) < MAX_SWITCHES && mobOnOwner(bot, entityId) != null : null
       // Guarding the player (guardFor): a mob out past the area by them is
       // not chased. She waits at their side until it comes in.
@@ -1043,7 +1362,8 @@ async function fightOne(entity, ctx) {
       const res = await pursueUntilInReach(bot, entityId, REACH, deadline, signal, outside)
       if (res === 'aborted') return done(hits ? `aborted after ${hits}/${of()} hits on ${name}` : 'aborted')
       if (res === 'gone') return done(goneResult(name, hits, died()))
-      if (res === 'out') continue
+      if (res === 'out' || res === 'water') continue
+      if (res === 'swimming') return done(await swimBackResult(bot, name, hits, of(), signal, 'chase'))
       if (res === 'timeout') {
         return done(hits
           ? `${hits}/${of()} hits, then ${name} kept its distance until time ran out`
@@ -1070,13 +1390,18 @@ async function fightOne(entity, ctx) {
           const res = await pursueUntilInReach(bot, entityId, REACH, deadline, signal, ctx.guard ? (l) => outsideGuard(bot, l) : null)
           if (res === 'aborted') return done(`aborted after ${hits}/${of()} hits on ${name}`)
           if (res === 'gone') return done(goneResult(name, hits, died()))
-          if (res === 'out') continue
+          if (res === 'out' || res === 'water') continue
+          if (res === 'swimming') return done(await swimBackResult(bot, name, hits, of(), signal, 'chase'))
           if (res === 'timeout') return done(`${hits}/${of()} hits, then ${name} kept its distance until time ran out`)
           live = bot.entities?.[entityId]
           if (!live) return done(goneResult(name, hits, died()))
         }
       }
     }
+
+    // 261206 (pass 76): a mob in deep water but in reach is hit from the
+    // bank. The chase's follow goal (range 2) would keep walking her in.
+    if (deepWaterAt(bot, live.position)) dropFollowOn(bot, entityId)
 
     // 261204 (pass 74 rework): no stop at critical health here. The mob is
     // in swing reach, and turning away hands it free hits (she quit a stone

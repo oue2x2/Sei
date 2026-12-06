@@ -4,7 +4,7 @@ import { vitals } from './vitals.js'
 import { world } from './world.js'
 import { facingLine } from '../facing.js'
 import { airLine } from '../behaviors/air.js'
-import { deepWaterLine } from '../behaviors/swimOut.js'
+import { deepWaterLine, deepWaterAt } from '../behaviors/swimOut.js'
 import { inventory, heldItem } from './inventory.js'
 import { wornArmor, offHandItem, wornCounts } from '../behaviors/armor.js'
 import { aroundFeet } from './blocks.js'
@@ -545,6 +545,11 @@ export function composeSnapshot(bot, opts = {}) {
       if (other != null) {
         const note = sameNameDeathTag(e.name, other)
         dists = dists ? `${dists.slice(0, -1)}; ${note})` : ` (${note})`
+      }
+      // 261206 (quality pass 76): a hostile out in deep water says so, so a
+      // turn does not send her (or the player) swimming after it.
+      if (HOSTILE_MOBS.has(e.name) && deepWaterAt(bot, e.position)) {
+        dists = dists ? `${dists.slice(0, -1)}; in deep water)` : ' (in deep water)'
       }
       // The player's own line and a companion's take no ", by <player>".
       if (!dists) dists = whereText(e.position, { skipOwner: !!e.username })

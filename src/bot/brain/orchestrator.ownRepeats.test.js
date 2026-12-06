@@ -326,3 +326,61 @@ describe('a line that answers her own fresh turn', () => {
     expect(blockText(provider.calls.at(-1), 'own_repeats')).toBe('')
   })
 })
+
+// 261206 (quality pass 76): quiet turns of her own see the lines she started
+// on earlier quiet turns, with the answer each got. pass74b combat_night:
+// "you doing okay down there?", "still here alex", "you still with me?"
+// (answered "yea im still here"), then "you doing alright in there, really?"
+// on the next quiet tick.
+describe('lines she started on quiet turns (261206)', () => {
+  it('a later idle tick lists them with their answers; a reply line is not one', async () => {
+    _setTickIntervalForTests(10_000_000)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const t0 = new Date('2026-12-06T10:00:00Z').getTime()
+      vi.setSystemTime(t0)
+      const { orch, provider } = makeOrch([
+        { text: '', toolUses: [say('t1', 'you doing ok over there?')] },
+        { text: '', toolUses: [say('t2', 'cool cool')] },
+        { text: '', toolUses: [say('t3', 'still here with you')] },
+        { text: '', toolUses: [] },
+      ])
+      await orch.handleDispatch('sei:idle', { quietMs: 20_000 })
+      vi.setSystemTime(t0 + 10_000)
+      orch.recordIncomingChat('newb', 'yeah im fine')
+      await orch.handleDispatch('sei:chat_received', chat('yeah im fine'))
+      vi.setSystemTime(t0 + 40_000)
+      await orch.handleDispatch('sei:idle', { quietMs: 30_000 })
+      // One started line so far: no note yet.
+      expect(blockText(provider.calls[2], 'own_repeats')).not.toContain('Lines you started on your own')
+      vi.setSystemTime(t0 + 70_000)
+      await orch.handleDispatch('sei:idle', { quietMs: 30_000 })
+      const note = blockText(provider.calls[3], 'own_repeats')
+      expect(note).toContain('Lines you started on your own in the last few minutes, oldest first: "you doing ok over there?" (they answered "yeah im fine"), then "still here with you" (no answer).')
+      expect(note).toContain('an answer they gave still stands')
+      expect(note).not.toContain('cool cool')
+      expect(note).not.toMatch(/[—–]/)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a reply turn does not get the list', async () => {
+    _setTickIntervalForTests(10_000_000)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const t0 = new Date('2026-12-06T10:00:00Z').getTime()
+      vi.setSystemTime(t0)
+      const { orch, provider } = makeOrch([
+        { text: '', toolUses: [say('t1', 'you doing ok over there?')] },
+        { text: '', toolUses: [say('t2', 'still here with you')] },
+        { text: '', toolUses: [say('t3', 'ha')] },
+      ])
+      await orch.handleDispatch('sei:idle', { quietMs: 20_000 })
+      vi.setSystemTime(t0 + 30_000)
+      await orch.handleDispatch('sei:idle', { quietMs: 30_000 })
+      vi.setSystemTime(t0 + 40_000)
+      orch.recordIncomingChat('newb', 'lol')
+      await orch.handleDispatch('sei:chat_received', chat('lol'))
+      expect(blockText(provider.calls[2], 'own_repeats')).not.toContain('Lines you started on your own')
+    } finally { vi.useRealTimers() }
+  })
+})
