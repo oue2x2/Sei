@@ -4,7 +4,7 @@
  *
  *   node scripts/seilink-editor-shots.mjs --packs <dir> [--out seilink-editor-shots]
  *                                         [--shots day,curtains,...] [--size 1280x720]
- *                                         [--presets gamer,cozy] [--perf [--profile]] [--dpr 2]
+ *                                         [--presets gamer,cozy] [--perf [--profile]] [--dpr 2] [--portrait <png>]
  *                                         [--fx --scenes name=query,... [--seconds 6] [--video]]
  *
  * <dir> holds one folder per preset (<dir>/cozy/manifest.json, ...); every
@@ -35,6 +35,8 @@ const [VW, VH] = arg('size', '1280x720').split('x').map(Number);
 const PERF = process.argv.includes('--perf');
 const DPR = Number(arg('dpr', 1));
 const PROFILE = process.argv.includes('--profile');
+/** 261207: --portrait <png>: draw her as this picture (a bust) instead of the frosted figure. */
+const PORTRAIT = arg('portrait', null) ? path.resolve(arg('portrait')) : null;
 
 /**
  * name -> [query, optional action]. The rail has five panels (avatar, room,
@@ -235,6 +237,31 @@ const SHOTS = {
   'col-gamer-room': ['time=night&items=1&tint.shell=5a4063&tint.bed=3e7a80&tint.lamp=ff5fb0&tint.chair=f2c94c'],
   'col-forest-room': ['time=dusk&items=1&tint.bed=4f6684&tint.chair=d6a447&pattern.chair=gingham'],
   'bed-succulent': ['time=day&items=1', async (page) => dragRoom(page, [390, 430], [330, 965]), [220, 880, 520, 170]],
+  // 261207 (T641): her moved and scaled (&spot=dx,dy,zoom; &her=1 selects her). Best with --portrait.
+  'her-selected': ['time=day&items=1&her=1'],
+  'her-moved': ['time=day&items=1&her=1&spot=-560,40,1'],
+  'her-zoom-in': ['time=day&items=1&her=1&spot=0,0,1.3'],
+  'her-zoom-out': ['time=day&items=1&her=1&spot=0,0,0.7'],
+  'her-moved-zoom-out': ['time=day&items=1&her=1&spot=520,0,0.75'],
+  // The Float on top panel on the rail (only for the companion who lives in WorldLink).
+  'float-panel': ['time=day&items=1&float=calls&panel=float'],
+  'float-panel-ru': ['time=day&items=1&float=calls&panel=float&lang=ru'],
+  'float-panel-pt': ['time=day&items=1&float=always&panel=float&lang=pt-BR'],
+  // Drag her by the pointer, then two wheel notches up over her: the real interaction, not the query.
+  'her-drag-wheel': [
+    'time=day&items=1',
+    async (page) => {
+      await dragRoom(page, [1300, 1100], [1800, 1060], { release: false });
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      const [x, y] = await roomToPage(page, [1800, 1060]);
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, 100);
+      await page.waitForTimeout(150);
+      await page.mouse.wheel(0, 100);
+      await page.waitForTimeout(400);
+    },
+  ],
 };
 
 /** Room canvas px to page px (the room's canvases fill its scene box). */
@@ -485,7 +512,8 @@ async function main() {
     await vite.listen();
     const viteUrl = vite.resolvedUrls.local[0].replace(/\/$/, '');
     const packQ = presets.map((p) => `pack=${encodeURIComponent(`http://127.0.0.1:${packs.address().port}/${p}/`)}`).join('&');
-    const base = `${viteUrl}/?seilink=1&editor=1&${packQ}`;
+    const portraitQ = PORTRAIT ? `&char=dev-preview&portrait=${encodeURIComponent(`${viteUrl}/@fs${PORTRAIT}`)}` : '';
+    const base = `${viteUrl}/?seilink=1&editor=1&${packQ}${portraitQ}`;
     // CHROME_ARGS: extra flags, e.g. --disable-accelerated-2d-canvas to time CPU raster.
     browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', args: (process.env.CHROME_ARGS ?? '').split(' ').filter(Boolean) });
     if (process.argv.includes('--fx')) {

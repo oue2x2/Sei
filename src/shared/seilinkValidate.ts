@@ -32,6 +32,7 @@ import {
   PLAIN_PATTERN,
   resolvePattern,
 } from './seilinkRoom';
+import { clampSpot, isHomeSpot } from './seilinkSpot';
 import { settleItems } from './seilinkPlace';
 import { PATTERN_ID_RE, PATTERN_SURFACES, codePattern, type PatternQuad, type PatternSurface } from './seilinkPatterns';
 import { PARTICLE_KINDS, type RoomParticles } from './seilinkParticles';
@@ -463,5 +464,26 @@ export function sanitizeRoomState(manifest: RoomPresetManifest, raw: unknown): R
   const lighting = sanitizeLighting(s.lighting);
   if (lighting) out.lighting = lighting;
   else if ((s.lighting as Record<string, unknown> | undefined)?.character === true) out.lighting = { ...DEFAULT_LIGHTING, character: true };
+  const spots = sanitizeSpots(manifest, s.spots);
+  if (spots) out.spots = spots;
   return settleItems(manifest, out);
+}
+
+/**
+ * 261207: where she was moved and scaled, per room type (seilinkSpot.ts).
+ * This room's entry is snapped and clamped to its seat; another room's is
+ * clamped to the same seat geometry (the packs share a canvas and a seat;
+ * that room clamps it again when it is the room). Home entries drop.
+ */
+export function sanitizeSpots(manifest: Pick<RoomPresetManifest, 'id' | 'avatar' | 'canvas'>, raw: unknown): RoomState['spots'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: NonNullable<RoomState['spots']> = {};
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isRoomPresetId(id) || !v || typeof v !== 'object') continue;
+    const e = v as Record<string, unknown>;
+    if (!isNum(e.dx) || !isNum(e.dy) || !isNum(e.zoom)) continue;
+    const c = clampSpot(manifest.avatar, manifest.canvas, { dx: e.dx, dy: e.dy, zoom: e.zoom });
+    if (!isHomeSpot(c)) out[id] = c;
+  }
+  return Object.keys(out).length ? out : undefined;
 }

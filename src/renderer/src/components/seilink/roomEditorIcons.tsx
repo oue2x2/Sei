@@ -280,3 +280,11 @@ export const SparkleIcon = (p: P): React.ReactElement => (
     <circle cx="17.5" cy="6.5" r="0.8" />
   </Svg>
 );
+
+/** 261207: put her back on her seat at her size (a turn back). */
+export const ResetIcon = (p: P): React.ReactElement => (
+  <Svg {...p}>
+    <path d="M4 4v5h5" />
+    <path d="M4.6 15a8 8 0 1 0 1.3-8.4L4 9" />
+  </Svg>
+);

@@ -107,8 +107,12 @@ import {
   isPresetColour,
   switchPreset,
   undo,
+  moveAvatarSpot,
+  resetAvatarSpot,
+  zoomAvatarSpot,
   type EditHistory,
 } from '@shared/seilinkEdit';
+import { SPOT_ZOOM_MAX, SPOT_ZOOM_MIN, SPOT_ZOOM_STEP, clampSpot, isHomeSpot, placedSpot, spotEditOf, spotSnapPx, withSpot, type RoomSpotEdit } from '@shared/seilinkSpot';
 import { useT } from '../../lib/i18n';
 import { sei } from '../../lib/ipcClient';
 import { ROOM_PRESET_LABEL } from '../../lib/seilink/moveIn';
@@ -141,6 +145,8 @@ import {
   DayIcon,
   DuskIcon,
   FlipIcon,
+  PinIcon,
+  ResetIcon,
   HouseIcon,
   MinusIcon,
   NightIcon,
@@ -153,7 +159,7 @@ import {
   UndoIcon,
   UploadIcon,
 } from './roomEditorIcons';
-import { LightingPanel, LightIcon, WidgetsIcon, WidgetsPanel } from './RoomDesktopPanels';
+import { FloatPanel, LightingPanel, LightIcon, WidgetsIcon, WidgetsPanel, type FloatPanelProps } from './RoomDesktopPanels';
 import {
   DEFAULT_LIGHTING,
   addWidget,
@@ -165,8 +171,8 @@ import {
 import styles from './RoomEditor.module.css';
 
 /** The rail's panels (261105). Room, Walls & fabrics and Furniture hold several slots as sections. */
-type Group = 'avatar' | SlotGroup | 'items' | 'misc' | 'lighting';
-const GROUPS: readonly Group[] = ['avatar', 'room', 'fabrics', 'furniture', 'items', 'misc', 'lighting'];
+type Group = 'avatar' | SlotGroup | 'items' | 'misc' | 'lighting' | 'float';
+const GROUPS: readonly Group[] = ['avatar', 'room', 'fabrics', 'furniture', 'items', 'misc', 'lighting', 'float'];
 /** The side panel's reach from the screen edge, CSS px (inset + rail + panel, or the guide's column). */
 const PANEL_ZONE = 410;
 /**
@@ -204,12 +210,18 @@ export interface RoomEditorProps {
   source: RoomEditorSource;
   /** Her character id, for the Live2D avatar view (absent in the browser preview). */
   characterId?: string;
+  /**
+   * 261207 (T641): Float on top for her (the companion who lives in
+   * WorldLink): a rail tile and panel. Absent = not offered (she does not
+   * live here, or WorldLink is not unlocked).
+   */
+  float?: FloatPanelProps | null;
   onClose(): void;
   clock?: () => Date;
   /** Effects frame cap (RoomCanvas fps). */
   fps?: number;
   /** Dev / screenshots: open with a panel or an item selected. */
-  initial?: { panel?: PanelRequest | null; selected?: number | null; state?: RoomState; loginStep?: boolean; widget?: string | null };
+  initial?: { panel?: PanelRequest | null; selected?: number | null; state?: RoomState; loginStep?: boolean; widget?: string | null; her?: boolean };
   /** Render inline instead of in a portal over the whole window (dev preview). */
   inline?: boolean;
   /** 261110: on the desktop stage, where the display sits in the window (RoomCanvas `frame`). */
@@ -772,6 +784,14 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
   const [overlay, setOverlay] = useState<RoomOverlay | null>(null);
   const [vp, setVp] = useState<RoomViewport>({ scale: 0, left: 0, top: 0, width: 0, height: 0 });
   const [drag, setDrag] = useState<{ index: number; x: number; y: number; surface: number } | null>(null);
+  // 261207: her selected (the toolbar over her: smaller, larger, back to the seat), and a drag moving her.
+  const [herSel, setHerSel] = useState(initial?.her === true);
+  const [herDrag, setHerDrag] = useState<RoomSpotEdit | null>(null);
+  const herDragRef = useRef<{ pointerId: number; sx: number; sy: number; start: RoomSpotEdit; lifted: boolean } | null>(null);
+  const wheelEnd = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (wheelEnd.current) clearTimeout(wheelEnd.current);
+  }, []);
   const [saving, setSaving] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [confirmClose, setConfirmClose] = useState(false);
   const [model, setModel] = useState<EditorAvatarModel | null>(null);
@@ -926,9 +946,11 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
   // What the canvas draws: the dragged item is lifted out (drawn as a ghost) so a drag never rebuilds the room.
   const renderState = useMemo(() => {
     if (!state) return null;
+    // 261207: her drag shows live (only her figure moves; the room redraws when she leaves or takes her seat).
+    if (herDrag && manifest) return withSpot(state, manifest.id, herDrag);
     if (!drag) return state;
     return { ...state, items: state.items.filter((_, i) => i !== drag.index) };
-  }, [state, drag]);
+  }, [state, drag, herDrag, manifest]);
 
   const slots = useMemo(() => (manifest && state ? editableSlots(manifest, state) : []), [manifest, state]);
   const slotSet = useMemo(() => new Set(slots), [slots]);
@@ -1242,7 +1264,7 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
   };
 
   // ── pointer: select, open, drag ──
-  const pointerCanvas = (e: React.PointerEvent): [number, number] => {
+  const pointerCanvas = (e: Pick<React.PointerEvent, 'clientX' | 'clientY'>): [number, number] => {
     const r = stageRef.current!.getBoundingClientRect();
     return viewportToCanvas(vp, e.clientX - r.left, e.clientY - r.top);
   };
@@ -1305,6 +1327,19 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
     }
     const [cx, cy] = pointerCanvas(e);
     const hit = pickerRef.current.pick(manifest, state, time, pack.resolve, cx, cy, slotSet);
+    // 261207: press on her to select her, drag to move her (a click without a drag also opens Avatar).
+    if (hit?.kind === 'avatar') {
+      setSelected(null);
+      setHerSel(true);
+      herDragRef.current = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, start: spotEditOf(state, manifest.id), lifted: false };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (herSel) {
+      // First click away only lets go of her.
+      setHerSel(false);
+      return;
+    }
     if (hit?.kind === 'item') {
       const it = state.items[hit.index];
       setSelected(hit.index);
@@ -1319,12 +1354,56 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
       return;
     }
     if (hit?.kind === 'slot') openSlot(hit.slot);
-    else if (hit?.kind === 'avatar') setPanel('avatar');
     else setPanel(null);
+  };
+
+  /** 261207: her drag (true when the event was hers). */
+  const onHerMove = (e: React.PointerEvent<HTMLDivElement>): boolean => {
+    const d = herDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return false;
+    if (!manifest || vp.scale <= 0) return true;
+    if (!d.lifted && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return true;
+    d.lifted = true;
+    const next = clampSpot(manifest.avatar, manifest.canvas, {
+      ...d.start,
+      dx: d.start.dx + (e.clientX - d.sx) / vp.scale,
+      dy: d.start.dy + (e.clientY - d.sy) / vp.scale,
+    });
+    setHerDrag((prev) => (prev && prev.dx === next.dx && prev.dy === next.dy && prev.zoom === next.zoom ? prev : next));
+    return true;
+  };
+  const onHerUp = (e: React.PointerEvent<HTMLDivElement>): boolean => {
+    const d = herDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return false;
+    herDragRef.current = null;
+    const pos = herDrag;
+    setHerDrag(null);
+    if (!manifest) return true;
+    if (d.lifted && pos) edit((s) => moveAvatarSpot(manifest, s, pos.dx, pos.dy));
+    else if (!d.lifted) setPanel('avatar');
+    return true;
+  };
+  /** 261207: the wheel (and a trackpad pinch) over her, or while she is selected, scales her. */
+  const onStageWheel = (e: React.WheelEvent<HTMLDivElement>): void => {
+    if (!manifest || !state || !pack || drag || herDragRef.current || !e.deltaY) return;
+    if (!herSel) {
+      const [cx, cy] = pointerCanvas(e);
+      if (pickerRef.current.pick(manifest, state, time, pack.resolve, cx, cy, slotSet)?.kind !== 'avatar') return;
+    }
+    // A pinch comes as small ctrl-wheel steps; a mouse notch as about 100.
+    const delta = Math.max(-0.5, Math.min(0.5, -e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+    edit((s) => zoomAvatarSpot(manifest, s, spotEditOf(s, manifest.id).zoom * Math.exp(delta)), 'spot:wheel');
+    // One undo step per burst of wheel turns.
+    if (wheelEnd.current) clearTimeout(wheelEnd.current);
+    wheelEnd.current = setTimeout(() => {
+      wheelEnd.current = null;
+      endEditGesture();
+    }, 400);
   };
 
   const onStageMove = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (onWidgetMove(e)) return;
+    if (onHerMove(e)) return;
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId || !manifest || !state || !regions) return;
     if (!d.lifted && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return;
@@ -1342,6 +1421,7 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
   const guideSeen = useRef(new Set<string>());
   const onStageUp = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (onWidgetUp(e)) return;
+    if (onHerUp(e)) return;
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
     dragRef.current = null;
@@ -1384,6 +1464,7 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
         if (confirmClose) setConfirmClose(false);
         else if (widgetSel !== null) setWidgetSel(null);
         else if (selected !== null) setSelected(null);
+        else if (herSel) setHerSel(false);
         else if (panel && !guideRef.current) setPanel(null);
         else requestClose();
         return;
@@ -1406,6 +1487,28 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
             const w = s.widgets?.find((x) => x.id === widgetSel);
             return w ? updateWidget(s, widgetSel, { x: w.x + wmv[0] / box.width, y: w.y + wmv[1] / box.height }) : s;
           }, `nudge:widget:${widgetSel}`);
+        }
+        return;
+      }
+      // 261207: her, selected: arrows move her, - and + scale her.
+      if (herSel && selected === null && manifest) {
+        const step = e.shiftKey ? 40 : 10;
+        const hdir: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+        const hmv = hdir[e.key];
+        if (hmv) {
+          e.preventDefault();
+          edit((s) => {
+            const cur = spotEditOf(s, manifest.id);
+            // Off the seat, the first step clears the snap distance (or she would snap straight back).
+            const k = cur.dx === 0 && cur.dy === 0 ? spotSnapPx(manifest.avatar) / step : 1;
+            return moveAvatarSpot(manifest, s, cur.dx + hmv[0] * k, cur.dy + hmv[1] * k);
+          }, 'nudge:her');
+          return;
+        }
+        const z = e.key === '-' || e.key === '_' ? -SPOT_ZOOM_STEP : e.key === '+' || e.key === '=' ? SPOT_ZOOM_STEP : 0;
+        if (z) {
+          e.preventDefault();
+          edit((s) => zoomAvatarSpot(manifest, s, spotEditOf(s, manifest.id).zoom + z));
         }
         return;
       }
@@ -1438,7 +1541,7 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
       window.removeEventListener('keyup', onKeyUp);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [confirmClose, selected, widgetSel, panel, manifest, doUndo, doSave, requestClose, edit, endEditGesture]);
+  }, [confirmClose, selected, widgetSel, herSel, panel, manifest, doUndo, doSave, requestClose, edit, endEditGesture]);
 
   // ── overlay tint (the room's, not the theme's) ──
   const ov = overlay ?? { color: manifest?.overlay?.[time] ?? '#efe6da', light: true, ink: '#1d1b22' };
@@ -1478,6 +1581,18 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
   const cssRect = selRect
     ? { left: vp.left + selRect[0] * vp.scale, top: vp.top + selRect[1] * vp.scale, width: selRect[2] * vp.scale, height: selRect[3] * vp.scale }
     : null;
+  // 261207: her box (about her figure's width), outlined while she is selected, the toolbar over it.
+  const herEdit = spotEditOf(state, manifest.id);
+  const herAt = placedSpot(manifest, renderState);
+  const herRect =
+    herSel && vp.scale > 0
+      ? {
+          left: vp.left + (herAt.x - herAt.height * 0.35) * vp.scale,
+          top: vp.top + (herAt.y - herAt.height * 0.95) * vp.scale,
+          width: herAt.height * 0.7 * vp.scale,
+          height: herAt.height * 0.95 * vp.scale,
+        }
+      : null;
 
   // 261110: while items are placed, the panel moves right when on the left it would hide the tops they go on.
   const panelSide =
@@ -1734,6 +1849,9 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
         />
       );
     }
+    if (panel === 'float') {
+      return props.float ? <FloatPanel mode={props.float.mode} onChange={props.float.onChange} /> : null;
+    }
     if (panel === 'lighting') {
       return (
         <LightingPanel
@@ -1874,8 +1992,10 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
           onPointerMove={onStageMove}
           onPointerUp={onStageUp}
           onPointerCancel={onStageUp}
+          onWheel={onStageWheel}
         >
           {cssRect && <div className={styles.selection} style={cssRect} />}
+          {herRect && !herDrag && <div className={styles.selection} style={herRect} data-testid="room-editor-her" />}
           {widgetDrag && <WidgetGuides drag={widgetDrag} box={widgetBox()} stage={stageRef.current?.getBoundingClientRect() ?? null} />}
           {drag && regions && dragComp && (
             <PlacementGuide regions={regions} cls={placementOf(dragComp)} surface={drag.surface} vp={vp} canvas={manifest.canvas} />
@@ -1890,6 +2010,53 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
         {/* The editor covers the app window, title strip included: keep the
             frameless window movable from the top edge (as MacosWindow does). */}
         {!inline && <div className={styles.dragStrip} aria-hidden="true" />}
+
+        {herRect && !herDrag && (
+          <div
+            className={styles.toolbar}
+            style={{
+              left: Math.max(16, Math.min(herRect.left + herRect.width / 2, (stageRef.current?.clientWidth ?? 9999) - 16)),
+              top: herRect.top > 96 ? herRect.top - 14 : herRect.top + 14,
+              transform: herRect.top > 96 ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+            }}
+            role="toolbar"
+            aria-label={props.name ?? t('Avatar')}
+            data-testid="room-editor-her-tools"
+          >
+            <div className={styles.toolRow}>
+              <button
+                type="button"
+                className={styles.tool}
+                title={t('Smaller')}
+                aria-label={t('Smaller')}
+                disabled={herEdit.zoom <= SPOT_ZOOM_MIN}
+                onClick={() => edit((s) => zoomAvatarSpot(manifest, s, spotEditOf(s, manifest.id).zoom - SPOT_ZOOM_STEP))}
+              >
+                <MinusIcon />
+              </button>
+              <button
+                type="button"
+                className={styles.tool}
+                title={t('Larger')}
+                aria-label={t('Larger')}
+                disabled={herEdit.zoom >= SPOT_ZOOM_MAX}
+                onClick={() => edit((s) => zoomAvatarSpot(manifest, s, spotEditOf(s, manifest.id).zoom + SPOT_ZOOM_STEP))}
+              >
+                <PlusIcon />
+              </button>
+              <button
+                type="button"
+                className={styles.tool}
+                title={t('Reset')}
+                aria-label={t('Reset')}
+                disabled={isHomeSpot(herEdit)}
+                onClick={() => edit((s) => resetAvatarSpot(manifest, s))}
+              >
+                <ResetIcon />
+              </button>
+            </div>
+          </div>
+        )}
 
         {cssRect && selItem && selComp && selected !== null && (
           <div
@@ -1987,6 +2154,7 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
                 {items.length > 0 && tile('items', t('Items'), <BagIcon size={RAIL_ICON} />)}
                 {tile('misc', t('Utilities'), <WidgetsIcon size={RAIL_ICON} />)}
                 {tile('lighting', t('Lighting'), <LightIcon size={RAIL_ICON} />)}
+                {props.float && tile('float', t('Float on top'), <PinIcon size={RAIL_ICON} />)}
               </nav>
               {renderPanel()}
             </>

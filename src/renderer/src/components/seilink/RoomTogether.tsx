@@ -28,6 +28,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { applyRoomOps, opTargets, type RoomEditOp } from '@shared/seilinkDecorate';
 import { SEILINK_HER_EDIT_EVENT, SEILINK_EDITOR_TALK_EVENT, isTogetherCount, type SeilinkEditorEvent } from '@shared/seilinkTogether';
 import type { RoomState } from '@shared/seilinkRoom';
+import { placedSpot } from '@shared/seilinkSpot';
 import type { RoomTogetherCtx } from './RoomEditor';
 import { CallControls } from '../call/CallControls';
 import { PhoneIcon, SendIcon } from '../icons';
@@ -295,11 +296,11 @@ export function RoomTogether({ ctx, token, characterId, name }: RoomTogetherProp
 
   // ── where things go ──
   const head = useMemo(() => {
-    const a = ctx.manifest.avatar;
+    const a = placedSpot(ctx.manifest, ctx.state);
     const x = ctx.vp.left + a.x * ctx.vp.scale;
     const top = ctx.vp.top + (a.y - a.height) * ctx.vp.scale;
     return { x, top };
-  }, [ctx.manifest, ctx.vp]);
+  }, [ctx.manifest, ctx.state, ctx.vp]);
   void ctx.pickTick; // rings re-measure once the new parts' maps are ready
   const rings = ringsOn && her ? herRects(ctx, her) : [];
 
@@ -536,7 +537,7 @@ function snapshotScene(scene: HTMLElement | null, ctx: RoomTogetherCtx): HTMLCan
       if (!c.width || !c.height) continue;
       g.drawImage(c, 0, 0, out.width, out.height);
     }
-    const a = ctx.manifest.avatar;
+    const a = placedSpot(ctx.manifest, ctx.state);
     const s = ctx.vp.scale * dpr;
     const bw = a.height * 0.9 * s;
     g.clearRect(a.x * s - bw / 2, (a.y - a.height * 1.05) * s, bw, a.height * 1.1 * s);

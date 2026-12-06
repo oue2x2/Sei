@@ -515,3 +515,33 @@ export function LightingPanel({ lighting, name, onChange, onReset, onGestureEnd 
     </section>
   );
 }
+
+/**
+ * 261207 (T641): Float on top for the companion who lives in WorldLink: Off /
+ * Calls & games / Always (shared/seilinkPin.ts). Not a room edit: main owns
+ * it and the choice applies at once (no Save), like Settings > Appearance.
+ */
+export interface FloatPanelProps {
+  mode: 'off' | 'calls' | 'always';
+  onChange(mode: 'off' | 'calls' | 'always'): void;
+}
+
+export function FloatPanel({ mode, onChange }: FloatPanelProps): React.ReactElement {
+  const t = useT();
+  return (
+    <section key="float" className={ed.panel} aria-label={t('Float on top')} data-panel="float">
+      <h2 className={ed.title}>{t('Float on top')}</h2>
+      <Chips
+        label={t('Float on top')}
+        value={mode}
+        even
+        options={[
+          { id: 'off', label: t('Off'), title: t('Off') },
+          { id: 'calls', label: t('Calls & games'), title: t('Calls & games') },
+          { id: 'always', label: t('Always'), title: t('Always') },
+        ]}
+        onPick={onChange}
+      />
+    </section>
+  );
+}

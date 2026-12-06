@@ -122,8 +122,11 @@ function structureKey(state: RoomState): string {
   const slots: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(state.slots)) slots[k] = v ? { id: v.id } : v;
   // 261119: widgets and lighting are drawn over and on the canvases (DOM, CSS filter), never into them.
-  const { widgets: _w, lighting: _l, ...room } = state;
-  return JSON.stringify({ ...room, time: null, slots, items: state.items.map(({ tint: _t, pattern: _p, accent: _a, ...rest }) => rest) });
+  // 261207: where she stands is DOM too; only her size on the seat reshapes the picture (her seat follows it).
+  const { widgets: _w, lighting: _l, spots, ...room } = state;
+  const her = spots?.[state.preset];
+  const seat = her && her.dx === 0 && her.dy === 0 ? her.zoom : her ? 'off' : 1;
+  return JSON.stringify({ ...room, time: null, slots, seat, items: state.items.map(({ tint: _t, pattern: _p, accent: _a, ...rest }) => rest) });
 }
 
 function tintKey(state: RoomState): string {

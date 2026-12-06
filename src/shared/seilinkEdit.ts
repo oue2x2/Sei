@@ -38,6 +38,7 @@ import {
   type PlacementRegions,
   type Snap,
 } from './seilinkPlace';
+import { clampSpot, spotEditOf, withSpot, type RoomSpotEdit } from './seilinkSpot';
 
 // ── Placement ───────────────────────────────────────────────────────────────
 // The rules live in seilinkPlace.ts (floor areas, surface lines, wall areas,
@@ -322,6 +323,33 @@ export function setRoomTime(state: RoomState, time: RoomState['time']): RoomStat
 
 export function setRoomAvatar(state: RoomState, avatar: RoomState['avatar']): RoomState {
   return { ...state, avatar };
+}
+
+/**
+ * 261207: move her to (dx, dy) from the pack's seat, canvas px (snapped onto
+ * the seat when near it, clamped: seilinkSpot.ts). Keeps her zoom.
+ */
+export function moveAvatarSpot(manifest: RoomPresetManifest, state: RoomState, dx: number, dy: number): RoomState {
+  const cur = spotEditOf(state, manifest.id);
+  return putSpot(manifest, state, { ...cur, dx, dy });
+}
+
+/** 261207: scale her (a multiplier of the pack's size for her, clamped). Keeps where she is. */
+export function zoomAvatarSpot(manifest: RoomPresetManifest, state: RoomState, zoom: number): RoomState {
+  const cur = spotEditOf(state, manifest.id);
+  return putSpot(manifest, state, { ...cur, zoom });
+}
+
+/** 261207: back to the pack's seat at the pack's size, in this room only. */
+export function resetAvatarSpot(manifest: RoomPresetManifest, state: RoomState): RoomState {
+  return state.spots?.[manifest.id] ? withSpot(state, manifest.id, null) : state;
+}
+
+function putSpot(manifest: RoomPresetManifest, state: RoomState, e: RoomSpotEdit): RoomState {
+  const next = clampSpot(manifest.avatar, manifest.canvas, e);
+  const cur = spotEditOf(state, manifest.id);
+  if (next.dx === cur.dx && next.dy === cur.dy && next.zoom === cur.zoom) return state;
+  return withSpot(state, manifest.id, next);
 }
 
 /** Move to another preset: its default room, keeping her avatar and the time setting. */

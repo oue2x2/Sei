@@ -32,6 +32,7 @@ import { useDataStore } from '../../lib/stores/useDataStore';
 import { useAnimaLook } from '../../lib/seilink/useAnimaLook';
 import { sei } from '../../lib/ipcClient';
 import { movedInId, useSeilinkStore } from '../../lib/stores/useSeilinkStore';
+import { worldlinkCompanion, type FloatMode } from '@shared/seilinkPin';
 
 function sessionToken(): string {
   try {
@@ -156,6 +157,24 @@ export default function CompanionRoomEditor({ characterId, onClose, openedFrom =
   const avatarNote = look === 'preparing' && name ? t("Preparing {name}'s look…", { name }) : null;
   // Only the companion who lives on the desktop shares the editor (main checks the same before anything is said).
   const resident = useSeilinkStore((s) => Boolean(s.availability?.enabled) && movedInId(s.status) === characterId);
+  // 261207 (T641): Float on top on the rail, for her only (the one who lives in WorldLink).
+  const floatMode = useSeilinkStore((s) =>
+    Boolean(s.availability?.enabled) && worldlinkCompanion(s.status) === characterId ? (s.status.float ?? 'off') : null,
+  );
+  const float = useMemo(
+    () =>
+      floatMode
+        ? {
+            mode: floatMode,
+            onChange: (next: FloatMode) => {
+              void sei.seilinkFloatSet?.(next, 'editor').catch(() => {
+                /* main reports seilink_pin_failed; the panel keeps showing the status */
+              });
+            },
+          }
+        : null,
+    [floatMode],
+  );
   const together = useCallback(
     (ctx: RoomTogetherCtx) => <RoomTogether ctx={ctx} token={token} characterId={characterId} name={name} />,
     [token, characterId, name],
@@ -172,6 +191,7 @@ export default function CompanionRoomEditor({ characterId, onClose, openedFrom =
       together={resident && token && name ? together : undefined}
       openAtLogin={openAtLogin}
       frame={frame}
+      float={float}
     />
   );
 }

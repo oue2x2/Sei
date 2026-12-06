@@ -28,6 +28,7 @@ import { isPresetColour, swatchesFor } from './seilinkEdit';
 import { CODE_PATTERNS } from './seilinkPatterns';
 import { WIDGET_KINDS, WIDGET_SETTING_KEYS, isNeutralLighting, lightingBucket, widgetChanges, type RoomLighting, type WidgetSettingKey } from './seilinkWidgets';
 import { ENTRY_SOURCES } from './seilinkIntroTelemetry';
+import { SPOT_HOME, SPOT_ZOOM_MAX, SPOT_ZOOM_MIN, isHomeSpot, spotEditOf } from './seilinkSpot';
 import {
   ALL_TOGETHER_COUNTS,
   EDITOR_TALK_OUTCOMES,
@@ -46,6 +47,8 @@ export const WORLDLINK_CUSTOM_IMAGE_NOTICE_EVENT = 'worldlink_custom_image_notic
 export const SEILINK_WIDGET_EVENT = 'seilink_widget';
 /** 261119: a save changed the room lighting. */
 export const SEILINK_LIGHTING_EVENT = 'seilink_lighting';
+/** 261207: a save moved, scaled or reset her in the room (seilinkSpot.ts). */
+export const SEILINK_AVATAR_SPOT_EVENT = 'seilink_avatar_spot';
 
 /**
  * 261105 (T337): 'button' = the chat top bar's SeiLink button, 'tour' = the guide's SeiLink tour.
@@ -59,7 +62,7 @@ export const EDITOR_SURFACES = ['desktop', 'app'] as const;
 export type EditorSurface = (typeof EDITOR_SURFACES)[number];
 
 /** The rail's panels (renderer lib/seilink/roomGroups.ts plus avatar and items). */
-export const EDITOR_PANELS = ['avatar', 'room', 'fabrics', 'furniture', 'items', 'misc', 'lighting'] as const;
+export const EDITOR_PANELS = ['avatar', 'room', 'fabrics', 'furniture', 'items', 'misc', 'lighting', 'float'] as const;
 export type EditorPanel = (typeof EDITOR_PANELS)[number];
 
 /** How a colour was chosen in the editor (261105 colour pass): a preset swatch, the custom picker, its recent row. */
@@ -553,7 +556,8 @@ export function isSeilinkRendererEvent(event: string): boolean {
     event === SEILINK_EDITOR_TALK_EVENT ||
     event === SEILINK_HER_EDIT_EVENT ||
     event === SEILINK_WIDGET_EVENT ||
-    event === SEILINK_LIGHTING_EVENT
+    event === SEILINK_LIGHTING_EVENT ||
+    event === SEILINK_AVATAR_SPOT_EVENT
   );
 }
 
@@ -577,6 +581,7 @@ export function sanitizeSeilinkTrack(event: string, raw: Record<string, unknown>
   }
   if (event === SEILINK_WIDGET_EVENT) return widgetEventProps(p);
   if (event === SEILINK_LIGHTING_EVENT) return lightingEventProps(p);
+  if (event === SEILINK_AVATAR_SPOT_EVENT) return spotEventProps(p);
   if (event === SEILINK_EDITOR_ERROR_EVENT) {
     return {
       character_id: charId(p.character_id),
@@ -629,13 +634,58 @@ function lightingEventProps(p: Record<string, unknown>): Record<string, Scalar> 
   };
 }
 
+const SPOT_ACTIONS = ['moved', 'zoomed', 'moved_zoomed', 'reset'] as const;
+const SPOT_SIDES = ['left', 'center', 'right'] as const;
+
+function spotEventProps(p: Record<string, unknown>): Record<string, Scalar> {
+  const zoom = Number(p.zoom);
+  return {
+    character_id: charId(p.character_id),
+    surface: oneOf(EDITOR_SURFACES, p.surface) ?? 'app',
+    preset: oneOf(ROOM_PRESET_IDS, p.preset) ?? 'cozy',
+    action: oneOf(SPOT_ACTIONS, p.action) ?? 'moved',
+    seated: p.seated === true,
+    zoom: Number.isFinite(zoom) ? Math.round(Math.min(SPOT_ZOOM_MAX, Math.max(SPOT_ZOOM_MIN, zoom)) * 10) / 10 : 1,
+    side: oneOf(SPOT_SIDES, p.side) ?? 'center',
+  };
+}
+
+/** 261207: her move / zoom / reset in this save's room, or null when she is where she was. */
+function spotSaveEvent(
+  before: Pick<RoomState, 'spots'> | null,
+  after: Pick<RoomState, 'spots' | 'preset'>,
+  ctx: { characterId: string | null; surface: EditorSurface },
+): { event: string; props: Record<string, Scalar> } | null {
+  if (!after.preset) return null;
+  const a = before ? spotEditOf(before, after.preset) : SPOT_HOME;
+  const b = spotEditOf(after, after.preset);
+  const moved = a.dx !== b.dx || a.dy !== b.dy;
+  const zoomed = a.zoom !== b.zoom;
+  if (!moved && !zoomed) return null;
+  const action = isHomeSpot(b) ? 'reset' : moved && zoomed ? 'moved_zoomed' : moved ? 'moved' : 'zoomed';
+  return {
+    event: SEILINK_AVATAR_SPOT_EVENT,
+    props: spotEventProps({
+      character_id: ctx.characterId,
+      surface: ctx.surface,
+      preset: after.preset,
+      action,
+      seated: b.dx === 0 && b.dy === 0,
+      zoom: b.zoom,
+      // Coarse: which way she went, never the offset itself.
+      side: b.dx < 0 ? 'left' : b.dx > 0 ? 'right' : 'center',
+    }),
+  };
+}
+
 /**
- * The widget and lighting events one save owes: `before` is what was on disk
- * (null: nothing), `after` what was saved. Pure (the editor sends them).
+ * The widget, lighting and (261207) her-spot events one save owes: `before`
+ * is what was on disk (null: nothing), `after` what was saved. Pure (the
+ * editor sends them).
  */
 export function desktopSaveEvents(
-  before: Pick<RoomState, 'widgets' | 'lighting'> | null,
-  after: Pick<RoomState, 'widgets' | 'lighting'>,
+  before: Pick<RoomState, 'widgets' | 'lighting'> & Partial<Pick<RoomState, 'spots'>> | null,
+  after: Pick<RoomState, 'widgets' | 'lighting'> & Partial<Pick<RoomState, 'spots' | 'preset'>>,
   ctx: { characterId: string | null; surface: EditorSurface },
 ): Array<{ event: string; props: Record<string, Scalar> }> {
   const out: Array<{ event: string; props: Record<string, Scalar> }> = [];
@@ -660,5 +710,7 @@ export function desktopSaveEvents(
       },
     });
   }
+  const spot = after.preset ? spotSaveEvent(before, { spots: after.spots, preset: after.preset }, ctx) : null;
+  if (spot) out.push(spot);
   return out;
 }

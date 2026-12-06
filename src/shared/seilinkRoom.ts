@@ -421,6 +421,12 @@ export interface RoomState {
   widgets?: RoomWidget[];
   /** 261119: brightness, a dark veil and warmth over the room (seilinkWidgets.ts). Absent = as painted. */
   lighting?: RoomLighting;
+  /**
+   * 261207: where the user moved and scaled her, per room type: an offset
+   * from the pack's seat (canvas px) and a size multiplier (seilinkSpot.ts).
+   * Absent = the pack's seat. A room type switch keeps them all.
+   */
+  spots?: Partial<Record<RoomPresetId, { dx: number; dy: number; zoom: number }>>;
 }
 
 /** The guided setup's steps, in order (261106). Mapped to the editor's panels in RoomEditor. */
@@ -475,7 +481,7 @@ export function isBlankRoom(state: Pick<RoomState, 'preset' | 'slots' | 'items'>
  */
 export function bareRoomState(
   manifest: Pick<RoomPresetManifest, 'id' | 'slots'>,
-  keep?: Pick<RoomState, 'time' | 'avatar'> & Partial<Pick<RoomState, 'widgets' | 'lighting'>>,
+  keep?: Pick<RoomState, 'time' | 'avatar'> & Partial<Pick<RoomState, 'widgets' | 'lighting' | 'spots'>>,
 ): RoomState {
   const slots: RoomState['slots'] = {};
   for (const [slot, def] of Object.entries(manifest.slots) as Array<[RoomSlotId, RoomSlotDef]>) if (def.optional) slots[slot] = { id: null };
@@ -488,10 +494,11 @@ export function bareRoomState(
   return out;
 }
 
-/** 261119: the desktop's own layer (widgets, lighting) carried onto a rebuilt room. Mutates `out`. */
-export function keepDesktop(from: Partial<Pick<RoomState, 'widgets' | 'lighting'>>, out: RoomState): RoomState {
+/** 261119: the desktop's own layer (widgets, lighting; 261207 where she was moved to) carried onto a rebuilt room. Mutates `out`. */
+export function keepDesktop(from: Partial<Pick<RoomState, 'widgets' | 'lighting' | 'spots'>>, out: RoomState): RoomState {
   if (from.widgets?.length) out.widgets = from.widgets;
   if (from.lighting) out.lighting = from.lighting;
+  if (from.spots && Object.keys(from.spots).length) out.spots = from.spots;
   return out;
 }
 

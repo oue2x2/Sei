@@ -54,6 +54,7 @@ import {
 import { contactY, depthScale, placedItemZ, placementOf, placementRegions, surfaceAt } from './seilinkPlace';
 import type { PatternQuad } from './seilinkPatterns';
 import type { RoomParticles } from './seilinkParticles';
+import { placedSpot, seatBox, seatTransform } from './seilinkSpot';
 
 export interface SlotLayer {
   kind: 'slot';
@@ -227,7 +228,8 @@ export interface RoomPlanOptions {
 
 export function roomDrawPlan(manifest: RoomPresetManifest, state: RoomState, time: RoomTime, opts: RoomPlanOptions = {}): RoomDrawPlan {
   const layers: RoomLayer[] = [];
-  const fit = seatFitFor(manifest, opts.figure);
+  // 261207: her seat follows her (the pack's fit for her figure, then her zoom; none once moved off it).
+  const fit = seatTransform(manifest, opts.figure, state);
   for (const { slot, component, tint, pattern, cycle } of resolveSlots(manifest, state)) {
     const frame = frameFor(component, time);
     const tinted = component.tintable && frame.mask && tint ? tint : null;
@@ -240,7 +242,7 @@ export function roomDrawPlan(manifest: RoomPresetManifest, state: RoomState, tim
       frame,
       // A cycling light's part is drawn in white; its glow carries the colour.
       tint: tinted && cycle ? '#ffffff' : tinted,
-      box: fit?.slots.includes(slot) ? fitBox(box, manifest.canvas, fit) : box,
+      box: fit?.slots.includes(slot) ? seatBox(box, manifest.canvas, fit) : box,
     };
     if (fit?.slots.includes(slot)) layer.fitted = true;
     if (tinted && pattern && !cycle) {
@@ -252,7 +254,8 @@ export function roomDrawPlan(manifest: RoomPresetManifest, state: RoomState, tim
     layers.push(layer);
   }
   if (opts.avatar !== false) {
-    layers.push({ kind: 'avatar', z: AVATAR_Z, x: manifest.avatar.x, y: manifest.avatar.y, height: manifest.avatar.height });
+    const her = placedSpot(manifest, state);
+    layers.push({ kind: 'avatar', z: AVATAR_Z, x: her.x, y: her.y, height: her.height });
   }
   const byId = new Map(manifest.components.map((c) => [c.id, c]));
   const regions = state.items.length ? placementRegions(manifest, state) : null;

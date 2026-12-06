@@ -47,6 +47,7 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resolveRoomTime, type RoomFigure, type RoomPresetManifest, type RoomState, type RoomTime } from '@shared/seilinkRoom';
 import { roomTimeMix, roomViewport, stageViewport, type RoomFit, type StageOptions, type RoomOverlay, type RoomTimeMix, type RoomViewport } from '@shared/seilinkDraw';
+import { placedSpot } from '@shared/seilinkSpot';
 import type { RoomUrlResolver } from '@shared/seilinkPack';
 import { RoomRenderer } from '../../lib/seilink/roomRenderer';
 import { PLAIN_COLOURS, plainOverlay, usePlainTone } from '../../lib/seilink/plainTone';
@@ -261,10 +262,12 @@ export function RoomCanvas(props: RoomCanvasProps): React.ReactElement {
   }, [mix]);
 
   const time: RoomTime = state.time === 'auto' ? (mix.t >= 0.5 ? mix.to : mix.from) : resolveRoomTime(state);
+  // 261207: where the user moved and scaled her in this room (seilinkSpot.ts); the stage still frames the pack's seat.
+  const her = placedSpot(manifest, state);
   const slot: RoomAvatarSlot = {
-    x: manifest.avatar.x * vp.scale,
-    y: manifest.avatar.y * vp.scale,
-    height: manifest.avatar.height * vp.scale,
+    x: her.x * vp.scale,
+    y: her.y * vp.scale,
+    height: her.height * vp.scale,
     scale: vp.scale,
     time,
     fps,

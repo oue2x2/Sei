@@ -57,6 +57,7 @@ import { useVoiceStore } from '../../lib/stores/useVoiceStore';
 import { useCreditsStore } from '../../lib/stores/useCreditsStore';
 import { useChatStore } from '../../lib/stores/useChatStore';
 import { addItem } from '@shared/seilinkEdit';
+import { clampSpot, withSpot } from '@shared/seilinkSpot';
 import { newWidget, sanitizeLighting, type RoomWidget } from '@shared/seilinkWidgets';
 import { settleItems } from '@shared/seilinkPlace';
 import { memoryRoomEditorSource, type EditorPack, type RoomEditorSource } from './roomEditorSource';
@@ -178,6 +179,11 @@ function useFakeLevel(on: boolean): React.MutableRefObject<number> {
 /** The editor over URL packs (browser tab) or main's dev packs (the dev window), saving in memory. */
 function DevRoomEditor({ onClose }: { onClose(): void }): React.ReactElement {
   const [source, setSource] = useState<RoomEditorSource | null>(null);
+  // 261207: &float=off|calls|always shows the Float on top tile (as for the companion who lives in WorldLink).
+  const [floatMode, setFloatMode] = useState<'off' | 'calls' | 'always' | null>(() => {
+    const f = params.get('float');
+    return f === 'off' || f === 'calls' || f === 'always' ? f : null;
+  });
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const lang = params.get('lang');
@@ -200,6 +206,11 @@ function DevRoomEditor({ onClose }: { onClose(): void }): React.ReactElement {
           start = { ...start, items: [] };
           for (const c of first.manifest.components) if (c.slot === 'item') start = addItem(first.manifest, start, c.id).state;
         }
+        // 261207: &spot=dx,dy,zoom: her moved and scaled in the first room (shots).
+        const spot = params.get('spot')?.split(',').map(Number);
+        if (first && start && spot && spot.length === 3 && spot.every(Number.isFinite)) {
+          start = withSpot(start, first.manifest.id, clampSpot(first.manifest.avatar, first.manifest.canvas, { dx: spot[0], dy: spot[1], zoom: spot[2] }));
+        }
         setSource(memoryRoomEditorSource(packs, start));
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -214,8 +225,9 @@ function DevRoomEditor({ onClose }: { onClose(): void }): React.ReactElement {
       source={source}
       onClose={onClose}
       fps={Number(params.get('fps') ?? 30) || 0}
-      initial={{ panel: (params.get('panel') as never) ?? null, selected: sel !== null ? Number(sel) : null, widget: params.get('widget') }}
+      initial={{ panel: (params.get('panel') as never) ?? null, selected: sel !== null ? Number(sel) : null, widget: params.get('widget'), her: params.get('her') === '1' }}
       together={params.has('together') ? devTogether : undefined}
+      float={floatMode ? { mode: floatMode, onChange: setFloatMode } : null}
       {...(AVATAR.portrait ? { characterId: AVATAR.characterId, portrait: AVATAR.portrait, name: 'Sui' } : {})}
     />
   );
