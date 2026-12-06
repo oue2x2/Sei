@@ -228,7 +228,8 @@ describe('sendChatMessage on Ollama: the web tool round trip (sei#62)', () => {
     expect(history).toContain('chat UI fix');
     expect(history).not.toContain('came back here]');
     const system = String(msgs[0].content);
-    expect(system).toContain('came back here]" line marks a real lookup');
+    expect(system).toContain('your line right after that note is what you found');
+    expect(system).not.toContain('came back here]');
   });
 
   it('a real lookup from an earlier turn is marked in the next request', async () => {
