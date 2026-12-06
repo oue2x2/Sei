@@ -274,7 +274,8 @@ describe('iris layer (261120)', () => {
   it('offsets glide continuously between the baked looks, clamped to the grid and IRIS_MAX', () => {
     const lay = compose.irisLayerOf(mk(layer), 'neutral', 'c')!;
     const [e0, e1] = lay.eyes;
-    const off = (e: typeof e0, x: number, y: number) => compose.layerOffset(lay, e, x, y).map((v) => Math.round(v * 1000) / 1000);
+    // the full grid (the vertical cap has its own test below)
+    const off = (e: typeof e0, x: number, y: number) => compose.layerOffset(lay, e, x, y, 0.5, 0.5).map((v) => Math.round(v * 1000) / 1000);
     expect(off(e0, 0, 0)).toEqual([0, 0]);
     expect(off(e0, 0.5, 0)).toEqual([6, 0]);
     expect(off(e0, 0.1, 0)).toEqual([1.2, 0]);
@@ -294,5 +295,16 @@ describe('iris layer (261120)', () => {
     // a missing look counts as no move
     expect(off(e1, -0.5, -0.5)).toEqual([0, 0]);
     expect(off(e1, -0.25, -0.5)).toEqual([-2.5, -8]);
+  });
+
+  it('caps looks up and down tighter than across (IRIS_MAX_Y: the lids cannot follow a far vertical slide)', () => {
+    const lay = compose.irisLayerOf(mk(layer), 'neutral', 'c')!;
+    const [e0] = lay.eyes;
+    expect(compose.IRIS_MAX_Y).toBe(0.25);
+    expect(compose.layerOffset(lay, e0, 3, 3)).toEqual([6, 4]);
+    expect(compose.layerOffset(lay, e0, -3, -3)).toEqual([-6, -4]);
+    expect(compose.layerOffset(lay, e0, 0, 0.1)[1]).toBeCloseTo(1.6);
+    // a tighter overall cap still wins on both axes
+    expect(compose.layerOffset(lay, e0, 3, 3, 0.125)).toEqual([1.5, 2]);
   });
 });

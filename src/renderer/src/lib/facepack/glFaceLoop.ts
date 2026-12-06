@@ -55,6 +55,7 @@ import type { FaceImageCache } from './facepackSource';
 import { FaceGl, lidWeights, newDrawParams, type EyeSet } from './facepackGl';
 import { findEyes, irisVisible, type FaceRig } from './faceRig';
 import { FramePacer } from '../framePacer';
+import { refineIrisSprite, type RgbaImage } from './irisMatte';
 import type { FaceDebugState } from './FacepackView';
 
 export interface GlLive {
@@ -263,8 +264,50 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     if (hit === undefined) {
       hit = irisLayerOf(m, st.expression, st.pose);
       layerCache.set(key, hit);
+      const e = m.expressions[resolveExpressionName(m, st.expression)];
+      const base = e?.poses[resolvePoseName(e, m, st.pose)]?.base;
+      if (hit && base) layerBase.set(hit, base);
     }
     return hit;
+  };
+  /** The base each layer was cut from (the tight matte reads it). */
+  const layerBase = new Map<FacepackIrisLayer, string>();
+  /** Each layer's sprite with the tight iris matte (irisMatte.ts), null when no eye could be refit; by sprite file. */
+  const tightSprites = new Map<string, HTMLCanvasElement | null>();
+  const readRgba = (src: CanvasImageSource, x: number, y: number, w: number, h: number): RgbaImage => {
+    probe.width = w;
+    probe.height = h;
+    pg.clearRect(0, 0, w, h);
+    pg.drawImage(src, -x, -y);
+    return { data: pg.getImageData(0, 0, w, h).data, width: w, height: h };
+  };
+  /** The sprite to slide: the tight one when its base is decoded and an eye could be refit, else the baked one. */
+  const spriteOf = (lay: FacepackIrisLayer, sprite: ImageBitmap): CanvasImageSource => {
+    const hit = tightSprites.get(lay.sprite);
+    if (hit !== undefined) return hit ?? sprite;
+    const baseFile = layerBase.get(lay);
+    const base = baseFile ? c.get(baseFile) : undefined;
+    const empty = c.get(lay.empty);
+    const clip = c.get(lay.clip);
+    if (!base || !empty || !clip) return sprite;
+    let out: HTMLCanvasElement | null = null;
+    try {
+      const [bx, by] = lay.box;
+      const w = sprite.width;
+      const h = sprite.height;
+      const eyes = lay.eyes.map((e) => [e.rect[0] - bx, e.rect[1] - by, e.rect[2] - bx, e.rect[3] - by] as const);
+      const res = refineIrisSprite(readRgba(base, bx, by, w, h), readRgba(sprite, 0, 0, w, h), readRgba(empty, 0, 0, w, h), readRgba(clip, 0, 0, w, h), eyes);
+      if (res.refined > 0) {
+        out = document.createElement('canvas');
+        out.width = w;
+        out.height = h;
+        out.getContext('2d')?.putImageData(new ImageData(res.data, w, h), 0, 0);
+      }
+    } catch {
+      out = null;
+    }
+    tightSprites.set(lay.sprite, out);
+    return out ?? sprite;
   };
   /** The state's iris layer when its files are decoded (until then her eyes show the base's look). */
   const layerReady = (st: State): FacepackIrisLayer | null => {
@@ -289,8 +332,9 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     if (!src) return;
     const empty = c.get(src.empty);
     const clip = c.get(src.clip);
-    const sprite = c.get(lay.sprite);
-    if (!empty || !clip || !sprite) return;
+    const baked = c.get(lay.sprite);
+    if (!empty || !clip || !baked) return;
+    const sprite = spriteOf(lay, baked);
     const [bx, by] = lay.box;
     g.drawImage(empty, bx - ox, by - oy);
     const w = empty.width;

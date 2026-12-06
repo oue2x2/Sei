@@ -209,12 +209,13 @@ export function irisLayerFiles(lay: FacepackIrisLayer): string[] {
 
 /**
  * One eye's sprite offset (pack px) at her look (x right, y down, the
- * layer's units): bilinear in its offset table, the look clamped to the grid
- * and to `max` (IRIS_MAX) on each axis, so it glides continuously and never
- * past the looks the bake checked. A null entry counts as no move.
+ * layer's units): bilinear in its offset table, the look clamped to the grid,
+ * to `max` (IRIS_MAX) across and to `maxY` (IRIS_MAX_Y) up and down, so it
+ * glides continuously and never past the looks the bake checked. A null entry
+ * counts as no move.
  */
-export function layerOffset(lay: FacepackIrisLayer, eye: FacepackIrisLayerEye, x: number, y: number, max = IRIS_MAX): [number, number] {
-  const cell = (axis: number[], v: number): [number, number] => {
+export function layerOffset(lay: FacepackIrisLayer, eye: FacepackIrisLayerEye, x: number, y: number, max = IRIS_MAX, maxY = Math.min(max, IRIS_MAX_Y)): [number, number] {
+  const cell = (axis: number[], v: number, max: number): [number, number] => {
     const lo = Math.max(axis[0], -max);
     const hi = Math.min(axis[axis.length - 1], max);
     const c = hi >= lo ? Math.min(hi, Math.max(lo, v)) : 0;
@@ -223,8 +224,8 @@ export function layerOffset(lay: FacepackIrisLayer, eye: FacepackIrisLayerEye, x
     const t = (c - axis[i]) / (axis[i + 1] - axis[i]);
     return [i, Math.min(1, Math.max(0, t))];
   };
-  const [xi, tx] = cell(lay.x, x);
-  const [yi, ty] = cell(lay.y, y);
+  const [xi, tx] = cell(lay.x, x, max);
+  const [yi, ty] = cell(lay.y, y, maxY);
   const at = (i: number, j: number): readonly [number, number] => eye.d[j][i] ?? [0, 0];
   const a = at(xi, yi);
   const b = at(xi + 1, yi);
@@ -250,6 +251,15 @@ export interface IrisTap {
  * so the outer frames stay in the pack but are never picked.
  */
 export const IRIS_MAX = 0.5;
+
+/**
+ * An iris layer's farthest look up or down (layer units; T641b, 261207).
+ * The lids cannot follow the slid iris: at +-0.5 the iris moves 8-9 pack px
+ * in an eye about 35 px tall, and the clip's soft lid band drags lash pixels
+ * with it (a doubled lash line looking down, a cut iris top looking up).
+ * Half that keeps a visible glance without the tearing.
+ */
+export const IRIS_MAX_Y = 0.25;
 
 /**
  * The grid frame (xi, yi) for the gaze point (x right, y down, the grid's
