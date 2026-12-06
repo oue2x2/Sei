@@ -2608,6 +2608,7 @@ export const JA: Record<string, string> = {
   "We already sent a code to this address. It still works.": "このアドレスにはすでにコードを送信しています。そのコードはまだ使えます。",
   "Send a new code in {n}s": "新しいコードを送信（{n}秒）",
   "Use a different email": "別のメールアドレスを使う",
+  "Check your email ({email}) for the code.": "メール（{email}）に届いたコードを確認してください。",
   "Couldn't reach Sei's sign-in server. Check your connection and try again.": "Sei のサインインサーバーに接続できませんでした。接続を確認して、もう一度お試しください。",
   "Sei is sending a lot of sign-in emails right now. Try again in a few minutes, or use Google or ChatGPT.": "現在 Sei からのサインインメールが混み合っています。数分後にもう一度お試しいただくか、Google または ChatGPT をご利用ください。",
   "Too many sign-in codes were asked for from this network. Try again later, or use Google or ChatGPT.": "このネットワークからのサインインコードの要求が多すぎます。しばらくしてからもう一度お試しいただくか、Google または ChatGPT をご利用ください。",

@@ -2608,6 +2608,7 @@ export const PT_BR: Record<string, string> = {
   "We already sent a code to this address. It still works.": "Já enviamos um código para este endereço. Ele ainda funciona.",
   "Send a new code in {n}s": "Enviar novo código em {n}s",
   "Use a different email": "Usar outro e-mail",
+  "Check your email ({email}) for the code.": "Confira seu e-mail ({email}) para pegar o código.",
   "Couldn't reach Sei's sign-in server. Check your connection and try again.": "Não foi possível acessar o servidor de login do Sei. Verifique sua conexão e tente de novo.",
   "Sei is sending a lot of sign-in emails right now. Try again in a few minutes, or use Google or ChatGPT.": "O Sei está enviando muitos e-mails de login agora. Tente de novo em alguns minutos ou use o Google ou o ChatGPT.",
   "Too many sign-in codes were asked for from this network. Try again later, or use Google or ChatGPT.": "Foram pedidos códigos de login demais nesta rede. Tente de novo mais tarde ou use o Google ou o ChatGPT.",

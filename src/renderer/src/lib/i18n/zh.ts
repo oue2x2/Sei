@@ -215,6 +215,7 @@ export const ZH: Record<string, string> = {
   "We already sent a code to this address. It still works.": "我们已经向这个地址发送过验证码，它仍然有效。",
   "Send a new code in {n}s": "{n} 秒后可重新发送",
   "Use a different email": "使用其他邮箱",
+  "Check your email ({email}) for the code.": "请查看你的邮箱（{email}）获取验证码。",
   "Couldn't reach Sei's sign-in server. Check your connection and try again.": "无法连接 Sei 的登录服务器。请检查网络后重试。",
   "Sei is sending a lot of sign-in emails right now. Try again in a few minutes, or use Google or ChatGPT.": "Sei 目前正在发送大量登录邮件。请几分钟后再试，或使用 Google 或 ChatGPT 登录。",
   "Too many sign-in codes were asked for from this network. Try again later, or use Google or ChatGPT.": "这个网络请求的登录验证码太多了。请稍后再试，或使用 Google 或 ChatGPT 登录。",

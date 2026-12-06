@@ -21,6 +21,7 @@ import { useEmailLogin, trackAuthMethod } from '../lib/useEmailLogin';
 import { BirthdayAndTerms, resendLabel } from '../components/EmailLoginParts';
 import { useChatgptLogin, chatgptCodeReasonCopy } from '../lib/useChatgptLogin';
 import { CodeInput } from '../components/CodeInput';
+import { maskEmail } from '../lib/maskEmail';
 import { ContinueWithChatGPTButton } from '../components/ContinueWithChatGPTButton';
 import { userFacingError } from '../lib/errors';
 import { fmtNodes } from './suiStage';
@@ -270,7 +271,9 @@ export function LoginCard(props: LoginCardProps): React.ReactElement {
   if (login.step === 'code') {
     return frame(
       <>
-        <p className={`${styles.panelText} ${styles.codeTo}`}>{login.email.trim()}</p>
+        <p className={`${styles.panelText} ${styles.codeTo}`}>
+            {tt('Check your email ({email}) for the code.', { email: maskEmail(login.email) })}
+          </p>
         <CodeInput
           value={login.code}
           onChange={login.setCode}

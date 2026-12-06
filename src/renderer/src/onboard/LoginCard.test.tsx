@@ -58,9 +58,11 @@ describe('LoginCard', () => {
     expect(card).toMatch(/if \(!onClose \|\| busy\) return;/);
   });
 
-  it('the code step shows only the address: no explainer, no spam hint', () => {
+  it('the code step is one line with the masked address: no explainer, no spam hint', () => {
     const code = card.slice(card.indexOf("if (login.step === 'code')"), card.indexOf("if (login.step === 'profile')"));
-    expect(code).toContain('{login.email.trim()}</p>');
+    expect(code).toContain("tt('Check your email ({email}) for the code.', { email: maskEmail(login.email) })");
+    // The full address never renders on this step.
+    expect(code).not.toContain('{login.email.trim()}');
     expect(code).not.toContain('We sent a 6-digit code');
     expect(card).not.toContain('Check spam');
   });

@@ -660,35 +660,50 @@
   text-shadow: 0 1px 6px rgba(35, 40, 58, 0.35);
 }
 
-/* 260804 — email-code cells. CodeInput's own styling is built from the app's
-   dark tokens, which are invisible on this frosted light panel, so the scene
-   restyles the cells through CodeInput's className seam. Shape and behaviour
-   stay in the component; only the paint is local. Matches .field. */
+/* 260804 / 261206 — email-code cells. CodeInput's own styling is built from
+   the app's dark tokens, which are invisible on this light blue card, so the
+   card restyles the cells through CodeInput's className seam. Shape and
+   behaviour stay in the component; only the paint is local.
+
+   A plain underline under each digit, no boxes: no fill, no border, no radius
+   (product call 261206). The digits take the card's white text and shadow. The
+   underline is an inset shadow rather than a border so the active cell can
+   thicken it without the row shifting by a pixel. */
 .codeRow {
-  gap: 8px;
+  gap: 10px;
 }
 
 /* Doubled class deliberately: these rules live in a DIFFERENT stylesheet from
    the ones they override, so equal specificity would be settled by bundler
    injection order. Two classes beat CodeInput's single-class base outright.
    `border: none` also neutralizes its `.invalid .cell` accent, which would
-   otherwise paint a red underline the frosted panel has no vocabulary for; the
-   error text carries that state here. */
+   otherwise paint a red underline the card has no vocabulary for; the error
+   text carries that state here. */
 .codeCell.codeCell {
-  width: 42px;
-  height: 50px;
-  flex: 0 1 42px;
+  width: 38px;
+  height: 48px;
+  flex: 0 1 38px;
   border: none;
-  border-radius: 8px;
-  background-color: rgba(255, 255, 255, 0.38);
-  color: #23283a;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 -2px 0 rgba(255, 255, 255, 0.65);
+  color: #ffffff;
+  caret-color: #ffffff;
+  text-shadow: 0 1px 6px rgba(35, 40, 58, 0.35);
   font-family: inherit;
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 600;
+  transition: box-shadow 140ms ease;
 }
 
 .codeCell.codeCell:focus {
-  background-color: rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 -3px 0 #ffffff;
+}
+
+/* The selection highlight is how a filled cell shows it will be replaced; the
+   default blue vanishes on this card. */
+.codeCell.codeCell::selection {
+  background-color: rgba(35, 40, 58, 0.25);
 }
 
 .panelLink {
@@ -817,9 +832,12 @@
   border-color: transparent;
 }
 
-/* The address a code went to: the code step's only line. */
+/* The code step's one line, with the masked address in it. auto-phrase keeps
+   Japanese from wrapping mid-word (it reads <html lang>, which i18n sets);
+   engines without it ignore the value. */
 .codeTo {
   overflow-wrap: anywhere;
+  word-break: auto-phrase;
 }
 
 /* In the app (SignInModal) the card sits in ModalShell's scrim instead of

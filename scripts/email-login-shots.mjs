@@ -49,6 +49,11 @@ const SHOTS = {
   'app-signin-framing': ['dashshot=screen&modal=signin&framing=share%20this%20companion', []],
   'app-signin-code-ja': ['dashshot=screen&modal=signin&lang=ja', ['email']],
   'app-signin-chatgpt-code': ['dashshot=screen&modal=signin', ['chatgpt']],
+  // 261206: the code step with a code part-typed (cell 4 active).
+  'onboard-code-3': ['dashshot=onboard&signin=1', ['email', 'digits3']],
+  // Not a picture: walks the code field by keyboard and paste and prints where
+  // focus and value end up after each move (the "never click a box" check).
+  'code-probe': ['dashshot=onboard&signin=1', ['email', 'probe']],
 };
 const names = arg('shots', Object.keys(SHOTS).join(',')).split(',');
 
@@ -62,10 +67,70 @@ async function step(page, s) {
   } else if (s === 'chatgpt') {
     await page.getByRole('button', { name: /ChatGPT/ }).first().click();
     await page.waitForTimeout(1200);
+  } else if (s === 'digits3') {
+    await page.keyboard.type('123', { delay: 30 });
+    await page.waitForTimeout(300);
+  } else if (s === 'probe') {
+    await probe(page);
   } else if (s === 'code' || s === 'wrong') {
     await page.keyboard.type(s === 'wrong' ? '000000' : '123456', { delay: 30 });
     await page.waitForTimeout(900);
   }
+}
+
+/** Focused cell (1-based, from its aria-label) and the digits in the row. */
+async function fieldState(page) {
+  return page.evaluate(() => {
+    const cells = [...document.querySelectorAll('[role="group"] input')];
+    const at = cells.indexOf(document.activeElement);
+    return { focus: at === -1 ? null : at + 1, value: cells.map((c) => c.value || '_').join('') };
+  });
+}
+
+async function probe(page) {
+  const log = async (what) => console.log(`probe: ${what.padEnd(34)} ${JSON.stringify(await fieldState(page))}`);
+  const cell = (n) => page.locator('[role="group"] input').nth(n - 1);
+  const paste = (text) =>
+    page.evaluate((t) => {
+      const dt = new DataTransfer();
+      dt.setData('text', t);
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, text);
+  await log('autofocus');
+  for (const d of '123') await page.keyboard.press(d);
+  await log('typed 1 2 3');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await log('ArrowLeft x2');
+  await page.keyboard.press('9');
+  await log('typed 9 over the filled cell');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await log('ArrowRight x2 (stops at next empty)');
+  await page.keyboard.press('Backspace');
+  await log('Backspace on empty cell 4');
+  await cell(6).click();
+  await log('clicked empty cell 6');
+  await cell(1).click();
+  await log('clicked filled cell 1');
+  await page.keyboard.press('7');
+  await log('typed 7 over cell 1');
+  await cell(2).click();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await log('cleared');
+  await paste('000-000');
+  await log('pasted "000-000" (wrong code)');
+  await page.waitForTimeout(1200);
+  await log('after the wrong code is refused');
+  await page.keyboard.press('4');
+  await log('typed 4 straight away');
+  await page.keyboard.press('Backspace');
+  await paste('987 654');
+  await log('pasted "987 654"');
+  await page.waitForTimeout(1200);
+  await log('after auto-submit (new account)');
 }
 
 async function main() {
