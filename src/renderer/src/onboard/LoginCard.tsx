@@ -299,7 +299,7 @@ export function LoginCard(props: LoginCardProps): React.ReactElement {
           disabled={login.resending || login.cooldownLeft > 0}
           onClick={() => void login.resend()}
         >
-          {resendLabel(login, tt, '...')}
+          {resendLabel(login, tt)}
         </button>
         {login.note ? <p className={styles.panelNote}>{login.note}</p> : null}
         <button className={styles.quietLink} disabled={login.verifying} onClick={login.changeEmail}>

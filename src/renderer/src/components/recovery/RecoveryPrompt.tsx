@@ -36,7 +36,7 @@ const MOUNT_SCAN_DELAY_MS = 5_000;
 const END_SCAN_DEBOUNCE_MS = 3_000;
 
 /** Views where a recovery popup must never appear (pre-app / ritual surfaces). */
-const PRE_APP_VIEWS = new Set(['onboarding', 'auth-choice', 'skin-setup', 'unique-reveal']);
+const PRE_APP_VIEWS = new Set(['skin-setup', 'unique-reveal']);
 
 const keyOf = (c: RecoveryCandidate): string => `${c.characterId}:${c.startTs}`;
 

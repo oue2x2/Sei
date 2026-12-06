@@ -744,7 +744,7 @@ export async function signOut(): Promise<void> {
  *   2. POST to /functions/v1/delete-me with Bearer JWT. The Edge Function
  *      inserts a deletion_queue row + calls auth.admin.deleteUser.
  *   3. On HTTP 204 / 2xx → call supabase.auth.signOut() locally so session.bin
- *      is cleared and the SIGNED_OUT event drops the renderer to AuthChoice
+ *      is cleared and the SIGNED_OUT event drops the renderer to the sign-in card
  *      (D-12 success state).
  *   4. Map status=0 → 'network', other non-2xx → 'edge_function_error'.
  *
@@ -777,7 +777,7 @@ export async function deleteAccount(): Promise<DeleteAccountResult> {
   });
   if (res.ok) {
     // Deletion succeeded server-side; clear local session so the renderer
-    // drops to AuthChoice via the SIGNED_OUT event (D-12 success state).
+    // drops to the sign-in card via the SIGNED_OUT event (D-12 success state).
     noteUserSignOut();
     try {
       const { error } = await supabase.auth.signOut();

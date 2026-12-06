@@ -86,26 +86,15 @@ export const PT_BR: Record<string, string> = {
   "Load more": "Carregar mais",
   // ── modals ──
   "That doesn't look like a valid email address.": "Isso não parece um e-mail válido.",
-  "Enter your email above, then tap \"Forgot your password?\"": "Digite seu e-mail acima e toque em \"Esqueceu sua senha?\"",
-  "Signing in…": "Entrando…",
-  "Creating account…": "Criando conta…",
   "Sign In": "Entrar",
-  "Create Account": "Criar conta",
-  "New here? Create an account": "É novo por aqui? Crie uma conta",
-  "Already have an account? Sign in": "Já tem conta? Entre",
-  "Enter your code": "Digite seu código",
   "We sent a 6-digit code to {email}. Check spam if it is not there.": "Mandamos um código de 6 dígitos para {email}. Olhe o spam se não achar.",
   "Verification code": "Código de verificação",
   "Verify": "Verificar",
   "Checking…": "Verificando…",
   "Send a new code": "Enviar um novo código",
   // ── screens-a ──
-  "Continue locally →": "Continuar no modo local →",
-  "Sign in to {label}": "Entre para {label}",
   // ── modals ──
   "Email": "E-mail",
-  "Password": "Senha",
-  "At least 8 characters": "Pelo menos 8 caracteres",
   "Date of birth": "Data de nascimento",
   "Month of birth": "Mês de nascimento",
   "Month": "Mês",
@@ -115,7 +104,6 @@ export const PT_BR: Record<string, string> = {
   "Year": "Ano",
   "I agree to the Terms of Service and Privacy Policy": "Concordo com os termos de serviço e a política de privacidade",
   // ── screens-a ──
-  "I agree to the": "Eu concordo com os",
   // ── modals ──
   "Terms of Service": "Termos de serviço",
   // ── screens-a ──
@@ -123,11 +111,8 @@ export const PT_BR: Record<string, string> = {
   // ── modals ──
   "Privacy Policy": "Política de privacidade",
   "Forgot your password?": "Esqueceu sua senha?",
-  "Signed up with Google or ChatGPT? Use that button, or reset your password.": "Se cadastrou com Google ou ChatGPT? Use aquele botão, ou redefina sua senha.",
   "or": "ou",
   // ── misc ──
-  "Sign up with Google": "Cadastrar com Google",
-  "Sign in with Google": "Entrar com Google",
   // ── screens-a ──
   "share this companion": "compartilhar este companion",
   "invite this companion to your party": "convidar este companion para a sua party",
@@ -563,8 +548,6 @@ export const PT_BR: Record<string, string> = {
   "Downloads the voice-recognition module (~40 MB) in the background.": "Baixa o módulo de reconhecimento de voz (~40 MB) em segundo plano.",
   "What should they call you?": "Como seu companion deve chamar você?",
   "Finish": "Concluir",
-  "Which model provider?": "Qual provedor de IA?",
-  "Paste your {provider} API key.": "Cole sua chave de API ({provider}).",
   "Art style": "Estilo de arte",
   // ── onboard ──
   "Surprise me": "Me surpreenda",
@@ -761,10 +744,7 @@ export const PT_BR: Record<string, string> = {
   // ── onboard ──
   "Welcome back! You already have an account with this login. Signing you in...": "Bem-vindo de volta! Você já tem uma conta com esse login. Entrando...",
   "Something went wrong.": "Algo deu errado.",
-  "Forgot password?": "Esqueceu a senha?",
-  "Enter your email above first.": "Digite seu e-mail aí em cima primeiro.",
   "Couldn't send the code. Try again in a moment.": "Não deu para enviar o código. Tente de novo daqui a pouco.",
-  "Enter the 6-digit code we emailed you. Check spam if it is not there.": "Digite o código de 6 dígitos que mandamos por e-mail. Veja no spam se não estiver na caixa de entrada.",
   // ── stardew ──
   "Checking...": "Verificando...",
   // ── onboard ──
@@ -776,22 +756,14 @@ export const PT_BR: Record<string, string> = {
   // ── onboard ──
   "Creating account...": "Criando conta...",
   "Create account": "Criar conta",
-  "Signing in...": "Entrando...",
   "Sign in": "Entrar",
   // ── misc ──
   "Continue with Google": "Continuar com Google",
   // ── onboard ──
-  "I already have an account": "Já tenho uma conta",
   "I'm new here": "Sou novo por aqui",
   "Use my own API key": "Usar minha própria chave de API",
   "I agree": "Eu concordo",
   "One more thing: the {terms} and {privacy}.": "Mais uma coisa: os {terms} e a {privacy}.",
-  "I agree to the {terms} and {privacy}": "Eu concordo com os {terms} e a {privacy}",
-  "Terms": "Termos",
-  "Birthday": "Data de nascimento",
-  "Birth month": "Mês de nascimento",
-  "Birth day": "Dia de nascimento",
-  "Birth year": "Ano de nascimento",
   "Jan": "Jan",
   "Feb": "Fev",
   "Mar": "Mar",
@@ -853,7 +825,6 @@ export const PT_BR: Record<string, string> = {
   // ── stardew ──
   "Got it": "Entendi",
   // ── modals ──
-  "Region not supported": "Região não suportada",
   "Switch games": "Trocar de jogo",
   "{from} is still running. End it and start {to}?": "{from} ainda está rolando. Encerrar e iniciar {to}?",
   "End and start": "Encerrar e iniciar",
@@ -1086,22 +1057,6 @@ export const PT_BR: Record<string, string> = {
   "Maybe later": "Talvez depois",
   "Upload selected": "Enviar selecionados",
   "Uploading…": "Enviando…",
-  "Continue in your browser": "Continue no navegador",
-  "We've opened a browser tab to finish signing in with Google. Come back when you're done; this window updates automatically.": "Abrimos uma aba no navegador para concluir a entrada com o Google. Volte aqui quando terminar; esta janela atualiza sozinha.",
-  "This will close on its own in {seconds}s.": "Isso vai fechar sozinho em {seconds}s.",
-  "Signed in. One moment…": "Conectado. Um instante…",
-  "Sign-in didn't finish": "A entrada não foi concluída",
-  "Looks like the browser tab was closed. Try again, and finish the Google flow in the tab that opens.": "Parece que a aba do navegador foi fechada. Tente de novo e conclua o processo do Google na aba que abrir.",
-  "Couldn't reach Google": "Não deu para conectar ao Google",
-  "Sei couldn't connect to Google's sign-in. Check your internet and try again.": "O Sei não conseguiu acessar o Google para concluir a entrada. Confira sua internet e tente de novo.",
-  "That took a little too long": "Isso demorou um pouco demais",
-  "The sign-in link expired. Try again; it stays valid for about a minute.": "O link de entrada expirou. Tente de novo; ele vale por cerca de um minuto.",
-  "Google declined the sign-in": "O Google recusou a entrada",
-  "Google didn't approve the sign-in. You can try again or use email and password instead.": "O Google não aprovou a entrada. Você pode tentar de novo ou usar e-mail e senha.",
-  "Couldn't open the sign-in helper": "Não deu para abrir o assistente de entrada",
-  "Something else on your machine is using the port Sei needs. Close it and try again, or use email and password.": "Outro programa no seu computador está usando a porta de que o Sei precisa. Feche esse programa e tente de novo, ou use e-mail e senha.",
-  "Sign-in hit a snag": "A entrada deu uma travada",
-  "Sei finished the Google step but couldn't set up your session. Try again; this usually works on the second attempt.": "O Sei concluiu a etapa do Google, mas não conseguiu criar sua sessão. Tente de novo; costuma funcionar na segunda tentativa.",
   // ── chatui ──
   "Cancelled": "Cancelado",
   // ── modals ──
@@ -1197,7 +1152,6 @@ export const PT_BR: Record<string, string> = {
   "no mod metadata": "sem metadados de mod",
   "read error": "erro de leitura",
   "Sign in to Sei": "Entrar no Sei",
-  "Create your Sei account": "Criar sua conta Sei",
   "Verify your email": "Verifique seu e-mail",
   "Sign in to {action}": "Entre para {action}",
   "I agree to the {tos} and {privacy}": "Eu concordo com os {tos} e a {privacy}",
@@ -1851,7 +1805,6 @@ export const PT_BR: Record<string, string> = {
   "ChatGPT sign-in was declined. Try again, or use another way to sign in.": "O acesso com ChatGPT foi recusado. Tente de novo, ou entre de outro jeito.",
   "Couldn't reach Sei. Check your internet and try again.": "Não deu para conectar ao Sei. Confira sua internet e tente de novo.",
   "Finish in your browser": "Conclua no navegador",
-  "Finish signing in to ChatGPT in the browser tab that opened.": "Conclua o acesso ao ChatGPT na aba que abriu no navegador.",
   "First time on this computer. Enter the code to confirm it is you.": "Primeira vez neste computador. Digite o código para confirmar que é você.",
   "Link ChatGPT": "Vincular ChatGPT",
   "Linked": "Vinculado",

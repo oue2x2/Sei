@@ -1578,7 +1578,7 @@ export interface AuthUser {
 
 /**
  * Top-level auth state. Two-state model per CONTEXT D-06:
- * there is no separate 'signed_out' — AuthChoice gates the app
+ * there is no separate 'signed_out' — the onboarding sign-in card gates the app
  * so 'local' is the resting-state when no session is loaded.
  */
 export type AuthState =

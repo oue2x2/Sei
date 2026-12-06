@@ -78,7 +78,6 @@ import { useLangStore } from '../../lib/i18n';
 import { DEFAULT_CHARACTER_UUIDS } from '@shared/defaultCharacters';
 import { VoiceCallScreen } from '../../screens/VoiceCallScreen';
 import { SettingsScreen } from '../../screens/SettingsScreen';
-import { AuthChoiceScreen } from '../../screens/AuthChoiceScreen';
 import { SignInModal } from '../SignInModal';
 import { PlaytimeScreen } from '../../screens/PlaytimeScreen';
 import { CharactersScreen } from '../../screens/CharactersScreen';
@@ -294,9 +293,8 @@ export function DevDashShot({ which }: { which: string }): React.ReactElement {
     const signin = new URLSearchParams(window.location.search).get('signin') === '1';
     return <OnboardApp onComplete={() => undefined} startAtSignIn={signin} />;
   }
-  // ?dashshot=authchoice|signinmodal (261023): the sign-in surfaces with
+  // ?dashshot=signinmodal (261023): the in-app sign-in card with
   // "Continue with ChatGPT" (stubs in devHarnessStubs.ts).
-  if (which === 'authchoice') return <AuthChoiceScreen onChooseLocal={() => undefined} />;
   if (which === 'signinmodal') return <SignInModal framingLabel={null} onClose={() => undefined} />;
   // ?dashshot=chat (Stardew) | chatdst: the dashboard hosted inside the real
   // ChatScreen (260917), for the game/chat split, the drag handle and the

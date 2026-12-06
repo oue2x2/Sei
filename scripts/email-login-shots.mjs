@@ -3,11 +3,11 @@
  * Screenshots of the email + code login (261206), headless, no Electron.
  *
  *   node scripts/email-login-shots.mjs [--out email-login-shots] [--prefix name-]
- *                                      [--shots authchoice,authchoice-code,...]
+ *                                      [--shots onboard,onboard-code,...]
  *                                      [--scheme dark|light] [--size 1280x800]
  *
  * Same machinery as playtime-shots.mjs: the renderer's Vite dev server and
- * Chrome through playwright, on the `?dashshot=authchoice|signinmodal|onboard`
+ * Chrome through playwright, on the `?dashshot=signinmodal|onboard`
  * harnesses, and `?dashshot=screen&modal=signin` for SignInModal over the
  * app (devHarnessStubs.ts answers the email-login IPC: code 000000 is
  * wrong, anything else is a new address, which shows the birthday + Terms
@@ -34,18 +34,12 @@ const SCHEME = arg('scheme', 'dark');
 
 /** name -> [harness query, steps] */
 const SHOTS = {
-  authchoice: ['dashshot=authchoice', []],
-  'authchoice-code': ['dashshot=authchoice', ['email']],
-  'authchoice-wrong': ['dashshot=authchoice', ['email', 'wrong']],
-  'authchoice-profile': ['dashshot=authchoice', ['email', 'code']],
-  'authchoice-busy': ['dashshot=authchoice&email=busy', ['email']],
   signinmodal: ['dashshot=signinmodal', []],
   'signinmodal-code': ['dashshot=signinmodal', ['email']],
   'signinmodal-profile': ['dashshot=signinmodal', ['email', 'code']],
   onboard: ['dashshot=onboard&signin=1', []],
   'onboard-code': ['dashshot=onboard&signin=1', ['email']],
   'onboard-profile': ['dashshot=onboard&signin=1', ['email', 'code']],
-  'authchoice-code-ru': ['dashshot=authchoice&lang=ru', ['email']],
   'signinmodal-profile-zh': ['dashshot=signinmodal&lang=zh', ['email', 'code']],
   'onboard-code-ja': ['dashshot=onboard&signin=1&lang=ja', ['email']],
   // 261207: SignInModal is the same light blue card, over the app (Home).

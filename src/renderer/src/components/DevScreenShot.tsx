@@ -68,7 +68,7 @@
  * (DevWorldShot, 261110).
  *
  * Other surfaces already have harnesses: ?dashshot=creditwall&part=modal|credits,
- * ?dashshot=signinmodal, ?dashshot=authchoice, ?dashshot=onboard.
+ * ?dashshot=signinmodal, ?dashshot=onboard.
  */
 import React from 'react';
 import { useDataStore } from '../lib/stores/useDataStore';

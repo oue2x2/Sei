@@ -6,9 +6,8 @@
  *   code     the 6-digit code we emailed (auto-submits on the 6th digit)
  *   profile  NEW accounts only: date of birth (COPPA) + Terms, then in
  *
- * Two components show it (AuthChoiceScreen, and onboard/LoginCard, which the
- * onboarding scene and SignInModal share since 261207) and differ only in chrome; the behaviour lives here so they can
- * not drift. Main owns the network, the email budget and the session
+ * onboard/LoginCard shows it (the onboarding scene and SignInModal share the
+ * card since 261207). Main owns the network, the email budget and the session
  * (src/main/auth/emailCodeLogin.ts); this hook owns entry, the resend
  * cooldown and the copy.
  *
@@ -23,7 +22,7 @@ import { useT } from './i18n';
 import { userFacingError } from './errors';
 
 export type EmailLoginStep = 'email' | 'code' | 'profile';
-export type AuthSurface = 'auth_choice' | 'modal' | 'onboarding';
+export type AuthSurface = 'modal' | 'onboarding';
 
 /** Which sign-in the player picked (shape only; never the address). */
 export function trackAuthMethod(method: 'email' | 'google' | 'chatgpt', surface: AuthSurface): void {

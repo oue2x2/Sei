@@ -2,12 +2,10 @@
  * useEmailCode — shared state machine for the "enter the code we emailed you"
  * panel (260804).
  *
- * Four surfaces show that panel (AuthChoiceScreen, SignInModal, the onboarding
- * AuthPanel, and the Settings verify row), and they differ only in chrome. The
- * behaviour they must NOT differ in is the part that carries the security
- * property: the panel is identical whether the address was new or already
- * registered, and nothing it can display distinguishes them. Keeping the logic
- * in one hook is what keeps that true as the surfaces drift apart visually.
+ * VerifyEmailModal shows that panel (the sign-in surfaces moved to the email +
+ * code login, useEmailLogin, in 261206). It carries a security property: the
+ * panel is identical whether the address was new or already registered, and
+ * nothing it can display distinguishes them.
  *
  * The hook owns entry, redemption, resend and their copy. Callers own layout.
  */

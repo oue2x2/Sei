@@ -80,8 +80,9 @@ describe('ChatGPT login copy', () => {
 });
 
 describe('ChatGPT login surfaces', () => {
-  // 261207: onboarding and SignInModal both render the shared LoginCard.
-  const SURFACES = ['screens/AuthChoiceScreen.tsx', 'onboard/LoginCard.tsx'];
+  // 261207: onboarding and SignInModal both render the shared LoginCard
+  // (the old AuthChoiceScreen is gone).
+  const SURFACES = ['onboard/LoginCard.tsx'];
 
   it('onboarding and the in-app modal render the shared login card', () => {
     expect(src('onboard/OnboardApp.tsx').includes('<LoginCard')).toBe(true);

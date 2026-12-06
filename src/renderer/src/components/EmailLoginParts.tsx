@@ -1,10 +1,8 @@
 /**
- * Shared pieces of the email + code login (261206) that every sign-in surface
- * renders the same way: the new-account step's birthday + Terms fields, and
- * the resend button's label. Layout and class names stay with each surface
- * (AuthChoiceScreen, and onboard/LoginCard, which onboarding and SignInModal
- * share since 261207); the copy and the
- * COPPA birthday semantics live here once.
+ * Pieces of the email + code login (261206): the new-account step's
+ * birthday + Terms fields, and the resend button's label. onboard/LoginCard
+ * (onboarding and SignInModal, 261207) passes its own class names; the copy
+ * and the COPPA birthday semantics live here.
  */
 import React from 'react';
 import { sei } from '../lib/ipcClient';
@@ -14,8 +12,8 @@ import type { EmailLoginState } from '../lib/useEmailLogin';
 type T = ReturnType<typeof useT>;
 
 /** "Send a new code", or the countdown while the resend cooldown runs. */
-export function resendLabel(login: EmailLoginState, t: T, ellipsis: '…' | '...' = '…'): string {
-  if (login.resending) return ellipsis === '…' ? t('Sending…') : t('Sending...');
+export function resendLabel(login: EmailLoginState, t: T): string {
+  if (login.resending) return t('Sending...');
   if (login.cooldownLeft > 0) return t('Send a new code in {n}s', { n: login.cooldownLeft });
   return t('Send a new code');
 }

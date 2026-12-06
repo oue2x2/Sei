@@ -86,26 +86,15 @@ export const JA: Record<string, string> = {
   "Load more": "もっと見る",
   // ── modals ──
   "That doesn't look like a valid email address.": "メールアドレスの形式が正しくないようです。",
-  "Enter your email above, then tap \"Forgot your password?\"": "上にメールアドレスを入力してから「パスワードをお忘れですか？」を押してください",
-  "Signing in…": "ログイン中…",
-  "Creating account…": "アカウント作成中…",
   "Sign In": "ログイン",
-  "Create Account": "アカウント作成",
-  "New here? Create an account": "はじめて？アカウントを作成",
-  "Already have an account? Sign in": "アカウントをお持ちですか？ログイン",
-  "Enter your code": "コードを入力",
   "We sent a 6-digit code to {email}. Check spam if it is not there.": "{email}に6桁のコードを送りました。見当たらないときは迷惑メールも確認してください。",
   "Verification code": "確認コード",
   "Verify": "確認",
   "Checking…": "確認中…",
   "Send a new code": "コードを再送",
   // ── screens-a ──
-  "Continue locally →": "ローカルで続ける →",
-  "Sign in to {label}": "ログインすると、{label}ことができます",
   // ── modals ──
   "Email": "メールアドレス",
-  "Password": "パスワード",
-  "At least 8 characters": "8文字以上",
   "Date of birth": "生年月日",
   "Month of birth": "生まれた月",
   "Month": "月",
@@ -115,7 +104,6 @@ export const JA: Record<string, string> = {
   "Year": "年",
   "I agree to the Terms of Service and Privacy Policy": "利用規約とプライバシーポリシーに同意します",
   // ── screens-a ──
-  "I agree to the": "同意します：",
   // ── modals ──
   "Terms of Service": "利用規約",
   // ── screens-a ──
@@ -123,11 +111,8 @@ export const JA: Record<string, string> = {
   // ── modals ──
   "Privacy Policy": "プライバシーポリシー",
   "Forgot your password?": "パスワードをお忘れですか？",
-  "Signed up with Google or ChatGPT? Use that button, or reset your password.": "GoogleやChatGPTで登録した場合は、そのボタンを使うか、パスワードをリセットしてください。",
   "or": "または",
   // ── misc ──
-  "Sign up with Google": "Googleで登録",
-  "Sign in with Google": "Googleでログイン",
   // ── screens-a ──
   "share this companion": "このコンパニオンをシェアする",
   "invite this companion to your party": "このコンパニオンをパーティーに招待する",
@@ -563,8 +548,6 @@ export const JA: Record<string, string> = {
   "Downloads the voice-recognition module (~40 MB) in the background.": "音声認識モジュール（約40MB）をバックグラウンドでダウンロードします。",
   "What should they call you?": "なんと呼んでもらいたいですか？",
   "Finish": "完了",
-  "Which model provider?": "どのAIプロバイダーを使いますか？",
-  "Paste your {provider} API key.": "{provider}のAPIキーを貼り付けてください。",
   "Art style": "絵柄",
   // ── onboard ──
   "Surprise me": "おまかせ",
@@ -761,10 +744,7 @@ export const JA: Record<string, string> = {
   // ── onboard ──
   "Welcome back! You already have an account with this login. Signing you in...": "おかえり！このログイン情報にはもうアカウントがあるよ。ログイン中…",
   "Something went wrong.": "問題が発生しました。",
-  "Forgot password?": "パスワードを忘れましたか？",
-  "Enter your email above first.": "先に上のメールアドレスを入力してください。",
   "Couldn't send the code. Try again in a moment.": "コードを送信できませんでした。少ししてからもう一度お試しください。",
-  "Enter the 6-digit code we emailed you. Check spam if it is not there.": "メールで送った6桁のコードを入力してください。見当たらないときは迷惑メールも確認してみてください。",
   // ── stardew ──
   "Checking...": "確認中…",
   // ── onboard ──
@@ -776,22 +756,14 @@ export const JA: Record<string, string> = {
   // ── onboard ──
   "Creating account...": "アカウントを作成中…",
   "Create account": "アカウントを作成",
-  "Signing in...": "ログイン中…",
   "Sign in": "ログイン",
   // ── misc ──
   "Continue with Google": "Googleで続ける",
   // ── onboard ──
-  "I already have an account": "アカウントを持っている",
   "I'm new here": "はじめて使う",
   "Use my own API key": "自分のAPIキーを使う",
   "I agree": "同意する",
   "One more thing: the {terms} and {privacy}.": "もうひとつだけ：{terms}と{privacy}です。",
-  "I agree to the {terms} and {privacy}": "{terms}と{privacy}に同意します",
-  "Terms": "利用規約",
-  "Birthday": "誕生日",
-  "Birth month": "誕生月",
-  "Birth day": "生まれた日",
-  "Birth year": "生まれた年",
   "Jan": "1月",
   "Feb": "2月",
   "Mar": "3月",
@@ -853,7 +825,6 @@ export const JA: Record<string, string> = {
   // ── stardew ──
   "Got it": "OK",
   // ── modals ──
-  "Region not supported": "未対応の地域",
   "Switch games": "ゲームを切り替え",
   "{from} is still running. End it and start {to}?": "{from}がまだ実行中です。終了して{to}を始めますか？",
   "End and start": "終了して開始",
@@ -1086,22 +1057,6 @@ export const JA: Record<string, string> = {
   "Maybe later": "あとで",
   "Upload selected": "選択分をアップロード",
   "Uploading…": "アップロード中…",
-  "Continue in your browser": "ブラウザで続けてください",
-  "We've opened a browser tab to finish signing in with Google. Come back when you're done; this window updates automatically.": "Googleでのログインを完了するため、ブラウザのタブを開きました。終わったら戻ってきてください。このウィンドウは自動で更新されます。",
-  "This will close on its own in {seconds}s.": "このウィンドウは{seconds}秒後に自動で閉じます。",
-  "Signed in. One moment…": "ログインしました。少々お待ちください…",
-  "Sign-in didn't finish": "ログインが完了しませんでした",
-  "Looks like the browser tab was closed. Try again, and finish the Google flow in the tab that opens.": "ブラウザのタブが閉じられたようです。もう一度試して、開いたタブでGoogleの手順を最後まで進めてください。",
-  "Couldn't reach Google": "Googleに接続できませんでした",
-  "Sei couldn't connect to Google's sign-in. Check your internet and try again.": "SeiがGoogleのログインに接続できませんでした。インターネット接続を確認して、もう一度お試しください。",
-  "That took a little too long": "時間がかかりすぎました",
-  "The sign-in link expired. Try again; it stays valid for about a minute.": "ログインリンクの有効期限が切れました。もう一度お試しください。有効なのは1分ほどです。",
-  "Google declined the sign-in": "Googleがログインを拒否しました",
-  "Google didn't approve the sign-in. You can try again or use email and password instead.": "Googleがログインを承認しませんでした。もう一度試すか、メールアドレスとパスワードでログインしてください。",
-  "Couldn't open the sign-in helper": "ログイン用ヘルパーを起動できませんでした",
-  "Something else on your machine is using the port Sei needs. Close it and try again, or use email and password.": "Seiが必要とするポートを、パソコン内の別のアプリが使っています。そのアプリを閉じてもう一度試すか、メールアドレスとパスワードでログインしてください。",
-  "Sign-in hit a snag": "ログインでつまずきました",
-  "Sei finished the Google step but couldn't set up your session. Try again; this usually works on the second attempt.": "SeiはGoogleの手順を終えましたが、セッションを作成できませんでした。もう一度お試しください。たいてい2回目でうまくいきます。",
   // ── chatui ──
   "Cancelled": "キャンセル済み",
   // ── modals ──
@@ -1197,7 +1152,6 @@ export const JA: Record<string, string> = {
   "no mod metadata": "MODメタデータなし",
   "read error": "読み取りエラー",
   "Sign in to Sei": "Seiにログイン",
-  "Create your Sei account": "Seiのアカウントを作成",
   "Verify your email": "メールアドレスを確認",
   "Sign in to {action}": "ログインして{action}",
   "I agree to the {tos} and {privacy}": "{tos}と{privacy}に同意します",
@@ -1851,7 +1805,6 @@ export const JA: Record<string, string> = {
   "ChatGPT sign-in was declined. Try again, or use another way to sign in.": "ChatGPTのログインが拒否されました。もう一度試すか、別の方法でログインしてください。",
   "Couldn't reach Sei. Check your internet and try again.": "Seiに接続できませんでした。ネット接続を確認してもう一度お試しください。",
   "Finish in your browser": "ブラウザで完了",
-  "Finish signing in to ChatGPT in the browser tab that opened.": "開いたブラウザのタブでChatGPTのログインを完了してください。",
   "First time on this computer. Enter the code to confirm it is you.": "このPCでは初めてです。本人確認のためコードを入力してください。",
   "Link ChatGPT": "ChatGPTと連携",
   "Linked": "連携済み",

@@ -283,8 +283,6 @@ export const ZH_SCREENS_B: Record<string, string> = {
   // ── OnboardingScreen ──────────────────────────────────────────────
   'What should they call you?': '他们该怎么称呼你？',
   'Finish': '完成',
-  'Which model provider?': '选择哪个模型提供商？',
-  'Paste your {provider} API key.': '粘贴你的 {provider} API 密钥。',
 
   // ── Companion preference questions (Sui's scenes) ────────────────
   // The option labels shared by suiQuestions' pickers. Their old home,

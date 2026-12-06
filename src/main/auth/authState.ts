@@ -2,7 +2,7 @@
  * Auth state machine + Supabase auth-event subscription.
  *
  * Two-state model per CONTEXT D-06: `local` and `signed_in`. No third state
- * — AuthChoice gates the app before MainApp renders, so the resting state when
+ * — the onboarding sign-in card gates the app, so the resting state when
  * no session is loaded is `local`.
  *
  * Source of truth: Supabase's auth-event stream. We never set state by hand

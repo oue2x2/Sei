@@ -74,14 +74,14 @@ if (import.meta.env.DEV && w && w.sei == null && new URLSearchParams(w.location.
   // ?dashshot=art (261023): names over character art (DevArtShot). The
   // generic Proxy answers whatever the page, call and grid ask.
   const artMode = (params.get('dashshot') ?? '') === 'art';
-  // ?dashshot=authchoice|signinmodal (261023): the sign-in surfaces with
+  // ?dashshot=signinmodal (261023): the in-app sign-in card with
   // "Continue with ChatGPT". &reason=existing_account|new_device|unverified_email
   // picks the code step the stubbed login answers; &gpt=fail answers a
   // linked-elsewhere refusal instead. Code 000000 is "wrong", anything else
   // signs in.
   // ?dashshot=screen&modal=signin (261207): SignInModal over the app, same stubs.
   const authMode =
-    ['authchoice', 'signinmodal'].includes(params.get('dashshot') ?? '') ||
+    params.get('dashshot') === 'signinmodal' ||
     (params.get('dashshot') === 'screen' && params.get('modal') === 'signin');
   // ?dashshot=voicekey (261020, T158): the ElevenLabs key surfaces.
   // `&backend=local` for My key (default Sei Cloud), `&key=1` for a saved key.
