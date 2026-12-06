@@ -2244,6 +2244,8 @@ export const ES: Record<string, string> = {
   "Color": "Color",
   "Custom color": "Color personalizado",
   "Sei avatar": "Avatar Sei",
+  "Chibi": "Chibi",
+  "Classic": "Clásico",
   "Upload Live2D": "Subir Live2D",
   "Flip": "Voltear",
   "Smaller": "Más pequeño",

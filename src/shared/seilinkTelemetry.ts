@@ -46,6 +46,13 @@ export const WORLDLINK_CUSTOM_IMAGE_NOTICE_EVENT = 'worldlink_custom_image_notic
 export const SEILINK_WIDGET_EVENT = 'seilink_widget';
 /** 261119: a save changed the room lighting. */
 export const SEILINK_LIGHTING_EVENT = 'seilink_lighting';
+/**
+ * 261207: the room editor's Avatar panel settled its previews (once per editor): how many Sei looks
+ * it offered and where each preview came from (face set, cut-out, picture, card picture, or none).
+ */
+export const WORLDLINK_AVATAR_MENU_EVENT = 'worldlink_avatar_menu';
+/** 261207: a Sei look was picked in the Avatar panel (from / to: single, card, upload, live2d). */
+export const WORLDLINK_AVATAR_LOOK_EVENT = 'worldlink_avatar_look';
 
 /**
  * 261105 (T337): 'button' = the chat top bar's SeiLink button, 'tour' = the guide's SeiLink tour.
@@ -553,7 +560,9 @@ export function isSeilinkRendererEvent(event: string): boolean {
     event === SEILINK_EDITOR_TALK_EVENT ||
     event === SEILINK_HER_EDIT_EVENT ||
     event === SEILINK_WIDGET_EVENT ||
-    event === SEILINK_LIGHTING_EVENT
+    event === SEILINK_LIGHTING_EVENT ||
+    event === WORLDLINK_AVATAR_MENU_EVENT ||
+    event === WORLDLINK_AVATAR_LOOK_EVENT
   );
 }
 
@@ -577,6 +586,8 @@ export function sanitizeSeilinkTrack(event: string, raw: Record<string, unknown>
   }
   if (event === SEILINK_WIDGET_EVENT) return widgetEventProps(p);
   if (event === SEILINK_LIGHTING_EVENT) return lightingEventProps(p);
+  if (event === WORLDLINK_AVATAR_MENU_EVENT) return avatarMenuProps(p);
+  if (event === WORLDLINK_AVATAR_LOOK_EVENT) return avatarLookProps(p);
   if (event === SEILINK_EDITOR_ERROR_EVENT) {
     return {
       character_id: charId(p.character_id),
@@ -585,6 +596,30 @@ export function sanitizeSeilinkTrack(event: string, raw: Record<string, unknown>
     };
   }
   return {};
+}
+
+// ── 261207: the Avatar panel's looks and previews ──────────────────────────
+
+const LOOK_KINDS = ['single', 'card', 'upload', 'live2d'] as const;
+/** avatarLibraryPick failures (AvatarLibraryError, the reasons a pick can give). */
+const LOOK_ERRORS = ['not_found', 'offline', 'signed_out', 'rate_limited', 'network', 'server'] as const;
+const MENU_COUNTS = ['looks', 'preview_face', 'preview_cutout', 'preview_portrait', 'preview_card', 'silhouettes'] as const;
+
+function avatarMenuProps(p: Record<string, unknown>): Record<string, Scalar> {
+  const out: Record<string, Scalar> = { character_id: charId(p.character_id) };
+  for (const k of MENU_COUNTS) out[k] = Math.min(count(p[k]) ?? 0, 99);
+  return out;
+}
+
+function avatarLookProps(p: Record<string, unknown>): Record<string, Scalar> {
+  const out: Record<string, Scalar> = {
+    character_id: charId(p.character_id),
+    from: oneOf(LOOK_KINDS, p.from) ?? 'single',
+    to: oneOf(LOOK_KINDS, p.to) ?? 'single',
+    ok: p.ok === true,
+  };
+  if (p.ok !== true) out.error = oneOf(LOOK_ERRORS, p.error) ?? 'server';
+  return out;
 }
 
 // ── 261119: wallpaper widgets and lighting, per save ────────────────────────

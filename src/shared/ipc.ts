@@ -22,6 +22,7 @@ import type { SeilinkEditorEvent, SeilinkEditorSync } from './seilinkTogether';
 import type { OpenAtLoginState, OpenAtLoginUiSurface } from './openAtLogin';
 import type { RoomDisplayChoices } from './seilinkDisplay';
 import type { AnimaCutout, AnimaShownKind, AnimaStatus, AnimaTrigger } from './anima';
+import type { SeilinkLookThumb } from './seilinkLooks';
 import type { AvatarLibraryResult, AvatarLibraryView } from './avatarLibrary';
 import type { Live2DParamMap, Live2DParamOverrides } from './live2dParams';
 import { z } from 'zod';
@@ -2555,6 +2556,11 @@ export interface RendererApi {
   seilinkAnimaShown?(characterId: string, kind: AnimaShownKind): void;
   /** 261118: the cloud's clean cut-out of her picture (no face to animate), or null. Any build, like facepackForCharacter. */
   seilinkAnimaCutout?(characterId: string): Promise<AnimaCutout | null>;
+  /**
+   * 261207: the WorldLink avatar menu's preview of one Sei look (`avatarId` null = her one Sei
+   * avatar), from what is on disk or one small cached still (main/seilink/lookThumbs.ts). Null: none.
+   */
+  seilinkLookThumb?(characterId: string, avatarId: string | null): Promise<SeilinkLookThumb | null>;
   /** 261110: a companion's voice (TTS) started or stopped here; main relays it to her desktop room when she is the one there. */
   seilinkVoice?(characterId: string, speaking: boolean): void;
   /** 261105: the companion room editor opened or closed (one token per session); she may react to the edits. */
@@ -4794,6 +4800,8 @@ export const IpcChannel = {
     animaShown: 'seilink:anima-shown',
     /** Invoke (261118): characterId → AnimaCutout | null, her cloud cut-out PNG while it matches her picture. */
     animaCutout: 'seilink:anima-cutout',
+    /** Invoke (261207): ({characterId, avatarId}) → SeilinkLookThumb | null, the avatar menu's preview of a Sei look. */
+    lookThumb: 'seilink:look-thumb',
     /** Send (261110): a companion's voice started or stopped in this window ({characterId, speaking}); her mouth moves on the desktop. */
     voice: 'seilink:voice',
     /** Send: the companion editor opened or closed ({phase, token, characterId}); main diffs her room for her reaction line (roomReaction.ts). */

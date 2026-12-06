@@ -2244,6 +2244,8 @@ export const JA: Record<string, string> = {
   "Color": "色",
   "Custom color": "カスタムカラー",
   "Sei avatar": "Seiアバター",
+  "Chibi": "ちびキャラ",
+  "Classic": "クラシック",
   "Upload Live2D": "Live2Dをアップロード",
   "Flip": "反転",
   "Smaller": "小さく",

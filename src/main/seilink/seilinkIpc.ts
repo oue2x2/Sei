@@ -4,6 +4,7 @@
  * host's start/stop/status (host/seilinkHost.ts).
  */
 import { BrowserWindow, ipcMain } from 'electron';
+import { lookThumbs } from './lookThumbsRuntime';
 import { IpcChannel } from '../../shared/ipc';
 import { listPacks, publicPack, seilinkDevEnabled, seilinkDevInfo } from './packs';
 import { seilinkAvailability, seilinkEnabled } from './gate';
@@ -110,6 +111,13 @@ export function registerSeilinkIpc(opts: { preloadPath: string; rendererTarget: 
   ipcMain.handle(IpcChannel.seilink.animaCutout, async (_e, characterId: unknown) => {
     if (!isRoomCharacterId(characterId)) return null;
     return readAnimaCutout(characterId);
+  });
+  // 261207: the avatar menu's preview of one Sei look (lookThumbs.ts). Any build, like the cut-out.
+  ipcMain.handle(IpcChannel.seilink.lookThumb, async (_e, args: unknown) => {
+    const a = args as { characterId?: unknown; avatarId?: unknown } | null;
+    if (!isRoomCharacterId(a?.characterId)) return null;
+    const avatarId = typeof a.avatarId === 'string' ? a.avatarId : null;
+    return lookThumbs.thumb(a.characterId, avatarId);
   });
   ipcMain.on(IpcChannel.seilink.animaShown, (_e, args: unknown) => {
     const a = args as { characterId?: unknown; kind?: unknown } | null;

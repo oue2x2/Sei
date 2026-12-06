@@ -2244,6 +2244,8 @@ export const PT_BR: Record<string, string> = {
   "Color": "Cor",
   "Custom color": "Cor personalizada",
   "Sei avatar": "Avatar Sei",
+  "Chibi": "Chibi",
+  "Classic": "Clássico",
   "Upload Live2D": "Enviar Live2D",
   "Flip": "Espelhar",
   "Smaller": "Menor",

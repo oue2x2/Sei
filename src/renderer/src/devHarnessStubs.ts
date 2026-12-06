@@ -748,6 +748,84 @@ if (
     // (the local fallback on, nothing in the cache), so it asks first.
     if (harnessParams.get('voicegate') === 'consent') answers.getConfig = async () => ({ stt_local_fallback: true });
   }
+  // &looks=sui (261207): the WorldLink avatar menu's two Sui looks (Chibi = her card row, Classic =
+  // her default). &lookpacks=<url of a packs dir>&chibipack=<pack id>: the chibi look's face set;
+  // &classiccut=<png url>: the classic look's figure (as the cloud cut-out); &lookpick=chibi starts
+  // on the chibi look; &lookthumb=0: main has no previews (the card picture / silhouette fallback).
+  // A pick lands like main's: the library view, then (after &lookms, default 600) an avatar-manifest push.
+  if (harnessParams.get('looks') === 'sui') {
+    const charId = harnessParams.get('char') ?? 'dev-preview';
+    const CHIBI = '11111111-1111-4111-8111-111111111111';
+    const CLASSIC = '22222222-2222-4222-8222-222222222222';
+    const lookBase = harnessParams.get('lookpacks')?.replace(/\/?$/, '/') ?? null;
+    const chibiPack = harnessParams.get('chibipack');
+    const classicCut = harnessParams.get('classiccut');
+    const thumbsOn = harnessParams.get('lookthumb') !== '0';
+    const landMs = Number(harnessParams.get('lookms') ?? 600) || 0;
+    let pick: string | null = harnessParams.get('lookpick') === 'chibi' ? CHIBI : null;
+    let shown: string = pick ?? CLASSIC;
+    const row = (id: string, card: boolean) => ({
+      id, kind: 'portrait', source: card ? 'card' : 'upload', name: card ? 'Chibi' : 'Sui', sha256: null,
+      rev: (card ? 'a' : 'b').repeat(32), bytes: 1, mime: 'image/png', is_public: true, is_default: !card,
+      sort_order: card ? 1 : 0, moderation: 'clean', shareable: true, url: null, created_at: '',
+    });
+    const view = () => ({
+      state: 'ready',
+      list: { character_id: charId, is_owner: false, character_public: true, default_id: CLASSIC, avatars: [row(CLASSIC, false), row(CHIBI, true)] },
+      pick_id: pick,
+      effective_id: pick ?? CLASSIC,
+    });
+    const libSubs = new Set<(u: unknown) => void>();
+    const manSubs = new Set<(u: { characterId: string; manifest: null }) => void>();
+    const packUrl = (id: string, rel: string): string => `${lookBase}${encodeURIComponent(id)}/${rel.split('/').map(encodeURIComponent).join('/')}`;
+    const getBytes = async (url: string): Promise<Uint8Array | null> => {
+      const r = await fetch(url);
+      return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    };
+    answers.avatarLibraryList = async () => view();
+    answers.onAvatarLibrary = (cb: (u: unknown) => void) => {
+      libSubs.add(cb);
+      return () => libSubs.delete(cb);
+    };
+    answers.avatarLibraryPick = async (_c: string, id: string | null) => {
+      pick = id;
+      setTimeout(() => {
+        shown = pick ?? CLASSIC;
+        manSubs.forEach((cb) => cb({ characterId: charId, manifest: null }));
+      }, landMs);
+      const v = view();
+      libSubs.forEach((cb) => cb({ characterId: charId, view: v }));
+      return { ok: true, view: v };
+    };
+    answers.onAvatarManifest = (cb: (u: { characterId: string; manifest: null }) => void) => {
+      manSubs.add(cb);
+      return () => manSubs.delete(cb);
+    };
+    answers.facepackForCharacter = async () => (shown === CHIBI && lookBase && chibiPack ? chibiPack : null);
+    answers.facepackManifest = async (id: string) => (lookBase ? fetch(packUrl(id, 'facepack.json')).then((r) => (r.ok ? r.json() : null)) : null);
+    answers.facepackFile = async (id: string, rel: string) => (lookBase ? getBytes(packUrl(id, rel)) : null);
+    let cut: Promise<Uint8Array | null> | null = null;
+    answers.seilinkAnimaCutout = async () => {
+      if (shown !== CLASSIC || !classicCut) return null;
+      cut ??= getBytes(classicCut);
+      const png = await cut;
+      return png ? { sha256: 'd'.repeat(48) + String(png.byteLength).padStart(16, '0'), png } : null;
+    };
+    answers.seilinkLookThumb = async (_c: string, id: string | null) => {
+      if (!thumbsOn) return null;
+      if (id === CHIBI && shown === CHIBI && lookBase && chibiPack) {
+        const m = (await fetch(packUrl(chibiPack, 'facepack.json')).then((r) => r.json())) as { expressions: Record<string, { poses: Record<string, { base: string }> }> };
+        const bytes = await getBytes(packUrl(chibiPack, m.expressions.neutral.poses.c.base));
+        return bytes ? { bytes, mime: 'image/webp', source: 'face' } : null;
+      }
+      if (id === CLASSIC && classicCut) {
+        cut ??= getBytes(classicCut);
+        const bytes = await cut;
+        return bytes ? { bytes, mime: 'image/png', source: 'portrait' } : null;
+      }
+      return null;
+    };
+  }
   (window as unknown as { sei: unknown }).sei = new Proxy(
     {},
     {

@@ -49,6 +49,8 @@ export const ZH_SEILINK: Record<string, string> = {
   "Color": "颜色",
   "Custom color": "自定义颜色",
   "Sei avatar": "Sei 形象",
+  "Chibi": "Q 版",
+  "Classic": "经典",
   "Upload Live2D": "上传 Live2D",
   "Flip": "翻转",
   "Smaller": "缩小",

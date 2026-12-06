@@ -1979,6 +1979,8 @@ export const IT: Record<string, string> = {
   "Color": "Colore",
   "Custom color": "Colore personalizzato",
   "Sei avatar": "Avatar di Sei",
+  "Chibi": "Chibi",
+  "Classic": "Classico",
   "Upload Live2D": "Carica Live2D",
   "Flip": "Rifletti",
   "Smaller": "Più piccolo",

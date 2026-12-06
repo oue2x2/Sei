@@ -129,6 +129,7 @@ import { groupSlots, slotGroup, type SlotGroup } from '../../lib/seilink/roomGro
 import { drawRoomLayers, loadPlanAssets } from '../../lib/seilink/roomCompose';
 import { ctx2d } from '../../lib/seilink/roomImages';
 import { RoomAvatar } from './RoomAvatar';
+import { AvatarLooks } from './AvatarLooks';
 import { PlacementGuide } from './PlacementGuide';
 import { ColorPickTelemetryContext, CustomColor, useColorPickTelemetry, type ColorPickTelemetry } from './RoomColorPicker';
 import type { EditorAvatarModel, EditorPack, RoomEditorSource } from './roomEditorSource';
@@ -1595,16 +1596,18 @@ export function RoomEditor(props: RoomEditorProps): React.ReactElement {
         <section key="avatar" className={styles.panel} aria-label={t('Avatar')}>
           <h2 className={styles.title}>{t('Avatar')}</h2>
           <div className={styles.grid}>
-            <button
-              type="button"
-              className={state.avatar.kind === 'sei' ? `${styles.option} ${styles.optionOn}` : styles.option}
-              aria-pressed={state.avatar.kind === 'sei'}
-              title={t('Sei avatar')}
-              aria-label={t('Sei avatar')}
-              onClick={() => edit((s) => setRoomAvatar(s, { kind: 'sei' }))}
-            >
-              <span className={styles.figureIcon} />
-            </button>
+            {/* 261207: a preview per Sei look (Sui: Chibi and Classic), AvatarLooks.tsx. */}
+            <AvatarLooks
+              characterId={characterId}
+              portrait={props.portrait}
+              roomKind={state.avatar.kind}
+              onSei={() => {
+                if (state.avatar.kind !== 'sei') edit((s) => setRoomAvatar(s, { kind: 'sei' }));
+              }}
+              onError={setAvatarError}
+              track={!!telemetry}
+              classes={{ option: styles.option, optionOn: styles.optionOn, figureIcon: styles.figureIcon }}
+            />
             {model && (
               <button
                 type="button"

@@ -526,6 +526,35 @@ Shots: `scripts/seilink-host-shots.mjs --shots host-expression --facepacks ...`.
   (Chromium decodes it). 0.7.0 and older never send pack_format and keep
   getting pack.zip.
 
+### Avatar menu looks and previews (261207, product call 261207)
+
+The room editor's Avatar panel shows a preview of each Sei look instead of
+the old silhouette, and offers one tile per look when her avatar library
+lists two or more clean portrait rows (`shared/seilinkLooks.ts`
+`seiLooksOf`). Sui gets "Chibi" (her card row) and "Classic" (her current
+adult look, the default), chibi first; another character with several
+portraits gets "Card image" or the row's own name. Everyone else keeps the
+one "Sei avatar" tile. Tiles: `components/seilink/AvatarLooks.tsx`; the
+Live2D and upload tiles are unchanged.
+
+Picking a look is the viewer's own library pick (`avatarLibraryPick`,
+`UserConfig.avatar_prefs`, per user; the default clears the pick), so it
+follows the existing switch path: anima `avatarChanged` installs that look's
+pack (a spare from disk, else one download), the avatar manifest goes out,
+and every RoomAvatar (editor, desktop host) crossfades. The editor shows the
+usual "Preparing {name}'s look…" line while it downloads.
+
+Previews (`main/seilink/lookThumbs.ts`, IPC `seilink:look-thumb`, no extra
+AI spend): the face set on disk when it is this look's (its neutral frame:
+`default_expression` / `default_pose` base), cached by the look's rev so it
+stays after a switch; the cloud cut-out for the one Sei avatar; a cached
+still; for a non-card library portrait not yet seen, one download shrunk to
+256 px PNG and cached. Card rows are never fetched here (the renderer shows
+her card picture, already loaded on the cards). Silhouette only when there is
+nothing. Cache: `<userData>/anima/thumbs/`, newest 48. Dev preview:
+`?seilink=...&looks=sui` (`devHarnessStubs.ts`), shots with
+`scripts/seilink-editor-shots.mjs --extra '&looks=sui&...'`.
+
 ### Uploaded pictures (261116, product call 261116)
 
 With no imported avatar and no face set (the anima bake can refuse a

@@ -1,0 +1,65 @@
+/* WorldLink avatar menu previews (261207). The tile itself is RoomEditor's .option. */
+
+.preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Her face sits in the top half of every picture and bust. */
+  object-position: 50% 12%;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* A face set frame or cut-out is a figure on transparency: show it whole, head to shoulders. */
+.figure {
+  inset: 8% 6% 0;
+  width: 88%;
+  height: 92%;
+  object-fit: cover;
+  object-position: 50% 0;
+}
+
+.caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 10px 4px 4px;
+  font-family: var(--display);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgb(255 255 255 / 0.96);
+  background: linear-gradient(to top, rgb(0 0 0 / 0.5), rgb(0 0 0 / 0));
+  pointer-events: none;
+}
+
+.busy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.35);
+  border-top-color: rgb(255 255 255 / 0.95);
+  animation: lookSpin 800ms linear infinite;
+}
+
+@keyframes lookSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .busy {
+    animation: none;
+  }
+}

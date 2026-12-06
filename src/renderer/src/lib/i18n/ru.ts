@@ -2244,6 +2244,8 @@ export const RU: Record<string, string> = {
   "Color": "Цвет",
   "Custom color": "Свой цвет",
   "Sei avatar": "Аватар Sei",
+  "Chibi": "Чиби",
+  "Classic": "Классика",
   "Upload Live2D": "Загрузить Live2D",
   "Flip": "Отразить",
   "Smaller": "Меньше",

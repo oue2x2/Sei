@@ -35,6 +35,12 @@ const [VW, VH] = arg('size', '1280x720').split('x').map(Number);
 const PERF = process.argv.includes('--perf');
 const DPR = Number(arg('dpr', 1));
 const PROFILE = process.argv.includes('--profile');
+/**
+ * 261207: --extra '<query>' is added to every shot's URL; `{packs}` in it is
+ * the static server's base URL (files beside the room packs in <dir>), e.g.
+ * the avatar menu looks: --extra 'char=<id>&portrait={packs}img/chibi.png&looks=sui&...'.
+ */
+const EXTRA = arg('extra', '');
 
 /**
  * name -> [query, optional action]. The rail has five panels (avatar, room,
@@ -68,6 +74,10 @@ const SHOTS = {
   'room-dusk': ['time=dusk&items=1&panel=room'],
   'night-walls': ['time=night&items=1&panel=shell'],
   'night-avatar': ['time=night&items=1&panel=avatar'],
+  // 261207: the Avatar panel's look previews (pass the looks with --extra), and picking the other Sui look.
+  avatar: ['time=day&panel=avatar'],
+  'avatar-pick-classic': ['time=day&panel=avatar', async (page) => pickLook(page, 'upload')],
+  'avatar-pick-chibi': ['time=day&panel=avatar', async (page) => pickLook(page, 'card')],
   'night-item': ['time=night&items=1&panel=items&selected=3'],
   'night-view': ['time=night&panel=view'],
   drag: [
@@ -257,6 +267,13 @@ async function dragRoom(page, from, to, { release = true } = {}) {
   await page.waitForTimeout(300);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
+}
+/** Click a Sei look tile (data-look card|upload|single) and wait for her new look to land. */
+async function pickLook(page, look) {
+  await page.click(`[data-room-editor] [data-look="${look}"]`);
+  await page.waitForFunction((l) => document.querySelector(`[data-room-editor] [data-look="${l}"]`)?.getAttribute('aria-pressed') === 'true', look, { timeout: 10_000 });
+  // The stub lands the new face set after ~600 ms; then RoomAvatar crossfades (700 ms).
+  await page.waitForTimeout(2500);
 }
 const names = arg('shots', Object.keys(SHOTS).join(',')).split(',');
 let ROOM_CANVAS = [2560, 1440];
@@ -508,7 +525,8 @@ async function main() {
         continue;
       }
       const [q, act, crop] = shot;
-      await page.goto(`${base}&${q}`, { waitUntil: 'load' });
+      const extra = EXTRA ? `&${EXTRA.replaceAll('{packs}', encodeURIComponent(`http://127.0.0.1:${packs.address().port}/`))}` : '';
+      await page.goto(`${base}&${q}${extra}`, { waitUntil: 'load' });
       await waitReady(page);
       if (act) {
         await act(page);
