@@ -606,8 +606,10 @@ export interface ChatMessage {
    * (toMessages) shows the results arriving before that line, so a lookup the
    * companion really did reads differently in its history from a "let me
    * check" it only wrote. Not rendered in the UI.
+   * sei#62: the chat and call hop loop sets it too, on the first line after
+   * search()/visit() results came back; `pages` are the pages visit() opened.
    */
-  lookup?: { queries: string[] };
+  lookup?: { queries: string[]; pages?: string[] };
   /**
    * Set on a `system` row that records a finished play session, so the UI can
    * render it with the game icon (Discord-style "You and X played Minecraft for

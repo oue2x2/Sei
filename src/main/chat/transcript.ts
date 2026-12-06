@@ -82,6 +82,27 @@ export function savedNoteMarker(texts: readonly string[]): string {
 }
 
 /**
+ * The user-side note toMessages puts before a companion line written from a
+ * web lookup (ChatMessage.lookup), or null when the line had none. 261003b
+ * covered search queries (backseat); sei#62 adds the pages visit() opened, so
+ * a chat answer about a link reads as read only when the page really came back.
+ * A search-only lookup renders exactly as before (cached prefixes hold).
+ */
+export function lookupMarker(lookup: ChatMessage['lookup']): string | null {
+  const clean = (xs: unknown): string[] =>
+    (Array.isArray(xs) ? xs : []).filter((q): q is string => typeof q === 'string' && Boolean(q.trim())).map((q) => q.trim());
+  const queries = clean(lookup?.queries);
+  const pages = clean(lookup?.pages);
+  const parts: string[] = [];
+  if (queries.length) parts.push(`your web search for ${queries.map((q) => `"${q}"`).join(', ')}`);
+  if (pages.length) parts.push(`${pages.length === 1 ? 'the page' : 'the pages'} you opened (${pages.join(', ')})`);
+  if (!parts.length) return null;
+  return queries.length && !pages.length
+    ? `[results of ${parts[0]} came back here]`
+    : `[${queries.length ? `results of ${parts.join(' and ')}` : parts[0]} came back here]`;
+}
+
+/**
  * Map the persisted transcript into an alternating Anthropic messages array.
  * Exported for testing. Every emitted row — play rows included — flows through
  * the ONE shared same-role merge at the bottom: a play row is just a `user` row
@@ -185,9 +206,8 @@ export function toMessages(
       // answer, the way the results arrived. Without it a real lookup and a
       // "let me check" followed by a made-up answer looked the same in
       // history, and the model copied the made-up shape.
-      const queries = role === 'assistant' ? (m.lookup?.queries ?? []).filter((q) => typeof q === 'string' && q.trim()) : [];
-      if (queries.length) {
-        const note = `[results of your web search for ${queries.map((q) => `"${q.trim()}"`).join(', ')} came back here]`;
+      const note = role === 'assistant' ? lookupMarker(m.lookup) : null;
+      if (note) {
         const prev = out[out.length - 1];
         if (!(prev && prev.role === 'user' && appendRow(prev, note))) out.push({ role: 'user', content: note });
       }

@@ -483,6 +483,11 @@ describe('server search + client visit in one response (260917)', () => {
     const rows = await chatStoreRead(CHAR);
     const companion = rows.filter((r) => r.role === 'companion').map((r) => r.text);
     expect(companion.filter((t) => t.startsWith('lemme check')).length).toBe(1);
+    // sei#62: each line written after results came back carries the lookup.
+    const byText = (t: string) => rows.find((r) => r.role === 'companion' && r.text.startsWith(t));
+    expect(byText('lemme check')?.lookup).toBeUndefined();
+    expect(byText('opening the page')?.lookup).toEqual({ queries: ['netherite armor'] });
+    expect(byText('smithing table')?.lookup).toEqual({ queries: [], pages: ['a'] });
   });
 });
 
