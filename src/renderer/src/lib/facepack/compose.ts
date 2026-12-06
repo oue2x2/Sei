@@ -210,14 +210,22 @@ export function irisLayerFiles(lay: FacepackIrisLayer): string[] {
 /**
  * One eye's sprite offset (pack px) at her look (x right, y down, the
  * layer's units): bilinear in its offset table, the look clamped to the grid,
- * to `max` (IRIS_MAX) across and to `maxY` (IRIS_MAX_Y) up and down, so it
- * glides continuously and never past the looks the bake checked. A null entry
- * counts as no move.
+ * to `max` (IRIS_MAX) across, to `maxY` (IRIS_MAX_Y) up and to `maxDown`
+ * (IRIS_MAX_DOWN) down, so it glides continuously and never past the looks the
+ * bake checked. A null entry counts as no move.
  */
-export function layerOffset(lay: FacepackIrisLayer, eye: FacepackIrisLayerEye, x: number, y: number, max = IRIS_MAX, maxY = Math.min(max, IRIS_MAX_Y)): [number, number] {
-  const cell = (axis: number[], v: number, max: number): [number, number] => {
+export function layerOffset(
+  lay: FacepackIrisLayer,
+  eye: FacepackIrisLayerEye,
+  x: number,
+  y: number,
+  max = IRIS_MAX,
+  maxY = Math.min(max, IRIS_MAX_Y),
+  maxDown = Math.min(maxY, IRIS_MAX_DOWN),
+): [number, number] {
+  const cell = (axis: number[], v: number, max: number, maxHi = max): [number, number] => {
     const lo = Math.max(axis[0], -max);
-    const hi = Math.min(axis[axis.length - 1], max);
+    const hi = Math.min(axis[axis.length - 1], maxHi);
     const c = hi >= lo ? Math.min(hi, Math.max(lo, v)) : 0;
     let i = 0;
     while (i < axis.length - 2 && c > axis[i + 1]) i++;
@@ -225,7 +233,7 @@ export function layerOffset(lay: FacepackIrisLayer, eye: FacepackIrisLayerEye, x
     return [i, Math.min(1, Math.max(0, t))];
   };
   const [xi, tx] = cell(lay.x, x, max);
-  const [yi, ty] = cell(lay.y, y, maxY);
+  const [yi, ty] = cell(lay.y, y, maxY, maxDown);
   const at = (i: number, j: number): readonly [number, number] => eye.d[j][i] ?? [0, 0];
   const a = at(xi, yi);
   const b = at(xi + 1, yi);
@@ -257,9 +265,29 @@ export const IRIS_MAX = 0.5;
  * The lids cannot follow the slid iris: at +-0.5 the iris moves 8-9 pack px
  * in an eye about 35 px tall, and the clip's soft lid band drags lash pixels
  * with it (a doubled lash line looking down, a cut iris top looking up).
- * 0.2 (about 3 px) keeps a visible glance with only faint tearing.
+ * 0.2 (about 3 px) keeps a visible glance up with only faint tearing.
  */
 export const IRIS_MAX_Y = 0.2;
+
+/**
+ * An iris layer's farthest look down (layer units; T641b, 261207). Looking
+ * down opens a band under the upper lash that the pack has no art for: the
+ * baked empty shows a second, smeared lash line there, and even the rebuilt
+ * one (irisRebuild.ts) shows the lash's dotted shade lifted off the iris top.
+ * The lid would follow the eye down in life, which a sliding sprite cannot
+ * do, so the iris does not slide down; a look down still reads through the
+ * head pose.
+ */
+export const IRIS_MAX_DOWN = 0;
+
+/**
+ * The share of IRIS_MAX and IRIS_MAX_Y an iris layer travels when the client
+ * could not rebuild it (irisRebuild.ts; T641b, 261207). Its baked empty eye
+ * still holds what the bake left under the iris (a chibi's thick outline, a
+ * smeared lash), which shows as a ghost beside the iris once it slides; half
+ * the travel halves the ghost while a glance still reads.
+ */
+export const IRIS_KEPT_SCALE = 0.5;
 
 /**
  * The grid frame (xi, yi) for the gaze point (x right, y down, the grid's

@@ -275,7 +275,7 @@ describe('iris layer (261120)', () => {
     const lay = compose.irisLayerOf(mk(layer), 'neutral', 'c')!;
     const [e0, e1] = lay.eyes;
     // the full grid (the vertical cap has its own test below)
-    const off = (e: typeof e0, x: number, y: number) => compose.layerOffset(lay, e, x, y, 0.5, 0.5).map((v) => Math.round(v * 1000) / 1000);
+    const off = (e: typeof e0, x: number, y: number) => compose.layerOffset(lay, e, x, y, 0.5, 0.5, 0.5).map((v) => Math.round(v * 1000) / 1000);
     expect(off(e0, 0, 0)).toEqual([0, 0]);
     expect(off(e0, 0.5, 0)).toEqual([6, 0]);
     expect(off(e0, 0.1, 0)).toEqual([1.2, 0]);
@@ -297,15 +297,19 @@ describe('iris layer (261120)', () => {
     expect(off(e1, -0.25, -0.5)).toEqual([-2.5, -8]);
   });
 
-  it('caps looks up and down tighter than across (IRIS_MAX_Y: the lids cannot follow a far vertical slide)', () => {
+  it('caps looks up tighter than across and never slides down (IRIS_MAX_Y, IRIS_MAX_DOWN: the lids cannot follow)', () => {
     const lay = compose.irisLayerOf(mk(layer), 'neutral', 'c')!;
     const [e0] = lay.eyes;
     expect(compose.IRIS_MAX_Y).toBe(0.2);
-    expect(compose.layerOffset(lay, e0, 3, 3)[1]).toBeCloseTo(3.2);
+    expect(compose.IRIS_MAX_DOWN).toBe(0);
+    expect(compose.layerOffset(lay, e0, 3, 3)[1]).toBe(0);
     expect(compose.layerOffset(lay, e0, 3, 3)[0]).toBe(6);
     expect(compose.layerOffset(lay, e0, -3, -3)[1]).toBeCloseTo(-3.2);
-    expect(compose.layerOffset(lay, e0, 0, 0.1)[1]).toBeCloseTo(1.6);
+    expect(compose.layerOffset(lay, e0, 0, -0.1)[1]).toBeCloseTo(-1.6);
+    expect(compose.layerOffset(lay, e0, 0, 0.1)[1]).toBe(0);
+    // an explicit down cap still allows it
+    expect(compose.layerOffset(lay, e0, 0, 0.1, 0.5, 0.2, 0.2)[1]).toBeCloseTo(1.6);
     // a tighter overall cap still wins on both axes
-    expect(compose.layerOffset(lay, e0, 3, 3, 0.125)).toEqual([1.5, 2]);
+    expect(compose.layerOffset(lay, e0, 3, -3, 0.125)).toEqual([1.5, -2]);
   });
 });

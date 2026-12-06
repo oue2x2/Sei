@@ -43,6 +43,9 @@ import {
   irisLayerFiles,
   irisLayerOf,
   irisOf,
+  IRIS_KEPT_SCALE,
+  IRIS_MAX,
+  IRIS_MAX_Y,
   layerOffset,
   layersFor,
   posesOf,
@@ -56,6 +59,7 @@ import { FaceGl, lidWeights, newDrawParams, type EyeSet } from './facepackGl';
 import { findEyes, irisVisible, type FaceRig } from './faceRig';
 import { FramePacer } from '../framePacer';
 import { refineIrisSprite, type RgbaImage } from './irisMatte';
+import { rebuildIrisLayerAsync } from './irisRebuildClient';
 import type { FaceDebugState } from './FacepackView';
 
 export interface GlLive {
@@ -309,6 +313,76 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     tightSprites.set(lay.sprite, out);
     return out ?? sprite;
   };
+  /**
+   * Each layer rebuilt per eye (irisRebuild.ts: a clean empty eye, the sprite
+   * cut to the iris, its clip and the lines drawn over it), by sprite file;
+   * 'pending' while the worker runs, null when the eyes can't be rebuilt. Until
+   * it is in, the layer draws as baked with the tight sprite.
+   */
+  const rebuilt = new Map<string, { sprite: HTMLCanvasElement; empty: HTMLCanvasElement; clip: HTMLCanvasElement; overlay: HTMLCanvasElement } | 'pending' | null>();
+  const canvasOf = (data: Uint8ClampedArray<ArrayBuffer>, w: number, h: number): HTMLCanvasElement => {
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    cv.getContext('2d')?.putImageData(new ImageData(data, w, h), 0, 0);
+    return cv;
+  };
+  /** An eye's offset at her look: the full range once its layer is rebuilt, IRIS_KEPT_SCALE of it until then or when it can't be. */
+  const eyeOffset = (lay: FacepackIrisLayer, eye: FacepackIrisLayer['eyes'][number]): [number, number] => {
+    const rb = rebuilt.get(lay.sprite);
+    const s = rb && rb !== 'pending' ? 1 : IRIS_KEPT_SCALE;
+    return layerOffset(lay, eye, look[0], look[1], IRIS_MAX * s, Math.min(IRIS_MAX, IRIS_MAX_Y) * s);
+  };
+  const rebuiltOf = (lay: FacepackIrisLayer, baked: ImageBitmap): { sprite: HTMLCanvasElement; empty: HTMLCanvasElement; clip: HTMLCanvasElement; overlay: HTMLCanvasElement } | null => {
+    const hit = rebuilt.get(lay.sprite);
+    if (hit !== undefined) return hit === 'pending' ? null : hit;
+    const baseFile = layerBase.get(lay);
+    const base = baseFile ? c.get(baseFile) : undefined;
+    const empty = c.get(lay.empty);
+    const clip = c.get(lay.clip);
+    if (!base || !empty || !clip) return null;
+    const key = lay.sprite;
+    try {
+      const [bx, by] = lay.box;
+      const w = baked.width;
+      const h = baked.height;
+      // Whole-px offsets of each eye at the ends of her look's range (and at rest).
+      const eyes = lay.eyes.map((e) => {
+        const moves: [number, number][] = [];
+        for (const y of [-1e3, 0]) {
+          for (const x of [-1e3, 0, 1e3]) {
+            const [dx, dy] = layerOffset(lay, e, x, y);
+            const mv: [number, number] = [Math.round(dx), Math.round(dy)];
+            if (!moves.some((o) => o[0] === mv[0] && o[1] === mv[1])) moves.push(mv);
+          }
+        }
+        return { rect: [e.rect[0] - bx, e.rect[1] - by, e.rect[2] - bx, e.rect[3] - by] as const, moves };
+      });
+      const job = rebuildIrisLayerAsync({
+        base: readRgba(base, bx, by, w, h),
+        sprite: readRgba(spriteOf(lay, baked), 0, 0, w, h),
+        baked: readRgba(baked, 0, 0, w, h),
+        empty: readRgba(empty, 0, 0, w, h),
+        clip: readRgba(clip, 0, 0, w, h),
+        eyes,
+      });
+      rebuilt.set(key, 'pending');
+      job.then(
+        (r) => {
+          if (stopped) return;
+          rebuilt.set(
+            key,
+            r.rebuilt > 0 ? { sprite: canvasOf(r.sprite, w, h), empty: canvasOf(r.empty, w, h), clip: canvasOf(r.clip, w, h), overlay: canvasOf(r.overlay, w, h) } : null,
+          );
+          if (r.rebuilt > 0) layerDrawnFor = null;
+        },
+        () => rebuilt.set(key, null),
+      );
+    } catch {
+      rebuilt.set(key, null);
+    }
+    return null;
+  };
   /** The state's iris layer when its files are decoded (until then her eyes show the base's look). */
   const layerReady = (st: State): FacepackIrisLayer | null => {
     const lay = layerFor(st);
@@ -324,17 +398,22 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
   /**
    * The iris layer over `g` (its origin at pack px (ox, oy)): the eyes with
    * the iris taken out, then each eye's part of the sprite moved by its
-   * offset at `look` (sub-pixel, filtered), kept to the opening (the half
-   * lid's narrower one with `half`).
+   * offset at `look` (sub-pixel, filtered) under the lines in front of it,
+   * kept to the opening (the half lid's narrower one with `half`). Open, it
+   * draws the rebuilt layer once that is in (see `rebuilt`).
    */
   const drawIrisLayer = (g: CanvasRenderingContext2D, lay: FacepackIrisLayer, ox: number, oy: number, half = false): void => {
     const src = half ? lay.half : lay;
     if (!src) return;
-    const empty = c.get(src.empty);
-    const clip = c.get(src.clip);
+    const bakedEmpty = c.get(src.empty);
+    const bakedClip = c.get(src.clip);
     const baked = c.get(lay.sprite);
-    if (!empty || !clip || !baked) return;
-    const sprite = spriteOf(lay, baked);
+    if (!bakedEmpty || !bakedClip || !baked) return;
+    const rb = rebuiltOf(lay, baked);
+    const open = !half && rb;
+    const sprite = open ? rb.sprite : spriteOf(lay, baked);
+    const empty = open ? rb.empty : bakedEmpty;
+    const clip = open ? rb.clip : bakedClip;
     const [bx, by] = lay.box;
     g.drawImage(empty, bx - ox, by - oy);
     const w = empty.width;
@@ -348,13 +427,14 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     sg.imageSmoothingEnabled = true;
     sg.imageSmoothingQuality = 'high';
     for (const eye of lay.eyes) {
-      const [dx, dy] = layerOffset(lay, eye, look[0], look[1]);
+      const [dx, dy] = eyeOffset(lay, eye);
       const sx = Math.max(0, eye.rect[0] - bx);
       const sy = Math.max(0, eye.rect[1] - by);
       const sw = Math.min(w, eye.rect[2] - bx) - sx;
       const sh = Math.min(h, eye.rect[3] - by) - sy;
       if (sw > 0 && sh > 0) sg.drawImage(sprite, sx, sy, sw, sh, sx + dx, sy + dy, sw, sh);
     }
+    if (open) sg.drawImage(rb.overlay, 0, 0);
     sg.globalCompositeOperation = 'destination-in';
     sg.drawImage(clip, 0, 0);
     sg.globalCompositeOperation = 'source-over';
@@ -756,7 +836,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
       look[1] = g ? g.eyeY * LAYER_Y : 0;
       let moved = lay !== layerDrawnFor;
       for (let i = 0; i < lay.eyes.length && !moved; i++) {
-        const [dx, dy] = layerOffset(lay, lay.eyes[i], look[0], look[1]);
+        const [dx, dy] = eyeOffset(lay, lay.eyes[i]);
         moved = !(Math.abs(dx - (layerDrawn[2 * i] ?? NaN)) < LAYER_EPS && Math.abs(dy - (layerDrawn[2 * i + 1] ?? NaN)) < LAYER_EPS);
       }
       if (moved) {
@@ -764,7 +844,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
         gl.updateRegion(irisCv, at[0], at[1]);
         layerDrawnFor = lay;
         layerDrawn.length = 0;
-        for (const eye of lay.eyes) layerDrawn.push(...layerOffset(lay, eye, look[0], look[1]));
+        for (const eye of lay.eyes) layerDrawn.push(...eyeOffset(lay, eye));
       }
     }
     // Gaze frames: her look steps to the grid frame nearest her gaze point, each step a quick
