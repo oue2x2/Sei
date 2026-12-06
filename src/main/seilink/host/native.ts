@@ -28,6 +28,8 @@ export interface WinValidateResult {
   layout: 'raised' | 'classic';
   reasons: string[];
   hidden?: boolean;
+  /** The room window's screen rect (physical px). */
+  rect?: { x: number; y: number; w: number; h: number };
 }
 
 export interface SeilinkWinAddon {

@@ -487,6 +487,9 @@ const api: RendererApi = {
   seilinkAvailability: () => ipcRenderer.invoke(IpcChannel.seilink.availability),
   seilinkLoginItemGet: () => ipcRenderer.invoke(IpcChannel.seilink.loginItemGet),
   seilinkLoginItemSet: (enabled, surface) => ipcRenderer.invoke(IpcChannel.seilink.loginItemSet, { enabled, surface }),
+  seilinkDisplayChoices: () => ipcRenderer.invoke(IpcChannel.seilink.displayChoices),
+  seilinkDisplayChoose: (key) => ipcRenderer.invoke(IpcChannel.seilink.displayChoose, key),
+  seilinkDisplayPickerShown: () => ipcRenderer.send(IpcChannel.seilink.displayPickerShown),
   onSeilinkAvailability: (cb) => {
     const handler = (_e: Electron.IpcRendererEvent, a: SeilinkAvailability) => cb(a);
     ipcRenderer.on(IpcChannel.seilink.availabilityChanged, handler);

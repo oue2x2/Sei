@@ -2642,4 +2642,13 @@ export const JA: Record<string, string> = {
   "That file type is not supported.": "この種類のファイルには対応していません。",
   "That file could not be read.": "ファイルを読み込めませんでした。",
   "[no voice to read with, set one up in Playtime]": "[読み上げに使える音声がありません。「プレイ時間」で設定してください]",
+  // 261206 (T631): the WorldLink room display picker.
+  "Choose a display": "ディスプレイを選択",
+  "{name}'s room opens on the display you pick.": "{name}の部屋は選んだディスプレイに表示されます。",
+  "Primary display": "メインディスプレイ",
+  "Display {n}": "ディスプレイ {n}",
+  "Left": "左側",
+  "Right": "右側",
+  "Above": "上側",
+  "Below": "下側",
 };

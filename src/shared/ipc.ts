@@ -20,6 +20,7 @@ import type { RoomState } from './seilinkRoom';
 import type { SeilinkAvailability, SeilinkHostStatus, SeilinkOfferVia, SeilinkOpenEditor, SeilinkStageRequest, SeilinkStageResult } from './seilinkHost';
 import type { SeilinkEditorEvent, SeilinkEditorSync } from './seilinkTogether';
 import type { OpenAtLoginState, OpenAtLoginUiSurface } from './openAtLogin';
+import type { RoomDisplayChoices } from './seilinkDisplay';
 import type { AnimaCutout, AnimaShownKind, AnimaStatus, AnimaTrigger } from './anima';
 import type { AvatarLibraryResult, AvatarLibraryView } from './avatarLibrary';
 import type { Live2DParamMap, Live2DParamOverrides } from './live2dParams';
@@ -2562,6 +2563,12 @@ export interface RendererApi {
   /** 261107: "Open on login" (packaged macOS / Windows with WorldLink; `supported` false elsewhere). */
   seilinkLoginItemGet?(): Promise<OpenAtLoginState>;
   seilinkLoginItemSet?(enabled: boolean, surface: OpenAtLoginUiSurface): Promise<OpenAtLoginState>;
+  /** 261206 (T631): the room display picker's rows and preselection (shared/seilinkDisplay.ts). */
+  seilinkDisplayChoices?(): Promise<RoomDisplayChoices>;
+  /** 261206: remember the picked display (`null` = dismissed). False for a key that is not connected. */
+  seilinkDisplayChoose?(key: string | null): Promise<boolean>;
+  /** 261206: the picker came up (analytics). */
+  seilinkDisplayPickerShown?(): void;
   /**
    * Overlay window only (260806): stream a character's tile camera (zoom +
    * pan within the tile) while edit-mode wheel/drag adjusts it; `commit`
@@ -4797,6 +4804,12 @@ export const IpcChannel = {
     loginItemGet: 'seilink:login-item-get',
     /** Invoke (261107): turn it on or off ({enabled, surface: setup|settings}) -> OpenAtLoginState after the OS read-back. */
     loginItemSet: 'seilink:login-item-set',
+    /** Invoke (261206): the room display picker's choices (RoomDisplayChoices). */
+    displayChoices: 'seilink:display-choices',
+    /** Invoke (261206): remember a picked display key, or null for dismissed -> boolean. */
+    displayChoose: 'seilink:display-choose',
+    /** Send (261206): the display picker came up (analytics). */
+    displayPickerShown: 'seilink:display-picker-shown',
   },
 } as const;
 

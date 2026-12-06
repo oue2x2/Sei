@@ -2642,4 +2642,13 @@ export const RU: Record<string, string> = {
   "That file type is not supported.": "Этот тип файла не поддерживается.",
   "That file could not be read.": "Не удалось прочитать файл.",
   "[no voice to read with, set one up in Playtime]": "[нет голоса для чтения, настройте его в разделе «Игровое время»]",
+  // 261206 (T631): the WorldLink room display picker.
+  "Choose a display": "Выбери дисплей",
+  "{name}'s room opens on the display you pick.": "Комната {name} откроется на выбранном дисплее.",
+  "Primary display": "Основной дисплей",
+  "Display {n}": "Дисплей {n}",
+  "Left": "Слева",
+  "Right": "Справа",
+  "Above": "Сверху",
+  "Below": "Снизу",
 };

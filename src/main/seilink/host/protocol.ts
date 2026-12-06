@@ -113,6 +113,10 @@ export type FromHost =
       refreshHz?: number;
       /** 261110: when it was read (at start the GPU process may not be up yet). */
       when?: 'start' | 'first_frame' | 'gpu_update' | 'display';
+      /** 261206: the room is on the primary display (the facts above are the room display's). */
+      onPrimary?: boolean;
+      /** 261206 (Windows): the page's devicePixelRatio matches the room display's scale. */
+      dprMatch?: boolean;
     }
   /** 261110: one of the host's shape-only counts (SEILINK_HOST_COUNT_KEYS), for seilink_ended. */
   | { type: 'count'; key: SeilinkHostCountKey }

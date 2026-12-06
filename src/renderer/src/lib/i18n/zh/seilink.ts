@@ -203,4 +203,13 @@ export const ZH_SEILINK: Record<string, string> = {
   "Could not change this setting. Turn Sei on in Windows Settings > Apps > Startup, or in Task Manager > Startup apps.": "无法更改此设置。请在 Windows 的“设置 > 应用 > 启动”或“任务管理器 > 启动应用”中开启 Sei。",
   "Could not change this setting. Add Sei in System Settings > General > Login Items.": "无法更改此设置。请在“系统设置 > 通用 > 登录项”中添加 Sei。",
   "Contact support": "联系支持",
+  // 261206 (T631): the WorldLink room display picker.
+  "Choose a display": "选择显示器",
+  "{name}'s room opens on the display you pick.": "{name}的房间会出现在你选的显示器上。",
+  "Primary display": "主显示器",
+  "Display {n}": "显示器 {n}",
+  "Left": "左侧",
+  "Right": "右侧",
+  "Above": "上方",
+  "Below": "下方",
 };

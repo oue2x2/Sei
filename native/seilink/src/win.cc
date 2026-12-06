@@ -17,7 +17,7 @@
 //                             cb(json) for every event; see the Emit() call sites.
 //   setHitRect({x,y,w,h}|null) her box in physical screen px. Only presses that START inside it,
 //                             on the desktop (not on a window over her), are reported.
-//   coverageNow()             {covered, kind}
+//   coverageNow()             {covered, kind}, judged on the monitor of the last attach() rect
 //   redrawDesktop(hwnd|null, hard)  repaint the wallpaper after the room is hidden or gone.
 //   doubleClickMs()           the user's double-click interval.
 //   roomLost()                true once after Explorer's exit freed the room window (see
@@ -238,6 +238,15 @@ struct RoomGuard {
 RoomGuard g_guard{nullptr, nullptr, false};
 std::atomic<bool> g_roomLost{false};
 
+// 261206 (T631): the room's rect (physical screen px) from the last attach(): coverage is judged
+// on the monitor it is on, not always the primary.
+std::mutex g_roomMu;
+bool g_roomSet = false;
+RECT g_room{};
+// The watch thread's window, for attach() to ask for a coverage check on the new monitor.
+std::atomic<HWND> g_watchPost{nullptr};
+constexpr UINT kMsgRoomMoved = WM_APP + 0x51;
+
 LRESULT CALLBACK RoomGuardProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   WNDPROC old = g_guard.old;
   if (h != g_guard.hwnd || !old) return DefWindowProcW(h, m, wp, lp);
@@ -285,6 +294,15 @@ Napi::Value Attach(const Napi::CallbackInfo& info) {
   int y = IntOpt(opts, "y", 0);
   int w = IntOpt(opts, "w", GetSystemMetrics(SM_CXSCREEN));
   int hh = IntOpt(opts, "h", GetSystemMetrics(SM_CYSCREEN));
+  {
+    std::lock_guard<std::mutex> l(g_roomMu);
+    RECT next{x, y, x + std::max(1, w), y + std::max(1, hh)};
+    bool moved = !g_roomSet || !EqualRect(&next, &g_room);
+    g_room = next;
+    g_roomSet = true;
+    HWND post = g_watchPost.load();
+    if (moved && post) PostMessageW(post, kMsgRoomMoved, 0, 0);
+  }
 
   auto out = Napi::Object::New(env);
   auto steps = Napi::Array::New(env);
@@ -543,8 +561,13 @@ const char* CoverKind(HWND t, CoverCtx* c) {
 
 Cover ComputeCover() {
   Cover cv;
-  // v1: the room lives on the primary display only.
-  HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  // The room's monitor (261206: any display; the primary until the first attach).
+  HMONITOR mon = nullptr;
+  {
+    std::lock_guard<std::mutex> l(g_roomMu);
+    if (g_roomSet) mon = MonitorFromRect(&g_room, MONITOR_DEFAULTTOPRIMARY);
+  }
+  if (!mon) mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO mi{};
   mi.cbSize = sizeof(mi);
   GetMonitorInfoW(mon, &mi);
@@ -562,8 +585,13 @@ Cover ComputeCover() {
       (LPARAM)&ctx);
   QUERY_USER_NOTIFICATION_STATE q{};
   if (!cv.covered && SUCCEEDED(SHQueryUserNotificationState(&q)) && q == QUNS_RUNNING_D3D_FULL_SCREEN) {
-    cv.covered = true;
-    cv.kind = "d3d-fullscreen";
+    // 261206: a full-screen game says nothing of its monitor; it covers the room only when the
+    // front window is on the room's monitor (a game on another display leaves her visible).
+    HWND fg = GetForegroundWindow();
+    if (!fg || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon) {
+      cv.covered = true;
+      cv.kind = "d3d-fullscreen";
+    }
   }
   return cv;
 }
@@ -674,6 +702,9 @@ LRESULT CALLBACK WatchProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         OnRawMouse(ri.data.mouse);
       break;  // DefWindowProc must still see WM_INPUT
     }
+    case kMsgRoomMoved:
+      ScheduleRecheck("roomMoved");
+      return 0;
     case WM_DISPLAYCHANGE:
       Emit("{\"type\":\"displayChange\"}");
       ScheduleRecheck("displayChange");
@@ -707,6 +738,7 @@ void WatchThread() {
   // WM_DISPLAYCHANGE and WM_SETTINGCHANGE are broadcasts that reach top-level windows only.
   g_watchHwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0,
                                 nullptr, nullptr, wc.hInstance, nullptr);
+  g_watchPost.store(g_watchHwnd);
   ChangeWindowMessageFilterEx(g_watchHwnd, g_msgTaskbarCreated, MSGFLT_ALLOW, nullptr);
   BOOL wts = WTSRegisterSessionNotification(g_watchHwnd, NOTIFY_FOR_THIS_SESSION);
   HWINEVENTHOOK h1 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, HookProc, 0, 0,

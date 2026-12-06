@@ -162,6 +162,8 @@ export type ReattachDetail =
   | 'parent_lost'
   | 'z_order'
   | 'size_mismatch'
+  /** 261206: right parent and size, but not over the room display (a display change). */
+  | 'moved'
   | 'level_drift'
   | 'window_gone'
   | 'host_crash'
@@ -208,7 +210,9 @@ export function reattachCause(reason: unknown): { cause: ReattachCause; detail: 
             ? 'z_order'
             : parts.includes('size-mismatch')
               ? 'size_mismatch'
-              : 'other';
+              : parts.includes('moved')
+                ? 'moved'
+                : 'other';
   return { cause, detail };
 }
 

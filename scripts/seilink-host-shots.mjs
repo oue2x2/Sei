@@ -79,6 +79,11 @@ const SHOTS = {
   'host-react-line': { kind: 'host', q: `time=day&state=${encodeURIComponent(REACT_STATE)}&line=${encodeURIComponent(LINE_REACT)}` },
   'host-taskbar0-line': { kind: 'host', q: `time=day&taskbar=0&line=${encodeURIComponent(LINE)}`, size: { width: 1000, height: 800 } },
   'movein-light': { kind: 'app', q: 'screen=home&modal=movein&theme=light', act: 'thumb' },
+  // 261206 (T631): the display picker before a launch (fake displays, DEV_FAKE_DISPLAYS).
+  'display-dark': { kind: 'app', q: 'screen=home&modal=display&displays=2&theme=dark', act: 'none' },
+  'display-light': { kind: 'app', q: 'screen=home&modal=display&displays=2&theme=light', act: 'none' },
+  'display3-remembered-dark': { kind: 'app', q: 'screen=home&modal=display&displays=3&remembered=102&theme=dark', act: 'none' },
+  'display3-ru-light': { kind: 'app', q: 'screen=home&modal=display&displays=3&theme=light&lang=ru', act: 'none' },
   'movein-dark': { kind: 'app', q: 'screen=home&modal=movein&theme=dark', act: 'thumb' },
   'movein-swap-dark': { kind: 'app', q: 'screen=home&modal=movein&swap=1&theme=dark', act: 'thumb' },
   'movein-ru-light': { kind: 'app', q: 'screen=home&modal=movein&theme=light&lang=ru', act: 'thumb' },

@@ -14,6 +14,8 @@
  *    dismissed;
  *  - `desktopHint` (product call (261116)): one brief line after WorldLink
  *    opened or updated the desktop, with "Hide windows" (DesktopHint).
+ *  - 261206 (T631): the display picker (DisplayPicker, lib/seilink/
+ *    displayPick.ts) before a launch from the app, with more than one display.
  * All of them are lazy chunks: nothing loads until someone opens SeiLink.
  */
 import React, { Suspense, lazy } from 'react';
@@ -21,12 +23,14 @@ import { movedInId, useSeilinkStore } from '../../lib/stores/useSeilinkStore';
 import { useDataStore } from '../../lib/stores/useDataStore';
 import { revealAndOffer } from '../../lib/seilink/seilinkFlow';
 import { sei } from '../../lib/ipcClient';
+import { answerDisplayPick, useDisplayPickStore } from '../../lib/seilink/displayPick';
 
 const CompanionRoomEditor = lazy(() => import('./CompanionRoomEditor'));
 const MoveInSheet = lazy(() => import('./MoveInSheet'));
 const FirstLinkIntro = lazy(() => import('./intro/FirstLinkIntro'));
 const LiveCard = lazy(() => import('./LiveCard').then((m) => ({ default: m.LiveCard })));
 const DesktopHint = lazy(() => import('./DesktopHint').then((m) => ({ default: m.DesktopHint })));
+const DisplayPicker = lazy(() => import('./DisplayPicker'));
 
 export function SeilinkFlowHost(): React.ReactElement | null {
   const flow = useSeilinkStore((s) => s.flow);
@@ -39,7 +43,8 @@ export function SeilinkFlowHost(): React.ReactElement | null {
   const endLiveHint = useSeilinkStore((s) => s.endLiveHint);
   const desktopHint = useSeilinkStore((s) => s.desktopHint);
   const endDesktopHint = useSeilinkStore((s) => s.endDesktopHint);
-  if (!flow && !intro && !liveHint && !desktopHint) return null;
+  const displayPick = useDisplayPickStore((s) => s.request);
+  if (!flow && !intro && !liveHint && !desktopHint && !displayPick) return null;
   const nameOf = (id: string): string | null => characters.find((c) => c.id === id)?.name ?? null;
   return (
     <Suspense fallback={null}>
@@ -61,6 +66,15 @@ export function SeilinkFlowHost(): React.ReactElement | null {
           openedFrom={flow.openedFrom}
           desktop={flow.desktop === true}
           onClose={closeFlow}
+        />
+      ) : null}
+      {displayPick ? (
+        <DisplayPicker
+          key={displayPick.seq}
+          name={nameOf(displayPick.characterId) ?? ''}
+          choices={displayPick.choices}
+          onPick={(key) => answerDisplayPick(displayPick.seq, key)}
+          onCancel={() => answerDisplayPick(displayPick.seq, null)}
         />
       ) : null}
       {intro ? <FirstLinkIntro key={intro.seq} request={intro} onDone={() => endIntro(intro.seq)} /> : null}

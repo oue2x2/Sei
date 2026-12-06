@@ -33,6 +33,7 @@ import path from 'node:path';
 import { HostSupervisor, type HostChild } from './supervisor';
 import { createLineReader, encodeLine, hostPipePath, isSeilinkHostCountKey, type FromHost, type ToHost } from './protocol';
 import { seilinkHostArgv } from './hostArgs';
+import { roomDisplayForSpawn } from '../roomDisplay';
 import { addonAvailability } from './native';
 import {
   SEILINK_HOST_FPS,
@@ -116,6 +117,10 @@ interface HostFacts {
   gpuStatus: string;
   refresh: string;
   when: string;
+  /** 261206: 'primary' | 'other' | 'unknown' (an older host). */
+  roomDisplay: 'primary' | 'other' | 'unknown';
+  /** 261206 (Windows): the page scales as its display does; null when not read. */
+  dprMatch: boolean | null;
 }
 
 /** Everything the host says, plus 'status' — the CI self-test (selfTest.ts) listens here. */
@@ -164,6 +169,8 @@ interface Session {
   /** Counter values at the last seilink_health (its window is the difference). */
   healthSnap: Map<string, number>;
   facts: HostFacts | null;
+  /** 261206: seilink_display_fallback was sent for this session. */
+  displayFallbackNoted: boolean;
   timers: Array<ReturnType<typeof setTimeout>>;
   /** Why the live host went away, for the next attach (a host_restart re-attach). */
   restartDetail: ReattachDetail | null;
@@ -275,6 +282,8 @@ function factProps(f: HostFacts | null): Record<string, unknown> {
     gpu_status: f.gpuStatus,
     refresh_hz: f.refresh,
     facts_when: f.when,
+    room_display: f.roomDisplay,
+    ...(f.dprMatch !== null ? { dpr_match: f.dprMatch } : {}),
   };
 }
 
@@ -532,6 +541,7 @@ async function openSession(characterId: string, restored: boolean, trigger: Entr
     counters: new Counters(),
     healthSnap: new Map(),
     facts: null,
+    displayFallbackNoted: false,
     timers: [],
     restartDetail: null,
     verifySeen: new Set(),
@@ -646,7 +656,16 @@ async function playsImported(characterId: string): Promise<boolean> {
 function spawnHost(s: Session, n: number): HostChild {
   const userData = path.join(app.getPath('userData'), 'SeiLinkHost');
   mkdirSync(userData, { recursive: true });
-  const hostArgs = seilinkHostArgv({ ipc: s.pipe, userData, test: testMode() });
+  // 261206 (T631): her room's display, read at every spawn (the remembered one, or the primary when it is not connected).
+  let display: number | null = null;
+  try {
+    const r = roomDisplayForSpawn({ restored: s.restored, report: !s.displayFallbackNoted });
+    display = r.display;
+    if (r.fallback) s.displayFallbackNoted = true;
+  } catch {
+    display = null;
+  }
+  const hostArgs = seilinkHostArgv({ ipc: s.pipe, userData, test: testMode(), display });
   // Packaged: the exe IS the app. Dev: electron + the app dir.
   const argv = app.isPackaged ? hostArgs : [app.getAppPath(), ...hostArgs];
   // Dev on Linux runs with --no-sandbox (no setuid chrome-sandbox); the host needs it too.
@@ -834,6 +853,8 @@ function onHostMessage(s: Session, m: FromHost): void {
         gpuStatus: gpuStatusBucket(m.gpu),
         refresh: refreshBucket(m.refreshHz),
         when: m.when === 'first_frame' || m.when === 'gpu_update' || m.when === 'display' ? m.when : 'start',
+        roomDisplay: m.onPrimary === true ? 'primary' : m.onPrimary === false ? 'other' : 'unknown',
+        dprMatch: typeof m.dprMatch === 'boolean' ? m.dprMatch : null,
       };
       break;
     case 'count':
