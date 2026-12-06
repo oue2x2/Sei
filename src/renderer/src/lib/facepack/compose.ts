@@ -257,9 +257,9 @@ export const IRIS_MAX = 0.5;
  * The lids cannot follow the slid iris: at +-0.5 the iris moves 8-9 pack px
  * in an eye about 35 px tall, and the clip's soft lid band drags lash pixels
  * with it (a doubled lash line looking down, a cut iris top looking up).
- * Half that keeps a visible glance without the tearing.
+ * 0.2 (about 3 px) keeps a visible glance with only faint tearing.
  */
-export const IRIS_MAX_Y = 0.25;
+export const IRIS_MAX_Y = 0.2;
 
 /**
  * The grid frame (xi, yi) for the gaze point (x right, y down, the grid's

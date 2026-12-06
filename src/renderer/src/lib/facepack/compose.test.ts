@@ -300,9 +300,10 @@ describe('iris layer (261120)', () => {
   it('caps looks up and down tighter than across (IRIS_MAX_Y: the lids cannot follow a far vertical slide)', () => {
     const lay = compose.irisLayerOf(mk(layer), 'neutral', 'c')!;
     const [e0] = lay.eyes;
-    expect(compose.IRIS_MAX_Y).toBe(0.25);
-    expect(compose.layerOffset(lay, e0, 3, 3)).toEqual([6, 4]);
-    expect(compose.layerOffset(lay, e0, -3, -3)).toEqual([-6, -4]);
+    expect(compose.IRIS_MAX_Y).toBe(0.2);
+    expect(compose.layerOffset(lay, e0, 3, 3)[1]).toBeCloseTo(3.2);
+    expect(compose.layerOffset(lay, e0, 3, 3)[0]).toBe(6);
+    expect(compose.layerOffset(lay, e0, -3, -3)[1]).toBeCloseTo(-3.2);
     expect(compose.layerOffset(lay, e0, 0, 0.1)[1]).toBeCloseTo(1.6);
     // a tighter overall cap still wins on both axes
     expect(compose.layerOffset(lay, e0, 3, 3, 0.125)).toEqual([1.5, 2]);
