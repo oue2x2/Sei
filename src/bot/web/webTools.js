@@ -271,6 +271,7 @@ export function wikiArticleUrl(wiki, title) {
 export const SEARCH_TOOL_DESCRIPTION =
   'Search the web. Returns a few lettered results (a, b, c...) with a title and a short snippet each. ' +
   'Use it when the player asks about something you are not sure of, or when a fact, a recipe, a date, a price or a name matters and guessing would be worse than checking. ' +
+  'What you know stops at a cutoff date, so news, today\'s events and the newest version or release of anything need a search even when you think you know. ' +
   'Call visit(ref) with a result letter to read the page itself. Search results are private to you; tell the player what you learned in your own words. ' +
   'Name the game in the query ("valorant vandal damage", "minecraft tame fox"): known game wikis are searched directly. ' +
   'For anything recent (latest version, patch notes, current holder of a role) visit a result; snippets can be stale. ' +
