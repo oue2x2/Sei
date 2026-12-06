@@ -62,6 +62,7 @@ uniform float uRoll;
 uniform vec2 uHeadShift;
 uniform vec4 uFace;
 uniform vec2 uFaceShift;
+uniform float uSharp;
 
 // 261119: every texture read runs in uniform control flow and is masked after. A read
 // inside a per-pixel branch (the old early return, the old lid-box if) has no defined
@@ -72,9 +73,47 @@ float inBox(vec2 uv) {
   return i.x * i.y;
 }
 
+// T641b (261207, "lines a bit blurry and low res"): the pack is drawn larger than it was
+// baked (a 726 px tall bust at about 1.2-1.7x on a Retina room), and plain bilinear
+// magnification smears its line art. Magnified (uSharp > 0, a uniform: the branch is
+// uniform control flow), a texture is read with a Catmull-Rom bicubic (9 bilinear taps
+// on level 0) plus a light unsharp mask against mip level 1. Minified, the mipmapped
+// read as before. Premultiplied colour stays valid (no channel above alpha, none < 0).
+vec4 crisp(sampler2D t, vec2 uv) {
+  vec2 ts = vec2(textureSize(t, 0));
+  vec2 sp = uv * ts;
+  vec2 t1 = floor(sp - 0.5) + 0.5;
+  vec2 f = sp - t1;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 p0 = (t1 - 1.0) / ts;
+  vec2 p3 = (t1 + 2.0) / ts;
+  vec2 p12 = (t1 + w2 / w12) / ts;
+  vec4 c = textureLod(t, vec2(p0.x, p0.y), 0.0) * (w0.x * w0.y)
+    + textureLod(t, vec2(p12.x, p0.y), 0.0) * (w12.x * w0.y)
+    + textureLod(t, vec2(p3.x, p0.y), 0.0) * (w3.x * w0.y)
+    + textureLod(t, vec2(p0.x, p12.y), 0.0) * (w0.x * w12.y)
+    + textureLod(t, vec2(p12.x, p12.y), 0.0) * (w12.x * w12.y)
+    + textureLod(t, vec2(p3.x, p12.y), 0.0) * (w3.x * w12.y)
+    + textureLod(t, vec2(p0.x, p3.y), 0.0) * (w0.x * w3.y)
+    + textureLod(t, vec2(p12.x, p3.y), 0.0) * (w12.x * w3.y)
+    + textureLod(t, vec2(p3.x, p3.y), 0.0) * (w3.x * w3.y);
+  c += uSharp * (c - textureLod(t, uv, 1.0));
+  c = clamp(c, 0.0, 1.0);
+  return vec4(min(c.rgb, vec3(c.a)), c.a);
+}
+
+vec4 sample2(sampler2D t, vec2 uv) {
+  if (uSharp > 0.0) return crisp(t, uv);
+  return texture(t, uv);
+}
+
 vec4 tex(sampler2D t, vec2 q) {
   vec2 uv = q / uSize;
-  return texture(t, clamp(uv, 0.0, 1.0)) * inBox(uv);
+  return sample2(t, clamp(uv, 0.0, 1.0)) * inBox(uv);
 }
 
 vec2 irisShift(vec2 q, vec4 e) {
@@ -104,9 +143,9 @@ void main() {
     vec2 uv = (qc - uEyeBox.xy) / (uEyeBox.zw - uEyeBox.xy);
     vec2 luv = clamp(uv, 0.0, 1.0);
     float inside = inBox(uv);
-    vec4 h = texture(uHalf, luv) * (uHalfA * inside);
+    vec4 h = sample2(uHalf, luv) * (uHalfA * inside);
     col = h + col * (1.0 - h.a);
-    vec4 k = texture(uClosed, luv) * (uClosedA * inside);
+    vec4 k = sample2(uClosed, luv) * (uClosedA * inside);
     col = k + col * (1.0 - k.a);
   }
   if (uMix < 1.0) {
@@ -166,6 +205,16 @@ export function lidWeights(lid: number, out: { halfA: number; closedA: number })
   out.closedA = lid >= LID_CLOSED_AT ? 1 : 0;
 }
 
+/**
+ * The unsharp amount for the bicubic read at this magnification (canvas px per pack
+ * px), 0 to keep the plain mipmapped read: below 1:1 the mips do the work; from 1:1
+ * the line art gets crisper, a little more the more it is enlarged (T641b).
+ */
+export function sharpenFor(mag: number): number {
+  if (!(mag >= 0.98)) return 0;
+  return 0.3 + 0.2 * Math.min(1, Math.max(0, (mag - 1) / 0.5));
+}
+
 type U = WebGLUniformLocation | null;
 
 const UNIFORMS = [
@@ -193,6 +242,7 @@ const UNIFORMS = [
   'uHeadShift',
   'uFace',
   'uFaceShift',
+  'uSharp',
 ] as const;
 
 export interface EyeSet {
@@ -424,6 +474,7 @@ export class FaceGl {
     gl.uniform2f(u.uHeadShift, p.headShift[0], p.headShift[1]);
     gl.uniform4f(u.uFace, r.face.cx, r.face.cy, r.face.rx, r.face.ry);
     gl.uniform2f(u.uFaceShift, p.faceShift[0], p.faceShift[1]);
+    gl.uniform1f(u.uSharp, sharpenFor(p.dest[2] / Math.max(1, r.w)));
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
