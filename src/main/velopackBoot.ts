@@ -24,9 +24,20 @@
  */
 import { app } from 'electron';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { bundleRequire } from './bundleRequire';
 import { markStartup } from './startupMarks';
 import { isSeilinkHostLaunch } from './seilink/host/hostArgs';
@@ -34,9 +45,11 @@ import { removeLoginValueForUninstall } from './seilink/loginItemUninstall';
 import {
   applyInProgress,
   isUpdaterImage,
+  quietRunLocator,
   RELAUNCH_LEFTOVER_AGE_MS,
   tasklistImage,
   velopackPathsFor,
+  type VelopackLocatorConfig,
   type VelopackPaths,
 } from './velopackFastApply';
 
@@ -80,6 +93,7 @@ export interface VelopackModule {
       onFirstRun(cb: (v: string) => void): unknown;
       onBeforeUninstallFastCallback(cb: (v: string) => void): unknown;
       setAutoApplyOnStartup(autoApply: boolean): unknown;
+      setLocator(locator: VelopackLocatorConfig): unknown;
       run(): void;
     };
   };
@@ -280,6 +294,37 @@ function clearLeftoverRelaunch(file: string): void {
   }
 }
 
+/** The run() locator that skips its no-op package scan (velopackFastApply.ts quietRunLocator), or null. Never throws. */
+function runLocator(): VelopackLocatorConfig | null {
+  const p = velopackPathsFor(process.execPath);
+  if (!p) return null;
+  const list = (dir: string): string[] | null => {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return null;
+    }
+  };
+  try {
+    let manifestXml: string | null = null;
+    try {
+      manifestXml = readFileSync(path.join(p.root, 'current', 'sq.version'), 'utf8');
+    } catch {
+      /* null: the full run() */
+    }
+    return quietRunLocator({
+      execPath: process.execPath,
+      argv: process.argv,
+      manifestXml,
+      rootEntries: list(p.root),
+      packagesEntries: list(p.packagesDir),
+      currentHasUpdateExe: existsSync(path.join(p.root, 'current', 'Update.exe')),
+    });
+  } catch {
+    return null;
+  }
+}
+
 // A SeiLink room host launch (the same exe, --seilink-host) is not an app start: it must never
 // run Velopack's hooks or startup apply (seilink/host/hostArgs.ts).
 if (process.platform === 'win32' && app.isPackaged && !isSeilinkHostLaunch(process.argv)) {
@@ -304,14 +349,38 @@ if (process.platform === 'win32' && app.isPackaged && !isSeilinkHostLaunch(proce
       if (root) removeLoginValueForUninstall(root, velopackLog);
     });
     builder.setAutoApplyOnStartup(false);
+    // 261206 (T639): skip run()'s package scan when it could not apply or
+    // delete anything (velopackFastApply.ts quietRunLocator).
+    const t0 = performance.now();
+    // CI only: SEI_VELOPACK_CI_FULL_RUN=1 keeps the full run() so the harness can time both paths on one runner.
+    const ciFullRun = process.env.SEI_VELOPACK_CI === '1' && process.env.SEI_VELOPACK_CI_FULL_RUN === '1';
+    const locator = ciFullRun ? null : runLocator();
+    if (locator) builder.setLocator(locator);
+    else markStartup('velopack_run_scan');
+    const t1 = performance.now();
     builder.run();
     markStartup('velopack_run');
+    ciMark('velopack-run', {
+      precheck_ms: Math.round(t1 - t0),
+      run_ms: Math.round(performance.now() - t1),
+      scan: !locator,
+    });
     // run() returned, so this is a normal launch (hooks exit inside run()).
     // An UpdateManager only constructs when a Velopack locator exists, i.e.
     // this copy was installed by Velopack's Setup.exe.
     try {
-      new mod.UpdateManager(new mod.FileSource(app.getPath('temp')));
+      const um = new mod.UpdateManager(new mod.FileSource(app.getPath('temp')));
       installed = true;
+      if (process.env.SEI_VELOPACK_CI === '1' && process.env.SEI_VELOPACK_CI_SCAN_PROBE === '1') {
+        // CI only (launch-timing): what the package scan costs on this launch.
+        const s0 = performance.now();
+        try {
+          const pending = um.getUpdatePendingRestart();
+          ciMark('scan-probe', { ms: Math.round(performance.now() - s0), pending: pending?.Version ?? null });
+        } catch (err) {
+          ciMark('scan-probe', { ms: Math.round(performance.now() - s0), error: String(err) });
+        }
+      }
     } catch (err) {
       installed = false;
       loadError = `UpdateManager: ${(err as Error)?.message ?? err}`;
