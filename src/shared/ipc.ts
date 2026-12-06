@@ -1758,6 +1758,43 @@ export type VerifyEmailCodeResult =
   | { ok: false; code: 'invalid_code' | 'rate_limited' | 'network'; message: string };
 
 /**
+ * 261206 email + code login (one flow for sign-up and sign-in). Step 1 asks
+ * for a code with `requestEmailCode`; the address may or may not have an
+ * account, and nothing here says which (T-10-04 enumeration resistance: a new
+ * address and a registered one get the same answer).
+ *
+ * `cooldownSeconds` is how long the renderer keeps "Send a new code" disabled
+ * (Supabase refuses a second email to one address inside smtp_max_frequency,
+ * 60 s). `alreadySent` means a code went to this address moments ago and is
+ * still good, so the panel moves on to the code step without sending another.
+ */
+export type EmailCodeRequestResult =
+  | { ok: true; cooldownSeconds: number; alreadySent: boolean }
+  | {
+      ok: false;
+      code: 'invalid_email' | 'cooldown' | 'rate_limited' | 'network' | 'region_blocked';
+      message: string;
+      retryAfterSeconds?: number;
+    };
+
+/**
+ * Redeeming the code. `needsProfile` means the account is new (it has never
+ * accepted the Terms): main holds the session and signs in only after
+ * `completeEmailSignup` (date of birth + Terms). Otherwise the session is
+ * already live and the auth-state push routes onward.
+ *
+ * Supabase answers a wrong and an expired code the same way; main calls it
+ * `expired_code` only when the code it sent is older than its lifetime.
+ */
+export type EmailLoginVerifyResult =
+  | { ok: true; needsProfile: boolean; isNewUser: boolean }
+  | { ok: false; code: 'invalid_code' | 'expired_code' | 'rate_limited' | 'network'; message: string };
+
+export type EmailSignupCompleteResult =
+  | { ok: true }
+  | { ok: false; code: 'under_13' | 'expired' | 'network'; message: string };
+
+/**
  * Password-reset request result. Neutral by design (T-10-04 enumeration
  * resistance): a valid and an unknown address both return { ok: true }, so the
  * renderer cannot reveal whether an email is registered. `rate_limited` maps the
@@ -3286,6 +3323,14 @@ export interface RendererApi {
    * address is registered. See VerifyEmailCodeResult.
    */
   verifyEmailCode(args: { email: string; code: string }): Promise<VerifyEmailCodeResult>;
+  /** 261206 email + code login, step 1: email a sign-in code (creates the account if new). */
+  requestEmailCode(args: { email: string; resend?: boolean }): Promise<EmailCodeRequestResult>;
+  /** Step 2: redeem the code. See EmailLoginVerifyResult. */
+  verifyEmailLogin(args: { email: string; code: string }): Promise<EmailLoginVerifyResult>;
+  /** Step 3, new accounts only: date of birth (COPPA) + Terms, then sign in. */
+  completeEmailSignup(args: { dobYear: number; dobMonth: number; dobDay: number }): Promise<EmailSignupCompleteResult>;
+  /** The new-account step was abandoned (back / different email / closed): drop the held session. */
+  cancelEmailSignup(): Promise<void>;
   /**
    * Send a password-reset email. Neutral success (anti-enumeration): returns
    * { ok:true } whether or not the address is registered. The email carries a
@@ -4595,6 +4640,11 @@ export const IpcChannel = {
     // recovery; main tries both). Replaced the emailed-link round trip so the
     // inbox can be opened on a different device from the app.
     verifyEmailCode: 'auth:verify-email-code',
+    // 261206 email + code login: request, redeem, finish a new account.
+    emailCodeRequest: 'auth:email-code-request',
+    emailCodeVerify: 'auth:email-code-verify',
+    emailSignupComplete: 'auth:email-signup-complete',
+    emailSignupCancel: 'auth:email-signup-cancel',
     sendPasswordReset: 'auth:send-password-reset',
     updatePassword: 'auth:update-password',
     passwordRecovery: 'auth:password-recovery',

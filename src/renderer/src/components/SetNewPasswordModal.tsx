@@ -6,6 +6,11 @@
  * auth:password-recovery) → App.tsx mounts this modal. The user enters a new
  * password (typed twice) and submits → sei.updatePassword → success.
  *
+ * 261206: the sign-in surfaces moved to email + code login and no longer offer
+ * "Forgot your password?". This modal stays for reset links and recovery
+ * codes already sitting in inboxes (and older app versions' resets), which
+ * still land a recovery session.
+ *
  * The user is already SIGNED IN via the recovery session by the time this
  * mounts. They reached here by deliberately clicking a password-reset link, so
  * the modal is completion-only (260605): there is no "Maybe later" dismiss and

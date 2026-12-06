@@ -5,16 +5,16 @@
  * source contract via grep-style file presence checks plus module-import
  * smoke tests. Mirrors src/renderer/src/screens/ReceiptScreen.test.tsx.
  *
- * Invariants under test:
+ * Invariants under test (261206: email + code login):
  *   1. Module exports an AuthChoiceScreen symbol with prop onChooseLocal.
- *   2. Source embeds the email/password fields inline (no modal scrim).
- *   3. Source surfaces the "Sign In" accent CTA and the official Google button.
+ *   2. Source embeds the email field inline (no modal scrim), and no password.
+ *   3. Source surfaces the Continue CTA, the official Google button and
+ *      "Continue with ChatGPT".
  *   4. Source surfaces the "Continue locally" text link at the bottom.
- *   5. Source toggles between sign-in and sign-up modes with the
- *      "New here? Create an account" affordance.
+ *   5. One flow for sign-in and sign-up: no mode toggle, no forgot-password.
  *   6. Source mounts OAuthInterstitialModal on the Google flow.
- *   7. Source preserves the F-10 DOB triple + ToS checkbox in signup mode.
- *   8. Source preserves the verification-pending "Check your email" branch.
+ *   7. The F-10 DOB triple + ToS checkbox live in the new-account step.
+ *   8. The code step: auto-submit, resend behind a cooldown, change email.
  *   9. CSS module does NOT define a `.scrim` class — the form is embedded,
  *      not a modal.
  */
@@ -33,8 +33,10 @@ const CSS_PATH = resolve(__dirname, 'AuthChoiceScreen.module.css');
 beforeEach(() => {
   (globalThis as unknown as { window: unknown }).window = {
     sei: {
-      signInPassword: async () => ({ ok: true }),
-      signUpPassword: async () => ({ ok: true, requiresVerification: false }),
+      requestEmailCode: async () => ({ ok: true, cooldownSeconds: 60, alreadySent: false }),
+      verifyEmailLogin: async () => ({ ok: true, needsProfile: false, isNewUser: false }),
+      completeEmailSignup: async () => ({ ok: true }),
+      cancelEmailSignup: async () => undefined,
       openExternal: async () => undefined,
     },
     addEventListener: () => undefined,
@@ -51,22 +53,22 @@ describe('AuthChoiceScreen (B2 embedded sign-in)', () => {
     expect(source.includes('onChooseLocal')).toBe(true);
   });
 
-  it('Test 2: embeds the email + password TextFields inline (no SignInModal mount)', () => {
+  it('Test 2: embeds the email TextField inline (no SignInModal mount, no password)', () => {
     const source = readFileSync(TSX_PATH, 'utf-8');
-    // TextField imports come from the local components dir, not via SignInModal.
     expect(source.includes("import { TextField } from '../components/TextField'")).toBe(true);
-    // Inline form, not the modal — must NOT mount SignInModal.
     expect(source.includes('<SignInModal')).toBe(false);
+    expect(source.includes('type="password"')).toBe(false);
+    expect(source.includes('signInPassword')).toBe(false);
+    expect(source.includes('signUpPassword')).toBe(false);
   });
 
-  it('Test 3: surfaces accent Sign In CTA and the official Google sign-in button', () => {
+  it('Test 3: surfaces the Continue CTA, the official Google button and ChatGPT', () => {
     const source = readFileSync(TSX_PATH, 'utf-8');
-    expect(source.includes('Sign In')).toBe(true);
-    // The "Continue with Google" ghost button was replaced by the official
-    // Google-branded button component (dark variant) per Google's guidelines.
+    expect(source.includes("t('Continue')")).toBe(true);
+    expect(source.includes('login.submitEmail()')).toBe(true);
     expect(source.includes('GoogleSignInButton')).toBe(true);
-    expect(source.includes('Sign in with Google')).toBe(true);
-    // Both buttons should be full-width per the mockup.
+    expect(source.includes('label="Continue with Google"')).toBe(true);
+    expect(source.includes('ContinueWithChatGPTButton')).toBe(true);
     expect(source.includes('fullWidth')).toBe(true);
   });
 
@@ -76,10 +78,12 @@ describe('AuthChoiceScreen (B2 embedded sign-in)', () => {
     expect(source.includes('onChooseLocal')).toBe(true);
   });
 
-  it('Test 5: provides the sign-in / sign-up mode toggle', () => {
+  it('Test 5: one flow for sign-in and sign-up (no mode toggle, no forgot link)', () => {
     const source = readFileSync(TSX_PATH, 'utf-8');
-    expect(source.includes('New here? Create an account')).toBe(true);
-    expect(source.includes('Already have an account? Sign in')).toBe(true);
+    expect(source.includes('New here? Create an account')).toBe(false);
+    expect(source.includes('Already have an account? Sign in')).toBe(false);
+    expect(source.includes('Forgot your password?')).toBe(false);
+    expect(source.includes('sendPasswordReset')).toBe(false);
   });
 
   it('Test 6: mounts OAuthInterstitialModal for the Google flow', () => {
@@ -88,33 +92,35 @@ describe('AuthChoiceScreen (B2 embedded sign-in)', () => {
     expect(source.includes('oauthInFlight')).toBe(true);
   });
 
-  it('Test 7: preserves the F-10 DOB triple + ToS checkbox in signup mode', () => {
+  it('Test 7: the F-10 DOB triple + ToS checkbox are the new-account step', () => {
     const source = readFileSync(TSX_PATH, 'utf-8');
-    expect(source.includes('dobYear')).toBe(true);
-    expect(source.includes('dobMonth')).toBe(true);
-    expect(source.includes('dobDay')).toBe(true);
-    expect(source.includes('tosChecked')).toBe(true);
+    expect(source.includes("login.step === 'profile'")).toBe(true);
+    expect(source.includes('<BirthdayAndTerms')).toBe(true);
+    expect(source.includes('disabled={!login.canFinish}')).toBe(true);
+    const parts = readFileSync(resolve(__dirname, '../components/EmailLoginParts.tsx'), 'utf-8');
+    for (const k of ["setDob('year'", "setDob('month'", "setDob('day'", 'setTosChecked']) {
+      expect(parts.includes(k)).toBe(true);
+    }
   });
 
-  it('Test 8: preserves the verification-pending branch, now as a code panel', () => {
+  it('Test 8: the code step auto-submits, resends behind the cooldown, changes email', () => {
     const source = readFileSync(TSX_PATH, 'utf-8');
-    expect(source.includes('codeSentTo')).toBe(true);
+    expect(source.includes("login.step === 'code'")).toBe(true);
     expect(source.includes('Enter your code')).toBe(true);
+    expect(source.includes('onComplete={(v) => void login.verify(v)}')).toBe(true);
+    expect(source.includes('disabled={login.resending || login.cooldownLeft > 0}')).toBe(true);
+    expect(source.includes("t('Use a different email')")).toBe(true);
   });
 
   /**
-   * 260804 — ONE panel for signup, unconfirmed sign-in and forgot-password.
-   * Two panels with different copy would tell an attacker which kind of email
-   * an address received, which is exactly the account-existence signal
-   * alreadyRegisteredResult exists to hide (see authHandlers.verifyEmailCode).
-   * Pinned as source text because the leak is a copy decision, not a behaviour
-   * one, and it would come back as an innocent-looking wording tweak.
+   * The code step is the same for a new and an existing address: copy that
+   * differed would tell anyone typing an address whether it has an account.
    */
-  it('Test 8b: has no separate password-reset panel to distinguish from signup', () => {
+  it('Test 8b: the code step does not distinguish new and existing addresses', () => {
     const source = readFileSync(TSX_PATH, 'utf-8');
-    expect(source.includes('resetSentTo')).toBe(false);
-    expect(source.includes('password reset link')).toBe(false);
-    // The single panel names neither path.
+    const codeStep = source.slice(source.indexOf("login.step === 'code'"), source.indexOf("login.step === 'profile'"));
+    expect(codeStep.includes('isNewUser')).toBe(false);
+    expect(codeStep.includes('new to Sei')).toBe(false);
     expect(source.includes('verification link')).toBe(false);
   });
 
@@ -125,35 +131,15 @@ describe('AuthChoiceScreen (B2 embedded sign-in)', () => {
     expect(css.includes('.localLink')).toBe(true);
   });
 
-  it('Test 10: surfaces a functional forgot-password link (recovery flow shipped)', () => {
-    const source = readFileSync(TSX_PATH, 'utf-8');
-    const css = readFileSync(CSS_PATH, 'utf-8');
-    // The forgot-password affordance is back now that email-based recovery
-    // exists (sei.sendPasswordReset → loopback recovery session →
-    // SetNewPasswordModal). It must be WIRED (onForgot → sendPasswordReset),
-    // not the Phase 10 dead placeholder.
-    expect(source.includes('Forgot your password?')).toBe(true);
-    expect(source.includes('sendPasswordReset')).toBe(true);
-    expect(source.includes('onForgot')).toBe(true);
-    expect(css.includes('.forgotLink')).toBe(true);
-  });
-
-  it('Test 11: a failed password sign-in shows the neutral other-sign-in hint (both surfaces)', () => {
-    const hint = 'Signed up with Google or ChatGPT? Use that button, or reset your password.';
+  it('Test 10: both surfaces share the email login hook and drop the password form', () => {
     const modalPath = resolve(__dirname, '../components/SignInModal.tsx');
     for (const path of [TSX_PATH, modalPath]) {
       const source = readFileSync(path, 'utf-8');
-      expect(source.includes(`t('${hint}')`)).toBe(true);
-      // Keyed to invalid_credentials only: Supabase returns it for a wrong
-      // password and an unknown address alike, so the hint says nothing about
-      // whether the account exists. Network / rate-limit errors get no hint.
-      // The error and the hint key go through the same userFacingError, so the
-      // equality check below still matches.
-      expect(
-        source.includes("setHintFor(res.code === 'invalid_credentials' ? userFacingError(res.message) : null)"),
-      ).toBe(true);
-      expect(source.includes('setError(userFacingError(res.message));')).toBe(true);
-      expect(source.includes("error && mode === 'signin' && error === hintFor")).toBe(true);
+      expect(source.includes('useEmailLogin(')).toBe(true);
+      expect(source.includes('type="password"')).toBe(false);
+      expect(source.includes('Forgot your password?')).toBe(false);
+      expect(source.includes("trackAuthMethod('google'")).toBe(true);
+      expect(source.includes("trackAuthMethod('chatgpt'")).toBe(true);
     }
   });
 });

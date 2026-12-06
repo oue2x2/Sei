@@ -21,6 +21,7 @@
  * timeout. Both functions wrap supabase queries in a 15s AbortController.
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { getClient } from './supabaseClient';
 import { TOS_VERSION, PRIVACY_VERSION } from '../../shared/legalVersions';
 
@@ -108,8 +109,7 @@ export async function isTosAccepted(userId: string): Promise<boolean> {
  * 260610 incident showed the blocking modal trapping an already-accepted
  * user on the duplicate-key error after a transient offline launch.)
  */
-export async function recordAcceptance(userId: string): Promise<void> {
-  const supabase = getClient();
+export async function recordAcceptance(userId: string, supabase: SupabaseClient = getClient()): Promise<void> {
   const controller = new AbortController();
   const handle = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -128,6 +128,36 @@ export async function recordAcceptance(userId: string): Promise<void> {
       if (isDuplicate) return; // already accepted — idempotent success
       throw new Error(`TOS_RECORD_FAILED: ${error.message}`);
     }
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
+ * 261206 email-code login: has this account EVER accepted any Terms version?
+ * An email account that never has is a new account (or one created by a code
+ * request and abandoned before it finished), so it owes the new-account step
+ * (date of birth + Terms) before it is signed in. Takes the client because the
+ * check runs before the session is handed to the singleton (emailCodeLogin.ts).
+ * 'unknown' on any failure; the caller decides how to fail.
+ */
+export async function hasAnyTosAcceptance(
+  userId: string,
+  supabase: SupabaseClient,
+): Promise<'yes' | 'no' | 'unknown'> {
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const { data, error } = await supabase
+      .from('tos_acceptance')
+      .select('user_id')
+      .eq('user_id', userId)
+      .limit(1)
+      .abortSignal(controller.signal);
+    if (error) return 'unknown';
+    return (data ?? []).length > 0 ? 'yes' : 'no';
+  } catch {
+    return 'unknown';
   } finally {
     clearTimeout(handle);
   }

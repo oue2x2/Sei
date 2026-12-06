@@ -44,6 +44,8 @@ describe('step names', () => {
     expect(stepIndex('job')).toBe(stepIndex('attribution') + 1);
     expect(stepFor({ k: 'auth' }, { ...SUB, auth: 'code' })).toBe('auth_code');
     expect(stepFor({ k: 'auth' }, { ...SUB, auth: 'code', needsTos: true })).toBe('auth_tos');
+    // 261206: the email login's new-account step (birthday + Terms) is the consent step.
+    expect(stepFor({ k: 'auth' }, { ...SUB, auth: 'profile' })).toBe('auth_tos');
     expect(stepFor({ k: 'local-setup' }, { ...SUB, local: 'stt' })).toBe('local_stt');
     expect(stepFor({ k: 'setup' }, { ...SUB, setupError: true })).toBe('setup_error');
     expect(stepFor({ k: 'welcome-existing' }, SUB)).toBe('welcome_existing');

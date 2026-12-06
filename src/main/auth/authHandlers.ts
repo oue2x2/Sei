@@ -34,7 +34,7 @@ import { dropSessionLocally, getClient } from './supabaseClient';
 import { LOOPBACK_CALLBACK_URL } from './loopbackCallback';
 import { markRecoveryRequested } from './recoveryFlag';
 import { startGoogleOAuth } from './loopbackPkce';
-import { getCurrentAuthState, noteUserSignOut, transitionToLocal } from './authState';
+import { getCurrentAuthState, noteSignInMethod, noteUserSignOut, transitionToLocal } from './authState';
 import { callEdgeFunction } from './edgeFunctionClient';
 import { buildExport } from './exportBuilder';
 import { getSupabaseUrl, getSupabaseAnonKey } from '../env';
@@ -91,7 +91,7 @@ async function stopBotIfActive(label: string): Promise<void> {
  * CLAUDE.md invariant: every external call has a timeout — pathfinder,
  * Anthropic, Supabase — no exceptions.
  */
-async function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
+export async function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // BL-05: when the timer wins the race, `p` keeps executing in the
   // background. If it later rejects (Supabase 500, ECONNRESET) the rejection
@@ -202,7 +202,7 @@ async function alreadyRegisteredResult(email: string): Promise<SignUpResult> {
  * 8s timeout (shorter than the 15s Supabase-call wrap) so a slow guard adds at
  * most a brief delay before failing open.
  */
-async function callSignupGuard(): Promise<{ rateLimited: boolean; retryAfterSeconds?: number }> {
+export async function callSignupGuard(): Promise<{ rateLimited: boolean; retryAfterSeconds?: number }> {
   let url: string;
   let anon: string;
   try {
@@ -350,7 +350,7 @@ function classifySignUpError(message: string): SignUpResult {
  * usually shows the popup before a submit ever reaches here; this is the
  * authoritative backstop.
  */
-async function isCloudAuthRegionBlocked(): Promise<boolean> {
+export async function isCloudAuthRegionBlocked(): Promise<boolean> {
   try {
     // Lazy import matches the ipc.ts convention (cycle-safe at module init)
     // and keeps tests free to vi.mock '../regionDetect'.
@@ -361,6 +361,25 @@ async function isCloudAuthRegionBlocked(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * F-10 COPPA age check, from a self-attested date of birth against wall-clock
+ * today. Shared by the password signup and the email-code new-account step
+ * (emailCodeLogin.ts). The DOB itself is never logged or persisted.
+ */
+export function isUnder13(dobYear: number, dobMonth: number, dobDay: number, today = new Date()): boolean {
+  const todayYear = today.getFullYear();
+  const todayMonth = today.getMonth() + 1; // getMonth() is 0-indexed
+  const todayDay = today.getDate();
+  let age = todayYear - dobYear;
+  if (todayMonth < dobMonth || (todayMonth === dobMonth && todayDay < dobDay)) {
+    age -= 1;
+  }
+  return age < 13;
+}
+
+/** The COPPA refusal copy (a dictionary key in every UI language). */
+export const UNDER_13_COPY = 'Sorry, Sei accounts require you to be at least 13 years old. (COPPA compliance.)';
 
 // Internal shape we receive from Supabase auth methods we care about. Kept
 // loose-typed so the timeout-fallback object validates without importing
@@ -491,19 +510,11 @@ export async function signUpWithPassword(args: {
   // sent to Supabase at all (Supabase would otherwise enqueue a verification
   // email which we'd then strand).
   {
-    const today = new Date();
-    const todayYear = today.getFullYear();
-    const todayMonth = today.getMonth() + 1; // getMonth() is 0-indexed
-    const todayDay = today.getDate();
-    let age = todayYear - args.dobYear;
-    if (todayMonth < args.dobMonth || (todayMonth === args.dobMonth && todayDay < args.dobDay)) {
-      age -= 1;
-    }
-    if (age < 13) {
+    if (isUnder13(args.dobYear, args.dobMonth, args.dobDay)) {
       return {
         ok: false,
         code: 'under_13',
-        message: 'Sorry, Sei accounts require you to be at least 13 years old. (COPPA compliance.)',
+        message: UNDER_13_COPY,
       };
     }
   }
@@ -658,6 +669,8 @@ export async function signInWithGoogle(): Promise<OAuthResult> {
   }
   const controller = new AbortController();
   oauthController = controller;
+  // 261206: label the sign-in this starts (`signed_in` method prop).
+  noteSignInMethod('google');
   try {
     return await startGoogleOAuth({ timeoutMs: 60_000, abortSignal: controller.signal });
   } finally {

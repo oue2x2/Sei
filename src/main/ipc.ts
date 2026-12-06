@@ -363,6 +363,24 @@ const VerifyEmailCodeSchema = z.object({
   email: z.string().email(),
   code: z.string().min(4).max(16),
 });
+/**
+ * 261206 email + code login. The address is validated in main (a malformed one
+ * comes back as an `invalid_email` result the panel can show, not an IPC
+ * throw). The code is a range for the same reason as VerifyEmailCodeSchema.
+ */
+const EmailCodeRequestSchema = z.object({
+  email: z.string().max(320),
+  resend: z.boolean().optional(),
+});
+const EmailLoginVerifySchema = z.object({
+  email: z.string().max(320),
+  code: z.string().min(1).max(32),
+});
+const EmailSignupCompleteSchema = z.object({
+  dobYear: z.number().int().min(1900).max(new Date().getFullYear()),
+  dobMonth: z.number().int().min(1).max(12),
+  dobDay: z.number().int().min(1).max(31),
+});
 // Mirrors the signup password floor (8 chars) so a reset can't set a password
 // weaker than signup would allow. Supabase enforces its own minimum too.
 const UpdatePasswordSchema = z.object({
@@ -4052,6 +4070,26 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const args = VerifyEmailCodeSchema.parse(argsRaw);
     const { verifyEmailCode } = await import('./auth/authHandlers');
     return await verifyEmailCode(args);
+  });
+  // 261206 email + code login (emailCodeLogin.ts).
+  ipcMain.handle(IpcChannel.auth.emailCodeRequest, async (_e, argsRaw: unknown) => {
+    const args = EmailCodeRequestSchema.parse(argsRaw);
+    const { requestEmailCode } = await import('./auth/emailCodeLogin');
+    return await requestEmailCode(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailCodeVerify, async (_e, argsRaw: unknown) => {
+    const args = EmailLoginVerifySchema.parse(argsRaw);
+    const { verifyEmailLogin } = await import('./auth/emailCodeLogin');
+    return await verifyEmailLogin(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailSignupComplete, async (_e, argsRaw: unknown) => {
+    const args = EmailSignupCompleteSchema.parse(argsRaw);
+    const { completeEmailSignup } = await import('./auth/emailCodeLogin');
+    return await completeEmailSignup(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailSignupCancel, async () => {
+    const { cancelEmailSignup } = await import('./auth/emailCodeLogin');
+    cancelEmailSignup();
   });
   ipcMain.handle(IpcChannel.auth.sendPasswordReset, async (_e, argsRaw: unknown) => {
     const args = SendPasswordResetSchema.parse(argsRaw);

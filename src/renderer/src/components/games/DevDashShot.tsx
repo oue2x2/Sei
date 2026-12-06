@@ -20,7 +20,7 @@
  *     http://localhost:5173/?dashshot=voicekey&part=settings|picker&backend=cloud|local&key=1  the ElevenLabs key
  *                                              field and the picker's add-your-key line (DevVoiceKeyShot, 261020);
  *                                              &backend=local&tts=fish&fishkey=1 shows the Fish Audio rows (261103)
- *     http://localhost:5173/?dashshot=onboard  the first-run Sui scene from the top (261012); every
+ *     http://localhost:5173/?dashshot=onboard  the first-run Sui scene from the top (261012; &signin=1 opens on the sign-in panel); every
  *                                              sei.track call is kept on window.__seiDevTrack
  *     http://localhost:5173/?dashshot=chatlaunch&game=minecraft|dontstarve|stardew  a launch panel inside the real ChatScreen
  *                                                  (&ready=1 set up, &pack=missing the pack card, &fs=1 in-app fullscreen)
@@ -288,7 +288,12 @@ export function DevDashShot({ which }: { which: string }): React.ReactElement {
   if (which === 'art') return <DevArtShot />;
   // ?dashshot=onboard (261012): the first-run scene, for the intro's stage
   // gates (watchdog, skip, reduced motion). onComplete goes nowhere.
-  if (which === 'onboard') return <OnboardApp onComplete={() => undefined} />;
+  // &signin=1 (261206): open straight on the sign-in panel (the boot
+  // sign-in variant), for the auth panel's screenshots.
+  if (which === 'onboard') {
+    const signin = new URLSearchParams(window.location.search).get('signin') === '1';
+    return <OnboardApp onComplete={() => undefined} startAtSignIn={signin} />;
+  }
   // ?dashshot=authchoice|signinmodal (261023): the sign-in surfaces with
   // "Continue with ChatGPT" (stubs in devHarnessStubs.ts).
   if (which === 'authchoice') return <AuthChoiceScreen onChooseLocal={() => undefined} />;

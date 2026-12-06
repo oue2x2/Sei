@@ -41,7 +41,8 @@ import { readAuthSnapshot } from '../lib/authBoot';
 import { createSignInScopeGate, type SignInScopeGate } from '../lib/signInScopeGate';
 import { useAuthStore } from '../lib/stores/useAuthStore';
 import { t, useT, uiLanguage } from '../lib/i18n';
-import { useEmailCode } from '../lib/useEmailCode';
+import { useEmailLogin, trackAuthMethod } from '../lib/useEmailLogin';
+import { BirthdayAndTerms, resendLabel } from '../components/EmailLoginParts';
 import { useChatgptLogin, chatgptCodeReasonCopy } from '../lib/useChatgptLogin';
 import { CodeInput } from '../components/CodeInput';
 import { OnboardScene, type SceneInstant, type SuiPose } from './OnboardScene';
@@ -1473,8 +1474,6 @@ function LineControls(props: LineControlsProps): React.ReactElement | null {
 
 /* ── Auth panel ──────────────────────────────────────────────────────────── */
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 /** Google's four-color G, per their sign-in branding assets. */
 function GoogleG(): React.ReactElement {
   return (
@@ -1518,27 +1517,16 @@ function AuthPanel(props: {
 }): React.ReactElement {
   const { mode, needsTos } = props;
   const tt = useT();
-  // New users create an account; returning users sign in. Both can toggle.
-  const [signup, setSignup] = useState(mode === 'new');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const now = new Date();
-  const [dobYear, setDobYear] = useState(0);
-  const [dobMonth, setDobMonth] = useState(0);
-  const [dobDay, setDobDay] = useState(0);
-  const [tosChecked, setTosChecked] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   /**
-   * 260804 — address the emailed code went to, and the flag that swaps this
-   * panel for the code entry. ONE panel covers signup, a sign-in against an
-   * unconfirmed address, and forgot-password: the copy names none of them, so
-   * it cannot reveal whether the address was already registered. Redemption
-   * lands the session (or, for a recovery code, opens SetNewPasswordModal via
-   * main's push) and OnboardApp proceeds from the auth push exactly as before.
+   * 261206: email + code login, one field at a time. Sign-in and sign-up are
+   * the same flow (an unknown address gets an account, plus the birthday and
+   * Terms step), so the panel no longer has a password, a mode toggle or a
+   * "Forgot password?". The session lands via the auth push and OnboardApp
+   * proceeds from there. Intent is reported as 'signin': whether the account
+   * is new is decided from its age and profile, exactly as before.
    */
-  const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
-  const codeState = useEmailCode(codeSentTo);
+  const { onIntent } = props;
+  const login = useEmailLogin({ surface: 'onboarding', onStart: () => onIntent('signin') });
   const [oauth, setOauth] = useState(false);
   // 261023: "Continue with ChatGPT" account sign-in. The session lands via the
   // auth push and OnboardApp proceeds from there, exactly as after Google.
@@ -1556,17 +1544,22 @@ function AuthPanel(props: {
     onSubStep?.(
       regionBlocked
         ? 'region_blocked'
-        : codeSentTo !== null || gptCode
+        : login.step === 'code' || gptCode
           ? 'code'
-          : oauth || gpt.phase === 'browser'
-            ? 'oauth_wait'
-            : 'form',
+          : login.step === 'profile'
+            ? 'profile'
+            : oauth || gpt.phase === 'browser'
+              ? 'oauth_wait'
+              : 'form',
     );
-  }, [onSubStep, regionBlocked, codeSentTo, oauth, gptCode, gpt.phase]);
+  }, [onSubStep, regionBlocked, login.step, oauth, gptCode, gpt.phase]);
   // "Continue with ChatGPT" mints a Sei cloud session, so main gates it.
   useEffect(() => {
     if (gpt.failure === 'region_blocked') setRegionBlocked(true);
   }, [gpt.failure]);
+  useEffect(() => {
+    if (login.regionBlocked) setRegionBlocked(true);
+  }, [login.regionBlocked]);
   useEffect(() => {
     let cancelled = false;
     sei.regionStatus().then(
@@ -1588,64 +1581,13 @@ function AuthPanel(props: {
     sei.regionStatus().then(
       (s) => {
         setRegionChecking(false);
-        if (!s.blocked) setRegionBlocked(false);
+        if (!s.blocked) {
+          setRegionBlocked(false);
+          login.clearRegionBlocked();
+        }
       },
       () => setRegionChecking(false),
     );
-  };
-
-  const years = useMemo(() => {
-    const y = now.getFullYear();
-    return Array.from({ length: 100 }, (_, i) => y - i);
-  }, [now]);
-
-  const canSubmit =
-    email.trim() !== '' &&
-    password !== '' &&
-    !submitting &&
-    (!signup || (dobYear > 0 && dobMonth > 0 && dobDay > 0 && tosChecked));
-
-  const submit = async (): Promise<void> => {
-    if (!canSubmit) return;
-    setError(null);
-    setSubmitting(true);
-    props.onIntent(signup ? 'signup' : 'signin');
-    try {
-      if (signup) {
-        const res = await sei.signUpPassword({
-          email: email.trim(),
-          password,
-          dobYear,
-          dobMonth,
-          dobDay,
-        });
-        if (!res.ok) {
-          // W7: main refused on region; swap to the blocking panel (its copy
-          // is translated locally) instead of the inline error line.
-          if (res.code === 'region_blocked') setRegionBlocked(true);
-          else setError(userFacingError(res.message));
-        } else if (res.requiresVerification) setCodeSentTo(email.trim());
-        // A session lands via the auth push; OnboardApp proceeds from there.
-      } else {
-        const res = await sei.signInPassword({ email: email.trim(), password });
-        if (!res.ok) {
-          if (res.code === 'region_blocked') setRegionBlocked(true);
-          // A wrong password and a nonexistent account are the same error
-          // from the server. On the returning panel, say the second one
-          // out loud and name the way out (260916).
-          else if (res.code === 'invalid_credentials' && mode === 'returning' && props.onStartFresh)
-            setError(`${userFacingError(res.message)} ${t('No account with that email yet? Press "I\'m new here" below.')}`);
-          else setError(userFacingError(res.message));
-        }
-        // Right password, address never confirmed. Main has already sent a
-        // fresh code (260804); show the panel rather than sitting on the form.
-        else if (res.needsVerification) setCodeSentTo(email.trim());
-      }
-    } catch (err) {
-      setError(userFacingError(err, t('Something went wrong.')));
-    } finally {
-      setSubmitting(false);
-    }
   };
 
   if (needsTos) {
@@ -1711,67 +1653,84 @@ function AuthPanel(props: {
     );
   }
 
-  const forgotPassword = async (): Promise<void> => {
-    if (!email.trim()) {
-      setError(t('Enter your email above first.'));
-      return;
-    }
-    setError(null);
-    try {
-      const res = await sei.sendPasswordReset({ email: email.trim() });
-      // Neutral success routes to the SAME code panel a signup lands on.
-      if (res.ok) setCodeSentTo(email.trim());
-      else setError(userFacingError(res.message));
-    } catch {
-      setError(t("Couldn't send the code. Try again in a moment."));
-    }
-  };
-
-  if (codeSentTo !== null) {
+  // 261206 code step. The copy is the same for a new and an existing
+  // address, so it says nothing about whether the address has an account.
+  if (login.step === 'code') {
     return (
       <div className={styles.panel}>
         <p className={styles.panelText}>
-          {tt('Enter the 6-digit code we emailed you. Check spam if it is not there.')}
+          {tt('We sent a 6-digit code to {email}. Check spam if it is not there.', { email: login.email.trim() })}
         </p>
         <CodeInput
-          value={codeState.code}
-          onChange={codeState.setCode}
-          onComplete={(v) => void codeState.submit(v)}
-          disabled={codeState.submitting}
-          invalid={!!codeState.error}
+          value={login.code}
+          onChange={login.setCode}
+          onComplete={(v) => void login.verify(v)}
+          disabled={login.verifying}
+          invalid={!!login.error}
           autoFocus
           rowClassName={styles.codeRow}
           cellClassName={styles.codeCell}
           aria-label={tt('Verification code')}
         />
-        {codeState.error ? (
+        {login.error ? (
           <p className={styles.panelError} role="alert">
-            {codeState.error}
+            {login.error}
           </p>
         ) : null}
         <button
           className={`${styles.pill} ${styles.pillWide}`}
-          disabled={codeState.submitting || codeState.code.length === 0}
-          onClick={() => void codeState.submit()}
+          disabled={login.verifying || login.code.length === 0}
+          onClick={() => void login.verify()}
         >
-          {codeState.submitting ? tt('Checking...') : tt('Verify')}
+          {login.verifying ? tt('Checking...') : tt('Verify')}
         </button>
         <button
           className={styles.quietLink}
-          disabled={codeState.resending}
-          onClick={() => void codeState.resend()}
+          disabled={login.resending || login.cooldownLeft > 0}
+          onClick={() => void login.resend()}
         >
-          {codeState.resending ? tt('Sending...') : tt('Send a new code')}
+          {resendLabel(login, tt, '...')}
         </button>
-        {codeState.note ? <p className={styles.panelNote}>{codeState.note}</p> : null}
-        <button
-          className={styles.quietLink}
-          onClick={() => {
-            codeState.reset();
-            setCodeSentTo(null);
+        {login.note ? <p className={styles.panelNote}>{login.note}</p> : null}
+        <button className={styles.quietLink} disabled={login.verifying} onClick={login.changeEmail}>
+          {tt('Use a different email')}
+        </button>
+      </div>
+    );
+  }
+
+  // 261206 new-account step: birthday (COPPA) + Terms for an address with no
+  // Sei account. Main holds the session until it is done.
+  if (login.step === 'profile') {
+    return (
+      <div className={styles.panel}>
+        <p className={styles.panelText}>
+          {tt('{email} is new to Sei. One more step and you are in.', { email: login.email.trim() })}
+        </p>
+        <BirthdayAndTerms
+          login={login}
+          classes={{
+            label: styles.panelNote,
+            dobRow: styles.dobRow,
+            dobSelect: styles.fieldSelect,
+            tosRow: styles.tosRow,
+            link: styles.panelLink,
           }}
+        />
+        {login.error ? (
+          <p className={styles.panelError} role="alert">
+            {login.error}
+          </p>
+        ) : null}
+        <button
+          className={`${styles.pill} ${styles.pillWide}`}
+          disabled={!login.canFinish}
+          onClick={() => void login.finish()}
         >
-          {tt('Back')}
+          {login.finishing ? tt('Creating account...') : tt('Create account')}
+        </button>
+        <button className={styles.quietLink} disabled={login.finishing} onClick={login.changeEmail}>
+          {tt('Use a different email')}
         </button>
       </div>
     );
@@ -1841,131 +1800,33 @@ function AuthPanel(props: {
       <input
         className={styles.field}
         type="email"
-        value={email}
+        value={login.email}
         placeholder={tt('Email')}
         autoFocus
-        onChange={(e) => setEmail(e.target.value)}
+        onChange={(e) => login.setEmail(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Enter') void login.submitEmail();
+        }}
         aria-label={tt('Email')}
       />
-      <input
-        className={styles.field}
-        type="password"
-        value={password}
-        placeholder={tt('Password')}
-        onChange={(e) => setPassword(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') void submit();
-        }}
-        aria-label={tt('Password')}
-      />
-      {!signup ? (
-        <button
-          className={styles.quietLink}
-          disabled={submitting}
-          onClick={() => void forgotPassword()}
-        >
-          {tt('Forgot password?')}
-        </button>
-      ) : null}
-      {signup ? (
-        <>
-          <div className={styles.dobRow} aria-label={tt('Birthday')}>
-            <select
-              className={styles.fieldSelect}
-              value={dobMonth}
-              onChange={(e) => setDobMonth(Number(e.target.value))}
-              aria-label={tt('Birth month')}
-            >
-              <option value={0}>{tt('Month')}</option>
-              {MONTHS.map((m, i) => (
-                <option key={m} value={i + 1}>
-                  {tt(m)}
-                </option>
-              ))}
-            </select>
-            <select
-              className={styles.fieldSelect}
-              value={dobDay}
-              onChange={(e) => setDobDay(Number(e.target.value))}
-              aria-label={tt('Birth day')}
-            >
-              <option value={0}>{tt('Day')}</option>
-              {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-            <select
-              className={styles.fieldSelect}
-              value={dobYear}
-              onChange={(e) => setDobYear(Number(e.target.value))}
-              aria-label={tt('Birth year')}
-            >
-              <option value={0}>{tt('Year')}</option>
-              {years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label className={styles.tosRow}>
-            <input
-              type="checkbox"
-              checked={tosChecked}
-              onChange={(e) => setTosChecked(e.target.checked)}
-            />
-            <span>
-              {fmtNodes(tt('I agree to the {terms} and {privacy}'), {
-                terms: (
-                  <a
-                    className={styles.panelLink}
-                    href="#tos"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      void sei.openExternal('https://sei.gg/terms.html');
-                    }}
-                  >
-                    {tt('Terms')}
-                  </a>
-                ),
-                privacy: (
-                  <a
-                    className={styles.panelLink}
-                    href="#privacy"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      void sei.openExternal('https://sei.gg/privacy.html');
-                    }}
-                  >
-                    {tt('Privacy Policy')}
-                  </a>
-                ),
-              })}
-            </span>
-          </label>
-        </>
-      ) : null}
-      {error ? (
+      {login.error ? (
         <p className={styles.panelError} role="alert">
-          {error}
+          {login.error}
         </p>
       ) : null}
-      <button className={`${styles.pill} ${styles.pillWide}`} disabled={!canSubmit} onClick={() => void submit()}>
-        {signup
-          ? submitting
-            ? tt('Creating account...')
-            : tt('Create account')
-          : submitting
-            ? tt('Signing in...')
-            : tt('Sign in')}
+      <button
+        className={`${styles.pill} ${styles.pillWide}`}
+        disabled={login.sending || !login.email.trim() || gpt.phase !== 'idle'}
+        onClick={() => void login.submitEmail()}
+      >
+        {login.sending ? tt('Sending...') : tt('Continue')}
       </button>
       <button
         className={styles.googleBtn}
-        disabled={submitting}
+        disabled={login.busy}
         onClick={() => {
-          setError(null);
+          trackAuthMethod('google', 'onboarding');
           props.onIntent('oauth');
           setOauth(true);
         }}
@@ -1976,9 +1837,9 @@ function AuthPanel(props: {
       <ContinueWithChatGPTButton
         format="black"
         fullWidth
-        disabled={submitting}
+        disabled={login.busy}
         onClick={() => {
-          setError(null);
+          trackAuthMethod('chatgpt', 'onboarding');
           props.onIntent('oauth');
           void gpt.start();
         }}
@@ -1988,11 +1849,7 @@ function AuthPanel(props: {
           {gpt.error}
         </p>
       ) : null}
-      {mode === 'new' ? (
-        <button className={styles.quietLink} onClick={() => setSignup((s) => !s)}>
-          {signup ? tt('I already have an account') : tt('New here? Create an account')}
-        </button>
-      ) : props.onStartFresh ? (
+      {mode === 'returning' && props.onStartFresh ? (
         <button className={styles.quietLink} onClick={props.onStartFresh}>
           {tt("I'm new here")}
         </button>
