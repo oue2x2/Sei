@@ -28,6 +28,10 @@
 #   session-end        Windows ends the session (WM_QUERYENDSESSION and
 #                      WM_ENDSESSION sent to Sei's windows): the quit does not
 #                      start an apply, and the next launch applies
+#   launch-timing      no update: VelopackApp.run() timed with and without its
+#                      package scan (warm and cold file cache), the first-run
+#                      and restarted callbacks, and a pending package that must
+#                      keep the scan (261206, T639)
 #
 # Self-repair (velopackRepair.ts, 261120): the updater is broken on purpose and
 # Sei must reinstall itself from setup.win.json's full Setup, end on the
@@ -1071,6 +1075,133 @@ switch -Regex ($Scenario) {
     if (-not $i -or $i.last -ne 'apply-no-effect' -or $i.streak -lt 3) { Fail "repair was not due on apply-no-effect x3: $($i | ConvertTo-Json -Compress)" }
     Assert-Repaired $t0
     Stop-Rec $rec
+  }
+
+  '^launch-timing$' {
+    # 261206 (T639): what VelopackApp.run() costs on a normal launch, with its
+    # package scan (SEI_VELOPACK_CI_FULL_RUN=1, the pre-T639 path) and without
+    # it (quietRunLocator), on the same runner, warm and with the standby file
+    # cache purged; then with a pending newer package, where the scan must stay.
+    Prepare 'none'
+    Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class SeiCiCache {
+  [StructLayout(LayoutKind.Sequential)] struct LUID { public uint Low; public int High; }
+  [StructLayout(LayoutKind.Sequential)] struct TP { public int Count; public LUID Luid; public int Attr; }
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr h, int acc, out IntPtr tok);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool LookupPrivilegeValue(string s, string n, out LUID l);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool dis, ref TP n, int len, IntPtr p, IntPtr r);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int cls, ref int info, int len);
+  // Flushes the modified page list, then purges the standby list (the file cache).
+  public static int Purge() {
+    IntPtr tok; if (!OpenProcessToken(GetCurrentProcess(), 0x28, out tok)) return -1;
+    TP tp = new TP(); tp.Count = 1; tp.Attr = 2;
+    if (!LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out tp.Luid)) return -2;
+    AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+    int flush = 3; NtSetSystemInformation(80, ref flush, 4);
+    int purge = 4; return NtSetSystemInformation(80, ref purge, 4);
+  }
+}
+'@
+    $pkgDir = Join-Path $root 'packages'
+    $rows = [System.Collections.Generic.List[object]]::new()
+    function Time-Launch([string]$phase, [switch]$FullRun, [switch]$Cold, [switch]$Probe, [hashtable]$ExtraEnv = @{}) {
+      Stop-Sei
+      # Each launch here is force-killed: without this the boot guard counts
+      # them as failed starts and the third one opens in safe mode.
+      Remove-Item (Join-Path $userData 'boot-state.json') -Force -ErrorAction SilentlyContinue
+      $env:SEI_VELOPACK_CI_FULL_RUN = if ($FullRun) { '1' } else { '' }
+      # The probe repeats the scan before the window (CI only), so only launches that ask for it pay.
+      $env:SEI_VELOPACK_CI_SCAN_PROBE = if ($Probe) { '1' } else { '' }
+      foreach ($k in $ExtraEnv.Keys) { Set-Item "env:$k" $ExtraEnv[$k] }
+      $purge = $null
+      if ($Cold) { $purge = [SeiCiCache]::Purge(); Start-Sleep -Seconds 2 }
+      $t0 = Now
+      $p = Start-Sei
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      while ($sw.Elapsed.TotalSeconds -lt 90 -and -not (PidMark 'window-loaded' $p.Id $isApp)) { Start-Sleep -Milliseconds 100 }
+      foreach ($k in $ExtraEnv.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+      $run = PidMark 'velopack-run' $p.Id
+      $probeMark = PidMark 'scan-probe' $p.Id
+      $boot = PidMark 'boot' $p.Id
+      $loaded = PidMark 'window-loaded' $p.Id $isApp
+      $row = [ordered]@{
+        phase = $phase; full_run = [bool]$FullRun; cold = [bool]$Cold; purge = $purge
+        scan = if ($run) { $run.scan } else { $null }
+        precheck_ms = if ($run) { $run.precheck_ms } else { $null }
+        run_ms = if ($run) { $run.run_ms } else { $null }
+        probe_ms = if ($probeMark) { $probeMark.ms } else { $null }
+        probe_pending = if ($probeMark) { $probeMark.pending } else { $null }
+        boot_ms = if ($boot) { $boot.t - $t0 } else { $null }
+        loaded_ms = if ($loaded) { $loaded.t - $t0 } else { $null }
+        installed = if ($boot) { $boot.velopackInstalled } else { $null }
+        first_run = if ($boot) { $boot.firstRunVersion } else { $null }
+        restarted = if ($boot) { $boot.restartedVersion } else { $null }
+      }
+      Write-Host ("LAUNCH " + ($row | ConvertTo-Json -Compress))
+      $rows.Add([pscustomobject]$row)
+      if (-not $loaded) { Fail "$phase launch never loaded its window" }
+      if (-not $run) { Fail "$phase launch has no velopack-run mark" }
+      if ($boot -and -not $boot.velopackInstalled) { Fail "$phase launch did not see the Velopack install" }
+      Stop-Sei
+      [pscustomobject]$row
+    }
+
+    Layout 'only the installed package'
+    $own = @(Get-ChildItem $pkgDir -Filter '*-full.nupkg' | ForEach-Object Name)
+    $results.own_packages = $own
+    # The installed copy's first launch by the user (Setup already started and closed one).
+    Time-Launch 'warmup' | Out-Null
+    # What the scan costs where run() no longer does it.
+    Time-Launch 'own-probe' -Probe | Out-Null
+    for ($i = 0; $i -lt 4; $i++) {
+      Time-Launch 'own' -FullRun | Out-Null
+      Time-Launch 'own' | Out-Null
+    }
+    for ($i = 0; $i -lt 3; $i++) {
+      Time-Launch 'own-cold' -FullRun -Cold | Out-Null
+      Time-Launch 'own-cold' -Cold | Out-Null
+    }
+    # The first-run and restarted callbacks still fire without the scan.
+    $fr = Time-Launch 'own-firstrun' -ExtraEnv @{ VELOPACK_FIRSTRUN = 'true' }
+    if ($fr.first_run -ne $From) { Fail "VELOPACK_FIRSTRUN launch did not report first run ($($fr.first_run))" }
+    $rs = Time-Launch 'own-restarted' -ExtraEnv @{ VELOPACK_RESTART = 'true' }
+    if ($rs.restarted -ne $From) { Fail "VELOPACK_RESTART launch did not report restarted ($($rs.restarted))" }
+    foreach ($r in $rows) {
+      $quiet = -not $r.full_run -and $r.phase -like 'own*'
+      if ($quiet -and $r.scan -ne $false) { Fail "$($r.phase): the scan was not skipped with only the installed package there" }
+      if ($r.full_run -and $r.scan -ne $true) { Fail "$($r.phase): SEI_VELOPACK_CI_FULL_RUN did not keep the scan" }
+    }
+    $ownAfter = @(Get-ChildItem $pkgDir -Filter '*-full.nupkg' | ForEach-Object Name) -join ','
+    if ($ownAfter -ne ($own -join ',')) { Fail "the installed package changed: $ownAfter" }
+
+    # A downloaded update waits in packages\: run() must still scan (and keep it).
+    $pending = Join-Path $pkgDir (Split-Path $script:fullPkg -Leaf)
+    Copy-Item $script:fullPkg $pending
+    Layout 'pending package added'
+    for ($i = 0; $i -lt 2; $i++) {
+      $r = Time-Launch 'pending' -Probe
+      if ($r.scan -ne $true) { Fail 'pending: the scan was skipped with a newer package there' }
+      if ($r.probe_pending -ne $Target) { Fail "pending: Velopack did not see $Target pending ($($r.probe_pending))" }
+    }
+    if (-not (Test-Path $pending)) { Fail 'the pending package was deleted' }
+    Remove-Item $pending -Force
+
+    $results.launches = @($rows)
+    $summary = [ordered]@{}
+    foreach ($g in ($rows | Where-Object { $_.phase -in 'own', 'own-cold', 'pending' } | Group-Object phase, full_run)) {
+      $runs = @($g.Group | ForEach-Object run_ms | Sort-Object)
+      $loads = @($g.Group | ForEach-Object loaded_ms | Sort-Object)
+      $summary[$g.Name] = [ordered]@{
+        n = $runs.Count
+        run_ms = $runs -join ','
+        run_median = $runs[[math]::Floor(($runs.Count - 1) / 2)]
+        loaded_median = $loads[[math]::Floor(($loads.Count - 1) / 2)]
+      }
+    }
+    $results.timing = $summary
+    Write-Host ("TIMING " + ($summary | ConvertTo-Json -Compress -Depth 4))
   }
 
   default { throw "unknown scenario $Scenario" }

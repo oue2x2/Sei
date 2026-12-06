@@ -25,7 +25,16 @@ export type StartupPhase =
    * native addon. From entry_graph_loaded is that load.
    */
   | 'velopack_loaded'
-  /** 261204 (T623), packaged Windows only: VelopackApp.run() returned (hooks, locator). */
+  /**
+   * 261206 (T639), packaged Windows only: VelopackApp.run() was left its
+   * package scan (it opens every *-full.nupkg in packages\, 1-3 s on slow
+   * launches), stamped just before run(). Absent when every full package there
+   * is the running version's, so the scan could do nothing and is pointed at
+   * an empty folder (the usual launch). From velopack_loaded is the cheap
+   * folder check that decides.
+   */
+  | 'velopack_run_scan'
+  /** 261204 (T623), packaged Windows only: VelopackApp.run() returned (hooks, locator, package scan). */
   | 'velopack_run'
   /** 261204 (T623), packaged Windows only: velopackBoot.ts finished (UpdateManager probe, apply check). */
   | 'velopack_boot_done'

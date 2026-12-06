@@ -657,7 +657,11 @@ front of the first view). 261204 (T623): `boot_entry` is split.
 entry's static graph; packaged Windows adds `velopack_loaded` (the velopack
 native addon), `velopack_run` (`VelopackApp.run()`), `velopack_boot_done`
 (UpdateManager probe, apply check) and `velopack_migration_done` (NSIS ->
-Velopack early boot), all before `boot_entry`. Electron holds `ready` until
+Velopack early boot), all before `boot_entry`. 261206 (T639): `run()`
+skips its package scan (it opens every `*-full.nupkg` in `packages\`, 1-3 s
+on field launches) when every full package there is the running version's
+(`quietRunLocator`); `velopack_run_scan_ms` is present only on launches that
+still ran it (an old or pending package is there). Electron holds `ready` until
 the ESM entry's top-level await (the app import) settles, so moving a module
 from boot.ts's static graph into the app graph only moves the mark: a real
 gain has to leave both graphs (safe-mode screen and posthog-node since
