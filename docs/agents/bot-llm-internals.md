@@ -843,6 +843,19 @@ built for the loop itself.
   `[sei] ollama call ... tools_sent= tool_calls= text_tool_calls=` and the
   hop loop logs `tools= tool_uses=`, `web tools ok= failed=` and
   `continuation hop=N`: counts only, never prompt, reply or page text.
+- **"Let me check" then nothing (sei#62, ChatGPT plan, 0.7.1):** the typed
+  chat path pushes the lead line over `chat:message` and keeps running the
+  lookup and the answer's model call. The renderer used to drop the typing
+  indicator as soon as that pushed line revealed, so a working turn looked
+  stalled, and a "???" from the player superseded (aborted) it. `send()` now
+  holds `awaiting` (`turnHold`) until main answers. Separately, the
+  Responses wire (`finalizeResponses`) keeps a function call the stream
+  closed even when `response.completed`'s `output` leaves it out. A model
+  that writes the lead line and ENDS without a tool call is its own choice:
+  the hop log shows `hop=0 ... tool_uses=0 stop=end_turn`, and CHAT_BASELINE
+  asks for the lead line and the search() in the same reply. Sei never adds
+  a continuation of its own (that would double-talk). Pinned by
+  `chatService.chatgptLookup.test.ts`.
 - **Settings:** the "Web search" tab of the "Games & search" group
   (`SearchSettingsSection`, an `extraTabs` entry of `GamesSettingsGroup`;
   its own group above About until 261023) is the only UI: provider `Seg` (Auto (free) / Brave / Tavily / Serper) plus a

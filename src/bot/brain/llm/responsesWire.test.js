@@ -236,6 +236,45 @@ describe('accumulate + finalize', () => {
     expect(finalizeResponses(acc).toolUses).toEqual([{ id: 'c9', name: 'dig', input: { block: 'stone' } }])
   })
 
+  // sei#62: a lead line shown, then a lookup that never ran.
+  it('keeps a function call the stream closed when response.completed output leaves it out', () => {
+    const { acc } = run([
+      ...textEvents('lemme check').slice(0, -1),
+      ...callEvents(1, 'call_s', 'search', '{"query":"sei latest release"}'),
+      { type: 'response.completed', response: { output: [
+        { type: 'message', id: 'msg_1', content: [{ type: 'output_text', text: 'lemme check' }] },
+      ] } },
+    ])
+    const r = finalizeResponses(acc)
+    expect(r.text).toBe('lemme check')
+    expect(r.toolUses).toEqual([{ id: 'call_s', name: 'search', input: { query: 'sei latest release' } }])
+    expect(r.stopReason).toBe('tool_use')
+  })
+
+  it('keeps streamed text when response.completed output carries only the call, and never doubles a call', () => {
+    const { acc } = run([
+      ...textEvents('one sec').slice(0, -1),
+      ...callEvents(1, 'call_s', 'search', '{"query":"q"}'),
+      { type: 'response.completed', response: { output: [
+        { type: 'function_call', call_id: 'call_s', name: 'search', namespace: 'sei', arguments: '{"query":"q"}' },
+      ] } },
+    ])
+    const r = finalizeResponses(acc)
+    expect(r.text).toBe('one sec')
+    expect(r.toolUses).toHaveLength(1)
+  })
+
+  it('does not add a call that never closed on the stream', () => {
+    const { acc } = run([
+      ...textEvents('hm').slice(0, -1),
+      ...callEvents(1, 'call_s', 'search', '{"query":"q"}').slice(0, 2),
+      { type: 'response.completed', response: { output: [
+        { type: 'message', id: 'msg_1', content: [{ type: 'output_text', text: 'hm' }] },
+      ] } },
+    ])
+    expect(finalizeResponses(acc).toolUses).toEqual([])
+  })
+
   it('a stream cut before response.completed is not a success', () => {
     const { acc } = run(textEvents('half a').slice(0, -1))
     expect(() => finalizeResponses(acc)).toThrow(/CHATGPT_STREAM_INTERRUPTED/)
