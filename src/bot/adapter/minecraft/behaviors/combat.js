@@ -1,6 +1,7 @@
 import pkg from 'mineflayer-pathfinder'
 import { pauseFollow, startFollow } from './follow.js'
 import { pursuitMovements } from './attack.js'
+import { deepWaterAt } from './swimOut.js'
 import { createThrottle } from '../../../brain/debounce.js'
 import { HOSTILE_MOBS, NO_MELEE_DEFEND, NO_AUTO_ENGAGE } from './hostiles.js'
 import { equipBestWeapon, keepWeaponInHand, lostWeaponUnarmed } from './weaponSelect.js'
@@ -371,7 +372,13 @@ export function startCombat(bot, config) {
           // four times a second, so the run toward the player stuttered.
           const g = bot.pathfinder?.goal
           const ours = g instanceof goals.GoalFollow && g.entity?.id === live.id
-          if (d > REACH && !ours) {
+          // 261206 (quality pass 76): a mob out in deep water is not chased
+          // in (a drowned chase took her into the sea and the player who came
+          // after her drowned). Drop our follow goal and wait on dry ground;
+          // it is swung at again once it comes into reach.
+          if (d > REACH && deepWaterAt(bot, live.position)) {
+            if (ours) bot.pathfinder?.setGoal?.(null)
+          } else if (d > REACH && !ours) {
             if (!_pursueMovesSet) {
               try { bot.pathfinder?.setMovements?.(pursuitMovements(bot)) } catch (_) {}
               _pursueMovesSet = true

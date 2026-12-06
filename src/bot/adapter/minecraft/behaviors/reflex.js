@@ -196,7 +196,12 @@ export function scanThreats(bot, mc, th = resolveReflexThresholds(mc)) {
       if (panic) {
         // Fuse/ignite is the hiss — audible at any facing, so NOT sight-gated.
         consider({ kind: 'creeper', entity: e, panic: true }, RANK.creeperPanic)
-      } else if (dist <= th.creeper_flee_enter_blocks && inFieldOfView(me, e.position, cosHalfFov)) {
+      } else if (dist <= th.creeper_flee_enter_blocks && inFieldOfView(me, e.position, cosHalfFov)
+        // 261206 (quality pass 76): not the creeper she is fighting on
+        // purpose. attackEntity fights a creeper hit-and-back and runs its
+        // own retreat (attack.js fightCreeper); this flee would take the
+        // goal every time she stepped in for a hit. A lit fuse still panics.
+        && !(bot._seiOffensiveTarget != null && bot._seiOffensiveTarget === e.id)) {
         consider({ kind: 'creeper', entity: e, panic: false }, RANK.creeper)
       }
       continue
@@ -470,6 +475,9 @@ export function startReflex(bot, config) {
       if (!creeper || !creeper.position) { exitFlee(); return }
       const d = dist3(creeper.position, pos)
       if (!creeperPanic(creeper) && d > TH.creeper_flee_exit_blocks) exitFlee()
+      // 261206 (pass 76): a fuse flee from the creeper she is fighting ends
+      // once the fuse is out, so the fight's own back-off takes over again.
+      else if (!creeperPanic(creeper) && bot._seiOffensiveTarget === creeper.id) exitFlee()
       return // creeper is top priority while the flee is active
     }
 

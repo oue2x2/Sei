@@ -321,6 +321,15 @@ export const IDLE_SAY_GAP_MS = 0
  * @param {number} [args.gapMs=IDLE_SAY_GAP_MS]
  * @returns {boolean} true = suppress, false = allow
  */
+/**
+ * 261206 (quality pass 76): a turn of her own with nothing to answer (an
+ * idle tick or a loop end), so a line said on it is one she started.
+ * @param {string|null|undefined} triggerEvent
+ */
+export function isStartedTrigger(triggerEvent) {
+  return triggerEvent === 'sei:idle' || triggerEvent === 'idle' || triggerEvent === 'sei:loop_end'
+}
+
 export function shouldSuppressIdleSay({ triggerEvent, lastSelf, lastPlayer, now = Date.now(), gapMs = IDLE_SAY_GAP_MS }) {
   if (!(gapMs > 0)) return false                    // gap 0 = floor disabled
   if (triggerEvent !== 'sei:idle' && triggerEvent !== 'sei:loop_end') return false
@@ -1784,7 +1793,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   // line. Note: with a lead delay, a suspending world action dispatched right
   // after emitSayCalls may begin before the words land — acceptable (and arguably
   // realistic) for this opt-in mode; quit() is the one teardown that waits.
-  function emitChatMessages(line, leadMs = 0) {
+  function emitChatMessages(line, leadMs = 0, { started = false } = {}) {
     const msgs = splitChatMessages(line, config.persona?.punctuation)
     if (msgs.length) _lastChatSendDeadline = Date.now() + leadMs + (msgs.length - 1) * 550
     msgs.forEach((msgRaw, i) => {
@@ -1802,7 +1811,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       // greeting still in the queue, and re-answered a question whose answer
       // was still being "typed" (with a different answer).
       const at = leadMs + i * 550
-      convoMemory.recentChat.pushSelf(config.persona.name, msg, { sentAt: Date.now() + Math.max(0, at) })
+      convoMemory.recentChat.pushSelf(config.persona.name, msg, { sentAt: Date.now() + Math.max(0, at), started })
       const send = () => {
         logChatOut(msg)
         try { adapter.chat(msg) } catch {}
@@ -1899,6 +1908,9 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     // 260703: track per-loop speech so a player-message loop can refuse to
     // end silently (see the end_loop deferral in the dispatch predicates).
     loop._spokeThisLoop = true
+    // 261206 (pass 76): a line said on a quiet turn of her own is recorded
+    // as one she started (ownRepeats startedTurns).
+    const startedLine = isStartedTrigger(loop._currentIterationTrigger ?? loop._triggerEvent)
     if ((loop._currentIterationTrigger ?? loop._triggerEvent) === 'sei:attacked') {
       _lastFightLineAt = Date.now()
       _lastFightMobId = loop._fightMobId ?? null
@@ -1939,7 +1951,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       for (const msg of msgs) {
         try { logChatOut(msg) } catch {}
         try { onSeiChatReply(msg) } catch (err) { logger.warn?.(`[sei/orch] onSeiChatReply failed: ${err?.message ?? err}`) }
-        try { convoMemory.recentChat.pushSelf(config.persona.name, msg) } catch {}
+        try { convoMemory.recentChat.pushSelf(config.persona.name, msg, { started: startedLine }) } catch {}
       }
 
       lastActionResult = 'said (sei chat)'
@@ -1954,7 +1966,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     const leadMs = config.realistic_typing
       ? readingDelayMs(loop?._triggerData?.text) + typingDelayMs(line)
       : 0
-    emitChatMessages(line, leadMs)
+    emitChatMessages(line, leadMs, { started: startedLine })
     lastActionResult = 'said'
     return { emitted: true, content: 'said' + repeatNote }
   }

@@ -101,6 +101,22 @@ describe('a hostile hitting the owner wakes the bot', () => {
     expect(bot.pathfinder.setGoal).toHaveBeenCalled()
   })
 
+  // 261206 (quality pass 76): a drowned chase took her into the sea and the
+  // player who came after her drowned.
+  it('does not chase a mob out in deep water, and swings once it comes into reach', () => {
+    vi.useFakeTimers()
+    const bot = makeBot()
+    bot.blockAt = (p) => ({ name: p.x >= 5 && p.y >= 58 && p.y <= 63 ? 'water' : (p.y <= 63 ? 'stone' : 'air') })
+    startCombat(bot, cfg())
+    const drowned = mob(bot, 'drowned', 23, { x: 8.5, y: 61, z: 0.5 })
+    bot.emit('entityHurt', bot.owner, drowned)
+    vi.advanceTimersByTime(600)
+    expect(bot.pathfinder.setGoal).not.toHaveBeenCalled()
+    drowned.position = { x: 3, y: 64, z: 0 }
+    vi.advanceTimersByTime(300)
+    expect(bot.attack).toHaveBeenCalledWith(drowned)
+  })
+
   it('does not walk into a creeper to defend, but still reports it', () => {
     const bot = makeBot()
     const seen = capture(bot)

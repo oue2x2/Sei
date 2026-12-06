@@ -108,8 +108,9 @@ export function groupTurns(selfLines, gapMs = TURN_GAP_MS) {
     if (!l?.text) continue
     if (last && Number.isFinite(l.at) && Number.isFinite(last.at) && l.at - last.at <= gapMs) {
       turns[turns.length - 1].text += ` ${l.text}`
+      if (l.started === true) turns[turns.length - 1].started = true
     } else {
-      turns.push({ at: l.at, text: String(l.text) })
+      turns.push(l.started === true ? { at: l.at, text: String(l.text), started: true } : { at: l.at, text: String(l.text) })
     }
     last = l
   }
@@ -441,7 +442,12 @@ const REUSE_ASK = 'Sound like yourself as always, but do not reuse a joke, comeb
 // biggest kind of repetitive label left on dev.
 // Review: a question like "hows it going" still gets a real answer about
 // where things stand, only not her last line again.
-const REPITCH_ASK = 'Do not bring up your plan, a count or an offer again unless they ask about it or it has changed. If they ask how it is going, tell them where things stand, just not in the same words as before. If their line only acknowledges yours, a short reaction is enough.'
+// 261206 (pass 76): the last sentence. A nervous player asks her to stay
+// again and again in new words ("dont go too far pls", "dont leave me pls",
+// "dont leave me alone in the dark"), too different for repeatedPlayerAsk,
+// and each reply made the same promise again ("not going anywhere", three
+// times in one pass74b night).
+const REPITCH_ASK = 'Do not bring up your plan, a count or an offer again unless they ask about it or it has changed. If they ask how it is going, tell them where things stand, just not in the same words as before. If their line only acknowledges yours, a short reaction is enough. If they ask again for something you already promised, they still have your word, so a few words or what you are doing for it right now is enough.'
 
 // ---------------------------------------------------------------------------
 // 261121 (pass 60): the player saying the same thing again.
@@ -689,6 +695,57 @@ function linesNote(selfLines, playerLines, opts = {}) {
     ` ${REPITCH_ASK}`
 }
 
+// ---------------------------------------------------------------------------
+// 261206 (quality pass 76): the lines she started on her own.
+//
+// In the pass74b combat_night compare most repetitive labels were lines she
+// started on quiet ticks: "you doing okay down there?", "still here alex",
+// "you still with me?" (answered "yea im still here"), then "you doing
+// alright in there, really?" eight seconds later. Idle turns get no quote of
+// her lines (pass 6a: the quote tipped them into silence), and the idle-say
+// floor (orchestrator shouldSuppressIdleSay) lets a new one through as soon
+// as the player answers the last. So nothing told the next quiet tick that
+// it had asked this already, or what the answer was. These turns now see the
+// lines she started herself in the last few minutes with the answer each
+// got. Only from the second one on: a single line is not yet a habit, and
+// that keeps the note off most idle ticks (the silence lesson above).
+// The lines are tagged when they are said (convoMemory pushSelf
+// `started`), from the trigger of the turn that said them.
+export const STARTED_WITHIN_MS = 300_000
+const STARTED_MIN = 2
+const STARTED_MAX = 3
+
+/**
+ * Her turns that were said on quiet turns of her own (lines tagged
+ * `started`) in the last `withinMs`, oldest first, each with the player's
+ * first line after it and before her next turn (null when none).
+ * Teammate lines are not answers.
+ *
+ * @returns {Array<{at:number, text:string, reply:string|null}>}
+ */
+export function startedTurns(selfLines, playerLines = [], { now = Date.now(), withinMs = STARTED_WITHIN_MS, max = STARTED_MAX } = {}) {
+  const turns = groupTurns(selfLines)
+  const human = (playerLines ?? []).filter((l) => l && l.companion !== true && l.text && Number.isFinite(l.at))
+  const out = []
+  turns.forEach((t, i) => {
+    if (!t.started || !Number.isFinite(t.at) || now - t.at > withinMs) return
+    const nextAt = Number.isFinite(turns[i + 1]?.at) ? turns[i + 1].at : Infinity
+    const reply = human.find((l) => l.at > t.at && l.at <= nextAt)
+    out.push({ at: t.at, text: t.text, reply: reply ? String(reply.text) : null })
+  })
+  return out.slice(-max)
+}
+
+/** The note for an idle-class turn, or null below STARTED_MIN lines. */
+export function startedLinesNote(selfLines, playerLines = [], opts = {}) {
+  const started = startedTurns(selfLines, playerLines, opts)
+  if (started.length < STARTED_MIN) return null
+  const list = started
+    .map((t) => `"${clip(t.text, 120)}" (${t.reply ? `they answered "${clip(t.reply, 80)}"` : 'no answer'})`)
+    .join(', then ')
+  return `Lines you started on your own in the last few minutes, oldest first: ${list}. They heard all of them. Saying or asking the same thing again in other words is still a repeat, and an answer they gave still stands. Something else that is true right now is welcome.`
+}
+
 /**
  * The prompt note for the next turn, or null when she has said nothing
  * recently and nothing repeats. `opts.mode` is the kind of turn: 'reply'
@@ -699,6 +756,8 @@ export function ownRepeatsNote(selfLines, playerLines = [], opts = {}) {
   const { names, context } = opts
   const tics = repeatedOwnTerms(selfLines, playerLines, { names, context })
   const lines = linesNote(selfLines, playerLines, { ...opts, skipTerms: tics.map((h) => h.term) })
-  const parts = [lines, ticNote(tics)].filter(Boolean)
+  // 261206 (pass 76): quiet turns of her own also see what she started.
+  const started = opts.mode === 'idle' || opts.mode === 'result' ? startedLinesNote(selfLines, playerLines, { now: opts.now }) : null
+  const parts = [lines, ticNote(tics), started].filter(Boolean)
   return parts.length ? parts.join(' ') : null
 }
