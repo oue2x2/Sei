@@ -2629,4 +2629,17 @@ export const ES: Record<string, string> = {
   "Could not open the microphone. Another app may be using it.": "No se pudo abrir el micrófono. Puede que otra app lo esté usando.",
   "The microphone you picked is not connected, so calls use the default one.": "El micrófono que elegiste no está conectado, así que las llamadas usan el predeterminado.",
   "[using the default microphone, the one picked in Settings is not connected]": "[usando el micrófono predeterminado, el elegido en Ajustes no está conectado]",
+  // T630: chat attachments + read replies aloud.
+  "Read replies aloud": "Leer respuestas en voz alta",
+  "Attach files": "Adjuntar archivos",
+  "This model can't see images": "Este modelo no puede ver imágenes",
+  "Attachments are off during calls and games": "Los adjuntos están desactivados durante llamadas y juegos",
+  "Drop files to attach": "Suelta los archivos para adjuntarlos",
+  "This model can't read PDFs yet. Paste the text or attach a text file instead.": "Este modelo todavía no puede leer PDF. Pega el texto o adjunta un archivo de texto.",
+  "Up to {count} attachments per message": "Hasta {count} adjuntos por mensaje",
+  "Those files are too large together. Try fewer or smaller ones.": "Esos archivos juntos son demasiado grandes. Prueba con menos o más pequeños.",
+  "That file is too large. Images can be up to 10 MB, documents up to 2 MB.": "Ese archivo es demasiado grande. Las imágenes pueden ocupar hasta 10 MB y los documentos hasta 2 MB.",
+  "That file type is not supported.": "Ese tipo de archivo no es compatible.",
+  "That file could not be read.": "No se pudo leer el archivo.",
+  "[no voice to read with, set one up in Playtime]": "[no hay voz para leer, configura una en Tiempo de juego]",
 };

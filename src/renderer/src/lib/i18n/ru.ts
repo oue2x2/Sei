@@ -2629,4 +2629,17 @@ export const RU: Record<string, string> = {
   "Could not open the microphone. Another app may be using it.": "Не удалось открыть микрофон. Возможно, его использует другое приложение.",
   "The microphone you picked is not connected, so calls use the default one.": "Выбранный микрофон не подключен, поэтому в звонках используется микрофон по умолчанию.",
   "[using the default microphone, the one picked in Settings is not connected]": "[используется микрофон по умолчанию, выбранный в настройках не подключен]",
+  // T630: chat attachments + read replies aloud.
+  "Read replies aloud": "Читать ответы вслух",
+  "Attach files": "Прикрепить файлы",
+  "This model can't see images": "Эта модель не видит изображения",
+  "Attachments are off during calls and games": "Во время звонков и игр вложения недоступны",
+  "Drop files to attach": "Перетащите файлы, чтобы прикрепить",
+  "This model can't read PDFs yet. Paste the text or attach a text file instead.": "Эта модель пока не читает PDF. Вставьте текст или прикрепите текстовый файл.",
+  "Up to {count} attachments per message": "Не больше {count} вложений в сообщении",
+  "Those files are too large together. Try fewer or smaller ones.": "Вместе эти файлы слишком большие. Выберите меньше файлов или файлы поменьше.",
+  "That file is too large. Images can be up to 10 MB, documents up to 2 MB.": "Файл слишком большой. Изображения до 10 МБ, документы до 2 МБ.",
+  "That file type is not supported.": "Этот тип файла не поддерживается.",
+  "That file could not be read.": "Не удалось прочитать файл.",
+  "[no voice to read with, set one up in Playtime]": "[нет голоса для чтения, настройте его в разделе «Игровое время»]",
 };

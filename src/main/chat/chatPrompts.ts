@@ -607,6 +607,30 @@ export function appendUncachedTail(
 }
 
 /**
+ * T630: this turn's attachment blocks (images, PDF documents, delimited text
+ * docs), added after the last cache breakpoint the same way appendUncachedTail
+ * adds a note. The row itself carries only attachmentNote() text, so the next
+ * turn rebuilds the message without the payload and the cached prefix holds;
+ * the payload is sent on this one turn only. No-op for an empty list.
+ */
+export function appendUncachedBlocks(
+  messages: Array<{ role: 'user' | 'assistant'; content: unknown }>,
+  blocks: readonly unknown[],
+): void {
+  if (!blocks.length) return;
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user') {
+    messages.push({ role: 'user', content: [...blocks] });
+    return;
+  }
+  if (typeof last.content === 'string') {
+    last.content = [{ type: 'text', text: last.content }, ...blocks];
+  } else if (Array.isArray(last.content)) {
+    last.content.push(...blocks);
+  }
+}
+
+/**
  * The same breakpoint, at a chosen index rather than the end.
  *
  * markLastMessageCached is right when the last message repeats verbatim next

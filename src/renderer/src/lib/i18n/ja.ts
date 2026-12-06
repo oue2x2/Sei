@@ -2629,4 +2629,17 @@ export const JA: Record<string, string> = {
   "Could not open the microphone. Another app may be using it.": "マイクを開けませんでした。別のアプリが使用中の可能性があります。",
   "The microphone you picked is not connected, so calls use the default one.": "選んだマイクが接続されていないため、通話では既定のマイクを使います。",
   "[using the default microphone, the one picked in Settings is not connected]": "[既定のマイクを使用中、設定で選んだマイクが接続されていません]",
+  // T630: chat attachments + read replies aloud.
+  "Read replies aloud": "返信を読み上げる",
+  "Attach files": "ファイルを添付",
+  "This model can't see images": "このモデルは画像を見られません",
+  "Attachments are off during calls and games": "通話中とゲーム中は添付できません",
+  "Drop files to attach": "ドロップして添付",
+  "This model can't read PDFs yet. Paste the text or attach a text file instead.": "このモデルはまだPDFを読めません。テキストを貼り付けるか、テキストファイルを添付してください。",
+  "Up to {count} attachments per message": "1つのメッセージに添付できるのは{count}件までです",
+  "Those files are too large together. Try fewer or smaller ones.": "ファイルの合計サイズが大きすぎます。数を減らすか、小さいファイルにしてください。",
+  "That file is too large. Images can be up to 10 MB, documents up to 2 MB.": "ファイルが大きすぎます。画像は10 MB、ドキュメントは2 MBまでです。",
+  "That file type is not supported.": "この種類のファイルには対応していません。",
+  "That file could not be read.": "ファイルを読み込めませんでした。",
+  "[no voice to read with, set one up in Playtime]": "[読み上げに使える音声がありません。「プレイ時間」で設定してください]",
 };

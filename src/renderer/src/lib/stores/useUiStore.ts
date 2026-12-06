@@ -237,6 +237,14 @@ interface UiState {
    */
   chatPanelHidden: boolean;
   /**
+   * T630: "Read replies aloud" in text chat (composer speaker toggle).
+   * Persisted via UserConfig.chat_read_aloud, hydrated at App.tsx bootstrap.
+   */
+  chatReadAloud: boolean;
+  /** T630: the one quiet notice shown when reading a reply aloud failed
+   * (lib/voice/chatBroadcastSpeaker.ts). Chat itself is never affected. */
+  chatReadAloudNotice: string | null;
+  /**
    * Phase 15 (D-10/VIS-03) — whether the active bot's LLM provider is
    * vision-capable. Fed by the `vision:capability` push (bot→main→renderer,
    * subscribed in useDataStore.subscribeIpc). The 15-05 Settings auto-render
@@ -374,6 +382,8 @@ interface UiState {
   setRealisticTyping: (v: boolean) => void;
   setAnalyticsOptOut: (v: boolean) => void;
   setChatPanelHidden: (v: boolean) => void;
+  setChatReadAloud: (v: boolean) => void;
+  setChatReadAloudNotice: (v: string | null) => void;
   /** Phase 15 (D-10/VIS-03): set from the vision:capability push. */
   setVisionCapable: (v: boolean) => void;
   /** china-compat W1: set from the llm:capability push/seed. */
@@ -428,6 +438,8 @@ export const useUiStore = create<UiState>((set) => ({
   analyticsOptOut: false,
   // Panel open by default; App.tsx re-hydrates from UserConfig.chat_panel_hidden.
   chatPanelHidden: false,
+  chatReadAloud: false,
+  chatReadAloudNotice: null,
   // Phase 15 (D-10/VIS-03): fail-closed — false until a VLM-backed bot reports
   // capabilities.vision === true over the vision:capability push.
   visionCapable: false,
@@ -475,6 +487,8 @@ export const useUiStore = create<UiState>((set) => ({
   setRealisticTyping: (v) => set({ realisticTyping: v }),
   setAnalyticsOptOut: (v) => set({ analyticsOptOut: v }),
   setChatPanelHidden: (v) => set({ chatPanelHidden: v }),
+  setChatReadAloud: (v) => set({ chatReadAloud: v }),
+  setChatReadAloudNotice: (v) => set({ chatReadAloudNotice: v }),
   setVisionCapable: (v) => set({ visionCapable: v }),
   setLlmVision: (v) => set({ llmVision: v }),
   setLlmModel: (v) => set({ llmModel: v }),

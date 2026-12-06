@@ -66,6 +66,14 @@ import { scanRecovery, repairRecovery, dismissRecovery } from './recovery/recove
 import { libraryCharacterCount } from './uniqueGeneration';
 import { paths } from './paths';
 import {
+  CHAT_ATTACH_MAX_COUNT,
+  CHAT_ATTACH_MAX_DATA_CHARS,
+  CHAT_ATTACH_MAX_TOTAL_BYTES,
+  CHAT_ATTACH_NAME_MAX,
+  CHAT_THUMB_MAX_CHARS,
+  attachmentNote,
+} from '../shared/chatAttachments';
+import {
   saveApiKey,
   hasApiKey,
   safeStorageBackendKind,
@@ -277,6 +285,31 @@ const IdSchema = z.string().regex(
 );
 
 /** 260929: a backseat game id (the registry in shared/backseatGames.ts). */
+/** T630: chat:send attachments (limits in shared/chatAttachments.ts). */
+const ChatAttachmentUploadsSchema = z
+  .array(
+    z.object({
+      id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
+      kind: z.enum(['image', 'text', 'pdf']),
+      name: z.string().min(1).max(CHAT_ATTACH_NAME_MAX),
+      mime: z.string().min(1).max(100),
+      size: z.number().int().nonnegative().max(CHAT_ATTACH_MAX_TOTAL_BYTES),
+      data: z.string().min(1).max(CHAT_ATTACH_MAX_DATA_CHARS),
+      thumb: z
+        .string()
+        .max(CHAT_THUMB_MAX_CHARS)
+        .regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/)
+        .optional(),
+      truncated: z.boolean().optional(),
+    }),
+  )
+  .max(CHAT_ATTACH_MAX_COUNT)
+  // The image payload is what main forwards as the media type: only the
+  // re-encoded JPEG the composer makes is accepted.
+  .refine((list) => list.every((a) => a.kind !== 'image' || a.mime === 'image/jpeg'), { message: 'image must be jpeg' })
+  .refine((list) => list.every((a) => a.kind !== 'pdf' || a.mime === 'application/pdf'), { message: 'pdf mime' })
+  .refine((list) => list.reduce((n, a) => n + a.size, 0) <= CHAT_ATTACH_MAX_TOTAL_BYTES, { message: 'too large' });
+
 const BackseatGameIdSchema = z.string().max(40).regex(/^[a-z0-9_-]+$/);
 const BackseatGameSelectionSchema = z.object({
   gameId: BackseatGameIdSchema,
@@ -1446,7 +1479,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const args = z
       .object({
         characterId: IdSchema,
-        text: z.string().min(1).max(CHAT_TEXT_MAX),
+        text: z.string().max(CHAT_TEXT_MAX),
         // Quoted-reply reference (chat #1) — was previously dropped here, so the
         // companion never saw what the user was replying to.
         replyTo: z
@@ -1458,11 +1491,19 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         interrupted: z.object({ line: z.string().max(CHAT_TEXT_MAX).catch('') }).optional(),
         // 261124: typed in the composer; on a call the player's row stays visible (the reply stays hidden).
         typed: z.boolean().optional(),
+        // T630: composer attachments (shared/chatAttachments.ts). Bounded here
+        // so a hostile or buggy renderer cannot push an unbounded payload.
+        attachments: ChatAttachmentUploadsSchema.optional(),
       })
+      .refine((a) => a.text.length > 0 || (a.attachments?.length ?? 0) > 0, { message: 'empty message' })
       .parse(argsRaw);
     const { sendChatMessage } = await import('./chat/chatService');
     const { isCallActive } = await import('./voice/callState');
     const inCall = isCallActive(args.characterId);
+    // T630: a game turn takes text only. An attachment-only message reaches it
+    // as the attachment note (the composer disables attaching while a game is
+    // open, so this is the rare race).
+    const routedText = args.text.trim() ? args.text : attachmentNote(args.attachments);
     // 260724 latency: a mid-call send means a spoken reply is coming — warm
     // the TTS connection now so its handshake overlaps the LLM turn (chess
     // replies in a call speak too, so this runs before the chess branch).
@@ -1476,7 +1517,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       if (chess.isChessActive(args.characterId)) {
         const handled = await chess.handlePlayerChat({
           characterId: args.characterId,
-          text: args.text,
+          text: routedText,
           replyTo: args.replyTo,
           voiceCall: inCall,
         });
@@ -1491,7 +1532,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       const draw = await import('./draw/drawService');
       const handled = await draw.handlePlayerChat({
         characterId: args.characterId,
-        text: args.text,
+        text: routedText,
       });
       if (handled) return handled;
     }
@@ -1533,6 +1574,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         voicePeers: args.voicePeers,
         interrupted: args.interrupted,
         typed: args.typed,
+        ...(args.attachments?.length ? { attachments: args.attachments } : {}),
       },
       {
         getLanState: deps.getLanState,

@@ -188,6 +188,7 @@ The detailed notes for each area live in `docs/agents/`. This file stays short s
 | [`docs/agents/seilink-host.md`](docs/agents/seilink-host.md) | WorldLink desktop host: her room as the live wallpaper (native addon, host process, supervisor, CI check) |
 | [`docs/agents/seilink-analytics.md`](docs/agents/seilink-analytics.md) | WorldLink analytics: event table (did it show, health, pokes, move-in, editor funnel, errors) |
 | [`docs/agents/backseat.md`](docs/agents/backseat.md) | Backseat: screen watching, looks, chatter pacing |
+| [`docs/agents/chat-attachments-read-aloud.md`](docs/agents/chat-attachments-read-aloud.md) | Chat attachments (images, docs, PDF) and the composer's Read replies aloud toggle |
 | [`docs/agents/minecraft-setup-wizard.md`](docs/agents/minecraft-setup-wizard.md) | Minecraft setup wizard and target version |
 | [`docs/agents/game-adapters-stardew-dst.md`](docs/agents/game-adapters-stardew-dst.md) | Game adapters: Stardew Valley and Don't Starve Together (helper mods, IPC, eval) |
 | [`docs/agents/instrumenting-surfaces.md`](docs/agents/instrumenting-surfaces.md) | REQUIRED before adding or changing a game or timed surface: analytics events and limits |

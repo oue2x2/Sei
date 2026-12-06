@@ -29,6 +29,7 @@
 import type { ChatMessage } from '../../shared/ipc';
 import { buildFoldSystem, buildFoldUserText, extractRememberTag, extractSummaryTag, type FoldMsg } from './foldPrompt';
 import { playStoryText } from './playSummary';
+import { attachmentNote } from '../../shared/chatAttachments';
 
 /** Verbatim tail preserved after a fold. */
 export const RECENT_WINDOW = 50;
@@ -98,6 +99,13 @@ export function capSessionRows<T>(items: readonly T[], isSession: (t: T) => bool
   return items.filter((t) => !(isSession(t) && left-- > 0));
 }
 
+/** T630: a row's text plus its attachment names (never contents), so folds,
+ * summaries and the game handoff know a picture or file was shared. */
+export function withAttachmentNote(m: Pick<ChatMessage, 'text' | 'attachments'>): string {
+  const note = attachmentNote(m.attachments);
+  return note ? [m.text.trim(), note].filter(Boolean).join(' ') : m.text;
+}
+
 /** A play row as one line: its sentence, plus what happened in it when known. */
 export function sessionText(m: ChatMessage): string {
   const story = m.event?.kind === 'play' ? playStoryText(m.event) : '';
@@ -158,7 +166,7 @@ export function launchContinuityFrom(raw: readonly ChatMessage[], stored: Bridge
   for (const m of raw) {
     if (isCounted(m)) {
       seen++;
-      if (seen > watermark) recent.push({ role: m.role as 'user' | 'companion', text: m.text, ts: m.ts });
+      if (seen > watermark) recent.push({ role: m.role as 'user' | 'companion', text: withAttachmentNote(m), ts: m.ts });
     } else if (seen >= watermark && isPlayRow(m) && !isFoldedPlay(m, bridge)) {
       recent.push({ role: 'session', text: sessionText(m), ts: m.ts });
     }
@@ -215,7 +223,7 @@ export function selectFold(
   seen = 0;
   for (const m of raw) {
     if (isCounted(m)) {
-      if (seen >= from && seen < to) msgs.push({ role: m.role as 'user' | 'companion', text: m.text, ts: m.ts });
+      if (seen >= from && seen < to) msgs.push({ role: m.role as 'user' | 'companion', text: withAttachmentNote(m), ts: m.ts });
       seen++;
     } else if (takenSet.has(m)) {
       msgs.push({ role: 'session', text: sessionText(m), ts: m.ts });

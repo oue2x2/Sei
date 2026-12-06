@@ -115,6 +115,8 @@ export async function readLast(characterId: string): Promise<ChatMessage | null>
     // player typed, WorldLink desktop lines): they must not surface as the roster
     // "last message" preview.
     if (chatRowHidden(msg)) continue;
+    // T630: an attachment-only message previews as its first file's name.
+    if (!msg.text?.trim() && msg.attachments?.length) return { ...msg, text: msg.attachments[0].name };
     return msg;
   }
   return null;
