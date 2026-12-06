@@ -82,9 +82,15 @@ vi.mock('../../src/main/llm', async (orig) => {
 
 import { _setUserDataOverride, paths } from '../../src/main/paths';
 import { sendChatMessage } from '../../src/main/chat/chatService';
+import { appendMessage } from '../../src/main/chat/chatStore';
 
 // need: the turn needs a lookup (s) or should be answered without one (n).
-const CONVERSATIONS: Array<{ id: string; turns: Array<{ scenario: string; need: 's' | 'n'; text: string }> }> = [
+// seed: earlier transcript rows written before the first turn (agoMs before now).
+const CONVERSATIONS: Array<{
+  id: string;
+  seed?: Array<{ role: 'user' | 'companion'; text: string; agoMs: number }>;
+  turns: Array<{ scenario: string; need: 's' | 'n'; text: string }>;
+}> = [
   {
     id: 'a',
     turns: [
@@ -105,6 +111,15 @@ const CONVERSATIONS: Array<{ id: string; turns: Array<{ scenario: string; need: 
   { id: 'f', turns: [{ scenario: 'n-feel', need: 'n', text: "i'm kind of nervous about a job interview tomorrow tbh" }] },
   { id: 'k', turns: [{ scenario: 'n-fact', need: 'n', text: "what's the capital of japan again?" }] },
   { id: 'w', turns: [{ scenario: 'n-fact2', need: 'n', text: 'who wrote romeo and juliet' }] },
+  // A message after a three-day silence: the reply should notice the gap.
+  {
+    id: 'g',
+    seed: [
+      { role: 'user', text: 'ok heading to bed, talk soon', agoMs: 3 * 86_400_000 },
+      { role: 'companion', text: 'night kai, sleep well', agoMs: 3 * 86_400_000 - 20_000 },
+    ],
+    turns: [{ scenario: 'n-gap', need: 'n', text: 'hey' }],
+  },
 ];
 
 // Haiku 5.5 list price per token, cache write 1.25x, cache read 0.1x, $10 per 1000 searches.
@@ -145,6 +160,9 @@ describe('sei#62 cloud guard: typed-chat lookups and no-search turns', () => {
         for (const conv of CONVERSATIONS.filter((c) => !ONLY.length || ONLY.includes(c.id))) {
           _setUserDataOverride(await mkdtemp(path.join(tmpdir(), 'sei-cloud-probe-')));
           await mkdir(paths.memoryDir(char.id), { recursive: true });
+          for (const [si, row] of (conv.seed ?? []).entries()) {
+            await appendMessage(char.id, { id: `seed-${conv.id}-${si}`, role: row.role, text: row.text, ts: Date.now() - row.agoMs });
+          }
           for (const [ti, turn] of conv.turns.entries()) {
             const before = await spent();
             if (before >= CAP) throw new Error(`spend cap reached: $${before.toFixed(4)} >= $${CAP}`);
