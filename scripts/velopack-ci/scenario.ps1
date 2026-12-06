@@ -1083,7 +1083,6 @@ switch -Regex ($Scenario) {
     # it (quietRunLocator), on the same runner, warm and with the standby file
     # cache purged; then with a pending newer package, where the scan must stay.
     Prepare 'none'
-    $env:SEI_VELOPACK_CI_SCAN_PROBE = '1'
     Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class SeiCiCache {
@@ -1107,9 +1106,14 @@ public static class SeiCiCache {
 '@
     $pkgDir = Join-Path $root 'packages'
     $rows = [System.Collections.Generic.List[object]]::new()
-    function Time-Launch([string]$phase, [switch]$FullRun, [switch]$Cold, [hashtable]$ExtraEnv = @{}) {
+    function Time-Launch([string]$phase, [switch]$FullRun, [switch]$Cold, [switch]$Probe, [hashtable]$ExtraEnv = @{}) {
       Stop-Sei
+      # Each launch here is force-killed: without this the boot guard counts
+      # them as failed starts and the third one opens in safe mode.
+      Remove-Item (Join-Path $userData 'boot-state.json') -Force -ErrorAction SilentlyContinue
       $env:SEI_VELOPACK_CI_FULL_RUN = if ($FullRun) { '1' } else { '' }
+      # The probe repeats the scan before the window (CI only), so only launches that ask for it pay.
+      $env:SEI_VELOPACK_CI_SCAN_PROBE = if ($Probe) { '1' } else { '' }
       foreach ($k in $ExtraEnv.Keys) { Set-Item "env:$k" $ExtraEnv[$k] }
       $purge = $null
       if ($Cold) { $purge = [SeiCiCache]::Purge(); Start-Sleep -Seconds 2 }
@@ -1149,6 +1153,8 @@ public static class SeiCiCache {
     $results.own_packages = $own
     # The installed copy's first launch by the user (Setup already started and closed one).
     Time-Launch 'warmup' | Out-Null
+    # What the scan costs where run() no longer does it.
+    Time-Launch 'own-probe' -Probe | Out-Null
     for ($i = 0; $i -lt 4; $i++) {
       Time-Launch 'own' -FullRun | Out-Null
       Time-Launch 'own' | Out-Null
@@ -1175,7 +1181,7 @@ public static class SeiCiCache {
     Copy-Item $script:fullPkg $pending
     Layout 'pending package added'
     for ($i = 0; $i -lt 2; $i++) {
-      $r = Time-Launch 'pending'
+      $r = Time-Launch 'pending' -Probe
       if ($r.scan -ne $true) { Fail 'pending: the scan was skipped with a newer package there' }
       if ($r.probe_pending -ne $Target) { Fail "pending: Velopack did not see $Target pending ($($r.probe_pending))" }
     }
