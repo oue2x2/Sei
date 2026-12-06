@@ -180,6 +180,23 @@ const MAX_HOPS = 6;
 export const NO_FOLLOW_UP_TOOLS: ReadonlySet<string> = new Set(['remember']);
 
 /**
+ * sei#62: what a web tool call looked up, for ChatMessage.lookup: the query of
+ * a search(), or the page of a visit() (a result letter resolved to its URL
+ * through the session, since "a" means nothing in a later turn).
+ */
+export function lookupLabel(
+  name: string,
+  input: Record<string, unknown>,
+  ws: { refs?: Map<string, { url?: string }> },
+): string {
+  if (name === 'search') return String(input.query ?? '').trim().slice(0, 200);
+  const ref = String(input.ref ?? '').trim();
+  const label = ref.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  const resolved = ws.refs?.get(label)?.url;
+  return (resolved ?? ref).slice(0, 200);
+}
+
+/**
  * 261130 (T595): did a launch() go ahead into exactly the world state the
  * turn's prompt already described? The prompt carries the world status line
  * ("no open world yet, walk them through opening it to LAN" or "a world is
@@ -942,7 +959,15 @@ async function persistReplies(
   characterId: string,
   replyText: string,
   punctuation: 'casual' | 'deliberate' = 'casual',
-  opts?: { voice?: boolean; rememberCalled?: boolean; truncated?: boolean; local?: boolean; desktop?: boolean },
+  opts?: {
+    voice?: boolean;
+    rememberCalled?: boolean;
+    truncated?: boolean;
+    local?: boolean;
+    desktop?: boolean;
+    /** sei#62: the web lookup whose results this reply was written from (first row only). */
+    lookup?: ChatMessage['lookup'];
+  },
 ): Promise<ChatMessage[]> {
   const now = Date.now();
   // Loop/cut-off guard first (tidyReply): repeated sentences and a max_tokens
@@ -989,6 +1014,7 @@ async function persistReplies(
     ...(opts?.voice ? { voice: true } : {}),
     // A WorldLink desktop bubble → hidden in the chat UI too (see ChatMessage.desktop).
     ...(opts?.desktop ? { desktop: true } : {}),
+    ...(opts?.lookup && i === 0 ? { lookup: opts.lookup } : {}),
   }));
   // Face cues go out BEFORE the replies return, so the renderer holds them
   // when the bubble is shown or its clip starts. No-op with the flag off.
@@ -1227,6 +1253,23 @@ async function sendChatMessageImpl(
     let replyTimingSent = false;
     /** 261125: the turn's first streamed reply token was stamped (reply_latency chat phase). */
     let sawFirstToken = false;
+    /**
+     * sei#62: web lookups whose results came back since the last line went
+     * out. The next companion line carries them (ChatMessage.lookup), so in
+     * later turns toMessages shows the results arriving before it, and a
+     * "let me check" with no lookup behind it reads differently in history.
+     */
+    const pendingLookup = { queries: [] as string[], pages: [] as string[] };
+    const takeLookup = (): ChatMessage['lookup'] | undefined => {
+      if (!pendingLookup.queries.length && !pendingLookup.pages.length) return undefined;
+      const l = {
+        queries: [...pendingLookup.queries],
+        ...(pendingLookup.pages.length ? { pages: [...pendingLookup.pages] } : {}),
+      };
+      pendingLookup.queries.length = 0;
+      pendingLookup.pages.length = 0;
+      return l;
+    };
     /** `moreAfter`: text of this same reply is ALREADY known to follow. */
     const emitStreamedBubble = async (raw: string, moreAfter: boolean): Promise<void> => {
       // The silence-filler and peer-impersonation drops stay VOICE-scoped
@@ -1242,6 +1285,7 @@ async function sendChatMessageImpl(
         .filter((p) => p.text && !(isVoice && (isSilenceFiller(p.text) || isNoteLeak(p.text, false))));
       for (let i = 0; i < parts.length; i++) {
         const b = parts[i].text;
+        const lookup = takeLookup();
         const msg: ChatMessage = {
           id: randomUUID(),
           role: 'companion',
@@ -1250,6 +1294,7 @@ async function sendChatMessageImpl(
           // Spoken on a live call → hidden in the chat UI, even when it
           // answers a line the player typed on the call.
           ...(args.voiceCall === true ? { voice: true } : {}),
+          ...(lookup ? { lookup } : {}),
         };
         streamedReplies.push(msg);
         await appendTurnRow(args.characterId, msg);
@@ -1361,6 +1406,8 @@ async function sendChatMessageImpl(
             }
           }
         : undefined;
+      // sei#62: the follow-up request that carries the tool results.
+      if (hop > 0) console.log(`[sei/chat] continuation char=${args.characterId.slice(0, 8)} hop=${hop} sending tool results`);
       // #9 — abortable: a follow-up send aborts this signal.
       const res = await llm.call({
         maxTokens: replyMaxTokens(tools),
@@ -1405,7 +1452,9 @@ async function sendChatMessageImpl(
       console.log(
         `[sei/chat] turn char=${args.characterId.slice(0, 8)} hop=${hop} voice=${isVoice} ` +
           `${Date.now() - t0}ms in=${u?.input_tokens ?? '?'} out=${u?.output_tokens ?? '?'} ` +
-          `cacheRead=${u?.cache_read_input_tokens ?? 0} cacheWrite=${u?.cache_creation_input_tokens ?? 0}`,
+          `cacheRead=${u?.cache_read_input_tokens ?? 0} cacheWrite=${u?.cache_creation_input_tokens ?? 0} ` +
+          // sei#62: stage and outcome of the tool round trip, never content.
+          `tools=${tools.length} tool_uses=${res.content.filter((b) => b.type === 'tool_use').length} stop=${res.stopReason ?? '?'}`,
       );
       // 260909: a server-side web search that ran long stops with pause_turn.
       // Push the assistant content back verbatim and call again to finish.
@@ -1427,6 +1476,17 @@ async function sendChatMessageImpl(
         if (split.searched && !isStreaming && typeof deps.emitReply === 'function') {
           if (split.before) await emitStreamedBubble(split.before, split.after.length > 0);
           replyText = split.after;
+        }
+      }
+      // sei#62: a server-side web_search (Anthropic sessions) is a real lookup
+      // too; its queries mark the line written after it, the same as a client
+      // search(). Typed path only: on a call the answer was already streamed
+      // out before the search blocks were known.
+      if (!isStreaming) {
+        for (const b of res.content as Array<{ type: string; name?: string; input?: unknown }>) {
+          if (b.type !== 'server_tool_use' || b.name !== 'web_search') continue;
+          const q = String((b.input as { query?: unknown } | null)?.query ?? '').trim().slice(0, 200);
+          if (q && !pendingLookup.queries.includes(q)) pendingLookup.queries.push(q);
         }
       }
 
@@ -1474,6 +1534,9 @@ async function sendChatMessageImpl(
       /** 261104 SeiLink: look() pictures for a provider that takes them beside the tool_results. */
       const lookImages: RoomImage[] = [];
       let lookImageSent = false;
+      /** sei#62 diagnostics: web tools this hop that returned results, and that errored or threw. */
+      let webOk = 0;
+      let webFailed = 0;
       for (const toolUse of toolUses) {
         let note: string;
         if (toolUse.name === LOOK_TOOL_NAME) {
@@ -1577,10 +1640,17 @@ async function sendChatMessageImpl(
           // tell the player honestly instead of inventing an answer.
           try {
             const ws = await webSessionFor();
-            const r = await ws.runTool(toolUse.name, (toolUse.input ?? {}) as Record<string, unknown>, { signal: ctrl.signal });
+            const input = (toolUse.input ?? {}) as Record<string, unknown>;
+            const r = await ws.runTool(toolUse.name, input, { signal: ctrl.signal });
             note = r.content;
             if (r.is_error) toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note, is_error: true });
-            else toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note });
+            else {
+              toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note });
+              const what = lookupLabel(toolUse.name, input, ws);
+              if (what) (toolUse.name === 'search' ? pendingLookup.queries : pendingLookup.pages).push(what);
+            }
+            if (r.is_error) webFailed++;
+            else webOk++;
             console.log(
               `[sei/chat] ${toolUse.name} char=${args.characterId.slice(0, 8)} ${r.is_error ? 'error' : `${note.length} chars`}` +
                 (ws.lastProvider ? ` via ${ws.lastProvider}` : ''),
@@ -1588,6 +1658,7 @@ async function sendChatMessageImpl(
             continue;
           } catch (err) {
             if (ctrl.signal.aborted) throw err;
+            webFailed++;
             console.warn(`[sei/chat] ${toolUse.name} failed: ${(err as Error).message}`);
             note = `${toolUse.name} failed. Tell the player you could not look it up right now.`;
           }
@@ -1599,6 +1670,11 @@ async function sendChatMessageImpl(
         toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note });
       }
       messages.push({ role: 'user', content: lookResultContent(toolResults, lookImages) });
+      if (webOk || webFailed) {
+        console.log(
+          `[sei/chat] web tools char=${args.characterId.slice(0, 8)} hop=${hop} ok=${webOk} failed=${webFailed}`,
+        );
+      }
 
       // Double-goodbye guard (260706): the quit/end_call tool notes tell the model
       // to "say goodbye if you have not already". If it ALREADY spoke this turn,
@@ -1666,6 +1742,7 @@ async function sendChatMessageImpl(
             truncated,
             local: llm.backend === 'local',
             rememberCalled: replyRememberCalled,
+            lookup: takeLookup(),
           })
         : [];
 

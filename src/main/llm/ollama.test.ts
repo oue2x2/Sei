@@ -20,6 +20,7 @@ import {
   flattenToolTurns,
   LOCAL_TIMEOUT_FLOOR_MS,
   NO_TOOLS_MODELS,
+  NO_TOOLS_PROMPT_NOTE,
 } from './ollama';
 
 function jsonResponse(payload: unknown): Response {
@@ -117,6 +118,25 @@ describe('createOllamaProvider', () => {
     expect(res.toolUses).toEqual([{ id: expect.stringMatching(/^toolu_/), name: 'remember', input: { text: 'likes cats' } }]);
     expect(res.stopReason).toBe('tool_use');
   });
+
+  it('accepts tool_call arguments sent as a JSON string (sei#62)', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init: { body: string }) =>
+      jsonResponse({ message: { role: 'assistant', content: '', tool_calls: [{ id: 'call_1', function: { name: 'visit', arguments: '{"ref":"https://x.org"}' } }] }, done_reason: 'stop' }),
+    );
+    const p = createOllamaProvider({ model: 'm', fetchImpl: fetchImpl as unknown as typeof fetch });
+    const res = await p.call(params);
+    expect(res.toolUses).toEqual([{ id: 'call_1', name: 'visit', input: { ref: 'https://x.org' } }]);
+  });
+
+  it('does not run <tool_call> markup when no tools were offered, but keeps it out of the reply', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init: { body: string }) =>
+      jsonResponse({ message: { role: 'assistant', content: 'hm <tool_call>{"name":"search","arguments":{"query":"x"}}</tool_call>' }, done_reason: 'stop' }),
+    );
+    const p = createOllamaProvider({ model: 'm', fetchImpl: fetchImpl as unknown as typeof fetch });
+    const res = await p.call(params);
+    expect(res.toolUses).toEqual([]);
+    expect(res.text).toBe('hm');
+  });
 });
 
 // 261010 ("Ollama vision models all not working").
@@ -155,6 +175,26 @@ describe('createOllamaProvider: images and tool-less vision models', () => {
     await p2.call(call);
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(JSON.parse(fetchImpl.mock.calls[2][1].body).tools).toBeUndefined();
+  });
+
+  it('tells a tool-less model it cannot use tools, on the retry and on later calls (sei#62)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const fetchImpl = vi.fn(async (_url: string, init: { body: string }) =>
+      JSON.parse(init.body).tools
+        ? errorResponse(400, { error: 'm does not support tools' })
+        : jsonResponse({ message: { role: 'assistant', content: 'cannot check that right now' }, done_reason: 'stop' }),
+    );
+    const p = createOllamaProvider({ model: 'm', fetchImpl: fetchImpl as unknown as typeof fetch });
+    const call = { maxTokens: 50, system: 'SYS', tools, messages: [{ role: 'user', content: 'news?' }] } as never;
+    await p.call(call);
+    await p.call(call);
+    const firstSystem = JSON.parse(fetchImpl.mock.calls[0][1].body).messages[0].content;
+    expect(firstSystem).toBe('SYS');
+    for (const i of [1, 2]) {
+      const sys = JSON.parse(fetchImpl.mock.calls[i][1].body).messages[0].content;
+      expect(sys).toBe(`SYS${NO_TOOLS_PROMPT_NOTE}`);
+    }
   });
 
   it('a forced tool on a tool-less model still lands through the JSON fallback', async () => {

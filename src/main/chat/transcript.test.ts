@@ -4,7 +4,7 @@
  * only move in whole steps, counted on absolute transcript positions.
  */
 import { describe, it, expect } from 'vitest';
-import { SAVED_NOTE, savedNoteMarker, toMessages, voiceWindowStart } from './transcript';
+import { lookupMarker, SAVED_NOTE, savedNoteMarker, toMessages, voiceWindowStart } from './transcript';
 import type { ChatMessage } from '../../shared/ipc';
 
 /** A transcript of `n` alternating user/companion rows; row text = absolute position. */
@@ -226,5 +226,34 @@ describe('saved-memory marker (pass 71)', () => {
     const play = { id: 'p', role: 'system', text: 'You and Sui played Minecraft.', ts: T0 + 60_000, event: { kind: 'play' } } as unknown as ChatMessage;
     const out = toMessages([...convo.slice(0, 2), play, ...convo.slice(2)], { memorySavedAt: [T0 + 30_000] });
     expect(JSON.stringify(out)).not.toContain(SAVED_NOTE);
+  });
+});
+
+// sei#62: chat lines written from a lookup carry ChatMessage.lookup, and the
+// marker before them now names visited pages too.
+describe('lookupMarker', () => {
+  it('renders a search-only lookup exactly as before (backseat cached prefixes)', () => {
+    expect(lookupMarker({ queries: ['netherite armor'] })).toBe('[results of your web search for "netherite armor" came back here]');
+  });
+  it('names the pages visit() opened, alone or with a search', () => {
+    expect(lookupMarker({ queries: [], pages: ['https://x.org/a'] })).toBe('[the page you opened (https://x.org/a) came back here]');
+    expect(lookupMarker({ queries: ['q'], pages: ['https://x.org/a', 'https://x.org/b'] })).toBe(
+      '[results of your web search for "q" and the pages you opened (https://x.org/a, https://x.org/b) came back here]',
+    );
+  });
+  it('is null with no lookup', () => {
+    expect(lookupMarker(undefined)).toBeNull();
+    expect(lookupMarker({ queries: [' '] })).toBeNull();
+  });
+  it('goes before a companion line in toMessages; an unmarked line gets none', () => {
+    const rows: ChatMessage[] = [
+      { id: '1', role: 'user', text: 'open the link', ts: 1 },
+      { id: '2', role: 'companion', text: 'it asks for a monitor picker', ts: 2, lookup: { queries: [], pages: ['https://x.org/61'] } },
+      { id: '3', role: 'user', text: 'and the news?', ts: 3 },
+      { id: '4', role: 'companion', text: 'i looked, nothing big', ts: 4 },
+    ];
+    const flat = JSON.stringify(toMessages(rows));
+    expect(flat).toContain('[the page you opened (https://x.org/61) came back here]');
+    expect(flat.match(/came back here/g)).toHaveLength(1);
   });
 });

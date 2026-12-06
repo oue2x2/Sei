@@ -824,6 +824,25 @@ built for the loop itself.
   the pre-search line was pushed twice (the client-tool emit used the full
   text instead of the already-split remainder), and `textOf` joins text
   blocks with a space, not `''`.
+- **Lookups are marked in chat history (sei#62).** The chat hop loop
+  records the queries of search() calls and the pages of visit() calls that
+  returned results (`lookupLabel`, letter refs resolved to URLs) and puts
+  them on the next companion line as `ChatMessage.lookup` (`pages` is new,
+  backseat only ever set `queries`). `toMessages` renders `lookupMarker`
+  before that line, so a real lookup and a "lemme check" with no tool call
+  behind it look different in later turns, and CHAT_BASELINE says only
+  marked lines were looked up. The single-shot voice turns
+  (`followUpWebTools`) do not mark yet. Before this the baseline pointed at
+  a "what you looked up" block the chat surface never had.
+- **Ollama in chat (sei#62):** `src/main/llm/ollamaResponse.ts` reads the
+  /api/chat body as one object or merged NDJSON (tool_calls can sit in a
+  non-final chunk), accepts JSON-string arguments, and runs a `<tool_call>`
+  block left in `content` (Hermes JSON or Qwen XML form, offered tools only,
+  markup removed). A model in `NO_TOOLS_MODELS` gets `NO_TOOLS_PROMPT_NOTE`
+  so it does not claim lookups. Each call logs
+  `[sei] ollama call ... tools_sent= tool_calls= text_tool_calls=` and the
+  hop loop logs `tools= tool_uses=`, `web tools ok= failed=` and
+  `continuation hop=N`: counts only, never prompt, reply or page text.
 - **Settings:** the "Web search" tab of the "Games & search" group
   (`SearchSettingsSection`, an `extraTabs` entry of `GamesSettingsGroup`;
   its own group above About until 261023) is the only UI: provider `Seg` (Auto (free) / Brave / Tavily / Serper) plus a
