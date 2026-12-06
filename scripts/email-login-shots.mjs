@@ -8,7 +8,8 @@
  *
  * Same machinery as playtime-shots.mjs: the renderer's Vite dev server and
  * Chrome through playwright, on the `?dashshot=authchoice|signinmodal|onboard`
- * harnesses (devHarnessStubs.ts answers the email-login IPC: code 000000 is
+ * harnesses, and `?dashshot=screen&modal=signin` for SignInModal over the
+ * app (devHarnessStubs.ts answers the email-login IPC: code 000000 is
  * wrong, anything else is a new address, which shows the birthday + Terms
  * step). Each shot walks the real UI there: type the address, Continue, type
  * the code. Everything it starts is closed before it exits. CHROME_PATH
@@ -47,6 +48,13 @@ const SHOTS = {
   'authchoice-code-ru': ['dashshot=authchoice&lang=ru', ['email']],
   'signinmodal-profile-zh': ['dashshot=signinmodal&lang=zh', ['email', 'code']],
   'onboard-code-ja': ['dashshot=onboard&signin=1&lang=ja', ['email']],
+  // 261207: SignInModal is the same light blue card, over the app (Home).
+  'app-signin': ['dashshot=screen&modal=signin', []],
+  'app-signin-code': ['dashshot=screen&modal=signin', ['email']],
+  'app-signin-profile': ['dashshot=screen&modal=signin', ['email', 'code']],
+  'app-signin-framing': ['dashshot=screen&modal=signin&framing=share%20this%20companion', []],
+  'app-signin-code-ja': ['dashshot=screen&modal=signin&lang=ja', ['email']],
+  'app-signin-chatgpt-code': ['dashshot=screen&modal=signin', ['chatgpt']],
 };
 const names = arg('shots', Object.keys(SHOTS).join(',')).split(',');
 
@@ -57,6 +65,9 @@ async function step(page, s) {
     await field.fill('player@example.com');
     await page.keyboard.press('Enter');
     await page.waitForTimeout(900);
+  } else if (s === 'chatgpt') {
+    await page.getByRole('button', { name: /ChatGPT/ }).first().click();
+    await page.waitForTimeout(1200);
   } else if (s === 'code' || s === 'wrong') {
     await page.keyboard.type(s === 'wrong' ? '000000' : '123456', { delay: 30 });
     await page.waitForTimeout(900);

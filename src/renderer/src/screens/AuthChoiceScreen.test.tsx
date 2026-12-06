@@ -132,8 +132,9 @@ describe('AuthChoiceScreen (B2 embedded sign-in)', () => {
   });
 
   it('Test 10: both surfaces share the email login hook and drop the password form', () => {
-    const modalPath = resolve(__dirname, '../components/SignInModal.tsx');
-    for (const path of [TSX_PATH, modalPath]) {
+    // 261207: SignInModal and onboarding share the light blue LoginCard.
+    const cardPath = resolve(__dirname, '../onboard/LoginCard.tsx');
+    for (const path of [TSX_PATH, cardPath]) {
       const source = readFileSync(path, 'utf-8');
       expect(source.includes('useEmailLogin(')).toBe(true);
       expect(source.includes('type="password"')).toBe(false);

@@ -135,11 +135,7 @@ export function AuthChoiceScreen({
         </div>
         <div className={styles.formPanel}>
           <h1 className={styles.title}>{t('Enter your code')}</h1>
-          <p className={styles.bodyText}>
-            {t('We sent a 6-digit code to {email}. Check spam if it is not there.', {
-              email: login.email.trim(),
-            })}
-          </p>
+          <p className={styles.bodyText}>{login.email.trim()}</p>
           <CodeInput
             value={login.code}
             onChange={login.setCode}
@@ -194,9 +190,6 @@ export function AuthChoiceScreen({
         </div>
         <div className={styles.formPanel}>
           <h1 className={styles.title}>{t('Create your Sei account')}</h1>
-          <p className={styles.bodyText}>
-            {t('{email} is new to Sei. One more step and you are in.', { email: login.email.trim() })}
-          </p>
           <div className={styles.form}>
             <BirthdayAndTerms
               login={login}

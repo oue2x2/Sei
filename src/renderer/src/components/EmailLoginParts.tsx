@@ -2,7 +2,8 @@
  * Shared pieces of the email + code login (261206) that every sign-in surface
  * renders the same way: the new-account step's birthday + Terms fields, and
  * the resend button's label. Layout and class names stay with each surface
- * (AuthChoiceScreen, SignInModal, the onboarding AuthPanel); the copy and the
+ * (AuthChoiceScreen, and onboard/LoginCard, which onboarding and SignInModal
+ * share since 261207); the copy and the
  * COPPA birthday semantics live here once.
  */
 import React from 'react';

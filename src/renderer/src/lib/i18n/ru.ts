@@ -2655,7 +2655,6 @@ export const RU: Record<string, string> = {
   "We already sent a code to this address. It still works.": "Мы уже отправили код на этот адрес. Он всё ещё действует.",
   "Send a new code in {n}s": "Новый код через {n} с",
   "Use a different email": "Указать другой email",
-  "{email} is new to Sei. One more step and you are in.": "Адрес {email} ещё не зарегистрирован в Sei. Остался один шаг.",
   "Couldn't reach Sei's sign-in server. Check your connection and try again.": "Не удалось связаться с сервером входа Sei. Проверьте подключение и попробуйте ещё раз.",
   "Sei is sending a lot of sign-in emails right now. Try again in a few minutes, or use Google or ChatGPT.": "Sei сейчас отправляет очень много писем для входа. Попробуйте через несколько минут или войдите через Google или ChatGPT.",
   "Too many sign-in codes were asked for from this network. Try again later, or use Google or ChatGPT.": "С этой сети запросили слишком много кодов для входа. Попробуйте позже или войдите через Google или ChatGPT.",

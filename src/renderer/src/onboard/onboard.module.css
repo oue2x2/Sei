@@ -38,6 +38,12 @@
   inset: 0;
   overflow: hidden;
   user-select: none;
+}
+
+/* The scene's type and grain, also carried by the in-app login card
+   (.loginCardInApp, 261207), which renders outside .card. */
+.card,
+.loginCardInApp {
   font-family: var(--sans, 'Rajdhani', 'Noto Sans', sans-serif);
   /* WHITE speckle (260729), verified live in Chromium. Three load-bearing
      pieces, learned the hard way: (1) color-interpolation-filters='sRGB' —
@@ -801,6 +807,72 @@
 
 .tosRow input {
   margin-top: 3px;
+}
+
+/* ── Login card (LoginCard.tsx, 261207) ───────────────────────────────── */
+
+/* Buttons on the login card carry no border line (product call 261207);
+   the fill alone separates them. */
+.loginCard .pill {
+  border-color: transparent;
+}
+
+/* The address a code went to: the code step's only line. */
+.codeTo {
+  overflow-wrap: anywhere;
+}
+
+/* In the app (SignInModal) the card sits in ModalShell's scrim instead of
+   floating on the scene's sky: laid out in flow, with the sky painted under
+   its own translucent white so it reads exactly as it does in onboarding. */
+.loginCardInApp {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: none;
+  animation: none;
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+  backdrop-filter: none;
+  background-color: #9cc3fc;
+  background-image: linear-gradient(rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.22)), var(--grain);
+  user-select: text;
+}
+
+/* ModalShell's panel around the in-app card: no surface, padding or shadow
+   of its own (the card is the surface). Doubled class to beat ModalShell's
+   single-class .panel regardless of stylesheet order. */
+.loginCardHost.loginCardHost {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  border-radius: 22px;
+  overflow: visible;
+}
+
+.loginClose {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 4px;
+  margin: 0;
+  line-height: 0;
+  color: #23283a;
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.loginClose:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.loginClose:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 /* ── Setup state (boxless, 260729) ─────────────────────────────────────── */

@@ -6,8 +6,8 @@
  *   code     the 6-digit code we emailed (auto-submits on the 6th digit)
  *   profile  NEW accounts only: date of birth (COPPA) + Terms, then in
  *
- * Three surfaces show it (AuthChoiceScreen, SignInModal, the onboarding
- * AuthPanel) and differ only in chrome; the behaviour lives here so they can
+ * Two components show it (AuthChoiceScreen, and onboard/LoginCard, which the
+ * onboarding scene and SignInModal share since 261207) and differ only in chrome; the behaviour lives here so they can
  * not drift. Main owns the network, the email budget and the session
  * (src/main/auth/emailCodeLogin.ts); this hook owns entry, the resend
  * cooldown and the copy.

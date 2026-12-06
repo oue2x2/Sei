@@ -79,7 +79,10 @@ if (import.meta.env.DEV && w && w.sei == null && new URLSearchParams(w.location.
   // picks the code step the stubbed login answers; &gpt=fail answers a
   // linked-elsewhere refusal instead. Code 000000 is "wrong", anything else
   // signs in.
-  const authMode = ['authchoice', 'signinmodal'].includes(params.get('dashshot') ?? '');
+  // ?dashshot=screen&modal=signin (261207): SignInModal over the app, same stubs.
+  const authMode =
+    ['authchoice', 'signinmodal'].includes(params.get('dashshot') ?? '') ||
+    (params.get('dashshot') === 'screen' && params.get('modal') === 'signin');
   // ?dashshot=voicekey (261020, T158): the ElevenLabs key surfaces.
   // `&backend=local` for My key (default Sei Cloud), `&key=1` for a saved key.
   const voiceKeyMode = (params.get('dashshot') ?? '') === 'voicekey';
@@ -508,7 +511,7 @@ if (import.meta.env.DEV && w && w.sei == null && new URLSearchParams(w.location.
           },
         }
       : {}),
-    // The onboarding AuthPanel reuses the same ChatGPT stubs (?dashshot=onboard).
+    // The onboarding LoginCard reuses the same ChatGPT stubs (?dashshot=onboard).
     ...(authMode || onboardMode
       ? {
           regionStatus: async () => ({ blocked: false }),
