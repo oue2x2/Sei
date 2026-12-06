@@ -54,6 +54,11 @@
  *                    it the active image is a regenerated version
  *     &noskin=1      (character) skin still the creation placeholder, so
  *                    the Look section shows Add / Generate
+ *     &attach=1      (chat, T630) the last exchange carries an image and a
+ *                    file (bubble thumbnails / chips)
+ *     &readaloud=1   (chat, T630) "Read replies aloud" on; &readaloudnotice=1
+ *                    adds its quiet failure notice
+ *     &novision=1    (chat, T630) the active model cannot see images
  *
  * The World tab and a profile opened from World: ?dashshot=screen&screen=world|worldprofile
  * (DevWorldShot, 261110).
@@ -228,6 +233,46 @@ const VOICES = [
   ['v-river', 'River', 'neutral', 'adult', 'relaxed and even'],
 ].map(([id, label, gender, age, vibe]) => ({ id, label, gender, age, tags: [], vibe }));
 
+/** T630: a JPEG thumbnail drawn on the spot (a sky over grass with a hut), as
+ * the composer would store it, and the exchange that carried it. */
+function shotThumb(): string {
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 100;
+  const g = c.getContext('2d');
+  if (!g) return '';
+  g.fillStyle = '#8fc9ff';
+  g.fillRect(0, 0, 160, 100);
+  g.fillStyle = '#5aa04a';
+  g.fillRect(0, 64, 160, 36);
+  g.fillStyle = '#8a5a2b';
+  g.fillRect(58, 38, 44, 30);
+  g.fillStyle = '#6b3f1d';
+  g.fillRect(74, 50, 12, 18);
+  return c.toDataURL('image/jpeg', 0.7);
+}
+
+function attachRows(): Array<Record<string, unknown>> {
+  return [
+    {
+      id: 'shot-att-1',
+      role: 'user',
+      text: 'this is the base so far, and the plan for the roof',
+      ts: now - 5.5 * HOUR,
+      attachments: [
+        { id: 'a1', kind: 'image', name: 'base.png', mime: 'image/jpeg', size: 182_000, thumb: shotThumb() },
+        { id: 'a2', kind: 'text', name: 'roof-plan.md', mime: 'text/plain', size: 1_200 },
+      ],
+    },
+    {
+      id: 'shot-att-2',
+      role: 'companion',
+      text: 'oh the dock looks so good from up here. the plan works, just do the west side first',
+      ts: now - 5.4 * HOUR,
+    },
+  ];
+}
+
 function seed(): void {
   const shotLang = params.get('lang');
   if (isUiLanguage(shotLang)) useLangStore.getState().setLang(shotLang);
@@ -236,8 +281,10 @@ function seed(): void {
   const sei = window.sei as unknown as Record<string, unknown>;
   // The stub Proxy forwards writes to its target, so these replace answers.
   Object.assign(sei, {
-    chatHistory: async () =>
-      CHAT.map(([role, text, hoursAgo], i) => ({ id: `shot-${i}`, role, text, ts: now - hoursAgo * HOUR })),
+    chatHistory: async () => [
+      ...CHAT.map(([role, text, hoursAgo], i) => ({ id: `shot-${i}`, role, text, ts: now - hoursAgo * HOUR })),
+      ...(params.get('attach') === '1' ? attachRows() : []),
+    ],
     chatPreviews: async () => ({
       [SUI]: { role: 'companion', text: CHAT[CHAT.length - 1][1], ts: now - 5.8 * HOUR },
       [LYRA]: { role: 'companion', text: 'the cauliflower is ready, come look', ts: now - 26 * HOUR },
@@ -396,6 +443,11 @@ function seed(): void {
   // The profile tab (someone else's companion) or section (your own) to open on.
   const shotTab = params.get('tab');
   if (isProfileFocus(shotTab)) requestProfileFocus(shotTab);
+  if (params.get('readaloud') === '1') useUiStore.getState().setChatReadAloud(true);
+  if (params.get('readaloudnotice') === '1') {
+    useUiStore.getState().setChatReadAloudNotice('[voice paused, out of credits]');
+  }
+  if (params.get('novision') === '1') useUiStore.getState().setLlmVision('no');
   const nav = useUiStore.getState().navigate;
   if (screen === 'home') nav({ kind: 'home' });
   if (screen === 'character') nav({ kind: 'character', id: SUI });

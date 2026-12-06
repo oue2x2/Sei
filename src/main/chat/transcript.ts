@@ -7,6 +7,7 @@
 import type { ChatMessage } from '../../shared/ipc';
 import { formatChatTimestamp } from './foldPrompt';
 import { playStoryText } from './playSummary';
+import { attachmentNote } from '../../shared/chatAttachments';
 
 /**
  * Voice-call transcript window (261024). A call sends only the recent rows
@@ -170,9 +171,13 @@ export function toMessages(
       // A quoted reply is surfaced to the model as a short lead-in so it knows
       // what the user is referring to, then the actual message text.
       content = m.text;
+      // T630: attachments show as their names only. The content itself rode
+      // the turn it was sent on (chatService appendUncachedBlocks).
+      const attached = attachmentNote(m.attachments);
+      if (attached) content = content.trim() ? `${content} ${attached}` : attached;
       if (m.replyTo) {
         const who = m.replyTo.role === 'companion' ? 'your earlier message' : 'their earlier message';
-        content = `(replying to ${who}: "${m.replyTo.text}")\n${m.text}`;
+        content = `(replying to ${who}: "${m.replyTo.text}")\n${content}`;
       }
       role = m.role === 'companion' ? 'assistant' : 'user';
       // 261003b: a line spoken from a real web lookup gets the lookup in front

@@ -90,6 +90,7 @@ export type { OsPermissionKind, OsPermissionStatus, PermissionResume } from './p
 import type { McDashboardSnapshot, McDashboardSnapshotPush } from './mcDashboardIpc';
 import type { GameId, WorldState, WorldStates, GameDashboardSnapshot } from './gameIpc';
 import type { HomeNextStep } from './homeNextStep';
+import type { ChatAttachmentRef, ChatAttachmentUpload } from './chatAttachments';
 import { StardewIpcChannel, type StardewChooseFolderResult, type StardewGameRunning, type StardewInstallState, type StardewInstallProgressEvent, type StardewLaunchResult } from './stardewIpc';
 import { GameIpcChannel } from './gameIpc';
 export type { GameId, WorldState, WorldStates, GameDashboardSnapshot } from './gameIpc';
@@ -590,6 +591,14 @@ export interface ChatMessage {
    * card under the line that asked for it.
    */
   clip?: { path: string; reason: string };
+  /**
+   * T630 (product call (261206)): images / documents the player attached to
+   * this message. Only the light reference is persisted (name, kind, size, a
+   * small thumbnail for images), never the payload: the content rode the one
+   * turn it was sent on, and history, folds and memory see attachmentNote().
+   * See shared/chatAttachments.ts.
+   */
+  attachments?: ChatAttachmentRef[];
   /**
    * 261003b: set on the first companion line spoken from the results of a web
    * lookup (backseat game sessions), with the queries that ran. The chat brain
@@ -2374,6 +2383,9 @@ export interface RendererApi {
      *  call the player's line stays visible (ChatMessage.typed); the reply is
      *  spoken and hidden. */
     typed?: boolean;
+    /** T630: images / docs attached in the composer (shared/chatAttachments.ts).
+     *  Typed chat only; main drops them on a call or a routed game turn. */
+    attachments?: ChatAttachmentUpload[];
   }): Promise<ChatSendResult>;
   /**
    * Multi-companion voice (260706): silently record a line spoken on the call

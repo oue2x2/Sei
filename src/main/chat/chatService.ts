@@ -21,12 +21,21 @@ import { getCharacter, patchCharacter } from '../characterStore';
 import { CHAT_TIMEOUT_MS } from './sdk';
 // The multi-provider LLM layer (china-compat W1). Anthropic (cloud-proxy and
 // local BYOK) rides the exact old SDK path inside it, streaming included.
-import { buildLlmProvider } from '../llm';
+import { activeLlmVision, buildLlmProvider } from '../llm';
+import {
+  attachCapability,
+  attachmentBlocks,
+  attachmentNote,
+  normalizeUploads,
+  refOf,
+  type ChatAttachmentUpload,
+} from '../../shared/chatAttachments';
 import { classifyUsageLimit, raiseUsageLimitPopup } from './usageLimit';
 import {
   buildSystemBlocks,
   markLastMessageCached,
   appendUncachedTail,
+  appendUncachedBlocks,
   clockTailNote,
   chatSurfaceTools,
   SELF_LAUNCH_GAMES,
@@ -1004,6 +1013,8 @@ async function sendChatMessageImpl(
      * (the call's) but gains `typed`, so the chat still shows it. The reply is
      * spoken and stays hidden. */
     typed?: boolean;
+    /** T630: composer attachments. Typed chat only: dropped on a call. */
+    attachments?: ChatAttachmentUpload[];
   },
   deps: ChatDeps,
 ): Promise<ChatSendResult> {
@@ -1020,12 +1031,21 @@ async function sendChatMessageImpl(
     if (!character) throw new Error('Character not found');
     const config = await loadConfig();
 
+    // T630: attachments ride typed chat only (a call turn is spoken and has
+    // no composer tray). Re-validated here; only the reference is persisted.
+    const uploads = args.voiceCall === true ? [] : normalizeUploads(args.attachments);
+    const attachmentRefs = uploads.map(refOf);
+    // An attachments-only message whose files all failed main's checks has
+    // nothing left to say; never persist an empty row.
+    if (!args.text && uploads.length === 0) throw new Error('Nothing to send');
+
     const userMsg: ChatMessage = {
       id: randomUUID(),
       role: 'user',
       text: args.text,
       ts: Date.now(),
       ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+      ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
       // Sent during a live call → a call row (the reply is spoken). Hidden in
       // the chat UI when it was a transcribed utterance; a TYPED line stays
       // visible (261124: it is not a caption, and hiding it made the
@@ -1049,10 +1069,12 @@ async function sendChatMessageImpl(
       // framing (deliverSeiChat) from the "Sei chat / NOT in the game" wrapper
       // to in-game voice delivery.
       const voice = args.voiceCall === true;
+      // T630: the live game takes text only; attachments become their note.
+      const routedText = [args.text.trim(), attachmentNote(attachmentRefs)].filter(Boolean).join(' ');
       if (
         deps.routeToBot(args.characterId, {
           from,
-          text: args.text,
+          text: routedText,
           voice,
           ...(voice && args.interrupted ? { interrupted: args.interrupted } : {}),
         })
@@ -1135,6 +1157,29 @@ async function sendChatMessageImpl(
     appendUncachedTail(messages, roomChangeTurnNote(args.characterId, prep.room), editorNote, prep.clockNote);
     mark?.('prompt_built_ms');
     const llm = await llmReady;
+    // T630: this turn's attachments, after the cache breakpoint. Capability is
+    // main's own reading, from the same source Backseat and Draw! gate on
+    // (activeLlmVision); a kind the model cannot take is named instead.
+    if (uploads.length) {
+      const vision = await activeLlmVision();
+      const cap = attachCapability({ vision, provider: llm.backend === 'cloud-proxy' ? null : llm.kind });
+      appendUncachedBlocks(messages, attachmentBlocks(uploads, cap));
+      // Shape only: how many, which kinds, which model family; never names or contents.
+      const kinds = [...new Set(uploads.map((u) => u.kind))].sort().join(',');
+      const unread = uploads.filter((u) => (u.kind === 'image' && !cap.images) || (u.kind === 'pdf' && !cap.pdf)).length;
+      void loadAnalytics()
+        .then(({ capture }) =>
+          capture('chat_attachment_sent', {
+            character_id: args.characterId,
+            count: uploads.length,
+            kinds,
+            model_family: llm.backend === 'cloud-proxy' ? 'cloud' : llm.kind,
+            unread,
+            dropped: (args.attachments?.length ?? 0) - uploads.length,
+          }),
+        )
+        .catch(() => {});
+    }
     if (editorNote && args.voiceCall === true) await appendCallPicture(args.characterId, prep.room, llm, messages);
 
     // Voice calls (260706): STREAM the reply so TTS can start on sentence 1 while

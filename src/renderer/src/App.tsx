@@ -730,6 +730,8 @@ export function App(): React.ReactElement {
           useUiStore.getState().setCallBackdropPrefs(cfg.call_backdrop ?? {});
           // Sticky chat side-panel visibility (default shown).
           useUiStore.getState().setChatPanelHidden(cfg.chat_panel_hidden === true);
+          // T630: read replies aloud in text chat (default off).
+          useUiStore.getState().setChatReadAloud(cfg.chat_read_aloud === true);
           // Product analytics opt-out (default OFF = analytics on).
           useUiStore.getState().setAnalyticsOptOut(cfg.analytics_opt_out === true);
           // Custom app background (Theme section, 260724).
@@ -989,6 +991,8 @@ export function App(): React.ReactElement {
           useUiStore.getState().setCallBackdropPrefs(cfg.call_backdrop ?? {});
           // Sticky chat side-panel visibility (default shown).
           useUiStore.getState().setChatPanelHidden(cfg.chat_panel_hidden === true);
+          // T630: read replies aloud in text chat (default off).
+          useUiStore.getState().setChatReadAloud(cfg.chat_read_aloud === true);
           // Product analytics opt-out (default OFF = analytics on). Without this
           // seed the store's `false` default made the Settings toggle show ON
           // even when the profile's config.json had analytics_opt_out: true

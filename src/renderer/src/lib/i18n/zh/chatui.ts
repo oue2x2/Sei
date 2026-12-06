@@ -235,4 +235,17 @@ export const ZH_CHATUI: Record<string, string> = {
   'Call me': '给我打电话',
   // 261023: Backseat leads the card (a screen share, over any game).
   'Show me your game': '让我看你玩游戏',
+  // T630: chat attachments + read replies aloud.
+  "Read replies aloud": "朗读回复",
+  "Attach files": "添加附件",
+  "This model can't see images": "这个模型看不到图片",
+  "Attachments are off during calls and games": "通话和游戏中无法添加附件",
+  "Drop files to attach": "拖放文件以添加附件",
+  "This model can't read PDFs yet. Paste the text or attach a text file instead.": "这个模型暂时读不了 PDF。请粘贴文字，或改为添加文本文件。",
+  "Up to {count} attachments per message": "每条消息最多{count}个附件",
+  "Those files are too large together. Try fewer or smaller ones.": "这些文件加起来太大了。请少选几个，或换小一点的文件。",
+  "That file is too large. Images can be up to 10 MB, documents up to 2 MB.": "文件太大了。图片最大 10 MB，文档最大 2 MB。",
+  "That file type is not supported.": "不支持这种文件类型。",
+  "That file could not be read.": "无法读取这个文件。",
+  "[no voice to read with, set one up in Playtime]": "[没有可用于朗读的声音，请在游玩时长中设置]",
 };
