@@ -167,12 +167,15 @@ lives on the wallpaper, not in the app or a tray.
 - Move out → the first press turns the button into "Move out?" for 4 s, a
   second press sends the action; main `stopSeilinkHost('user_stop', 'dock')`.
 - 261120 Pin on top (first button, PinIcon, ink fill while on) → main
-  `setSeilinkPinned(!pinned, 'dock')`: she floats in the always-on-top
+  `pressSeilinkPin('dock')` (261207: pins her, or brings her back when she
+  floats for any reason; `dock-state.pinned` now means "she floats":
+  pinned, or floated by a call with Calls & games on; modes in
+  docs/agents/avatar-overlay.md): she floats in the always-on-top
   avatar overlay (main/callOverlay.ts) and the room draws without her
   (SeilinkHostView hides her wrap: no click area, no bubbles; idle lines
   skip as `pinned`). Saved on `seilink_moved_in.pinned`, pushed back as
   `dock-state.pinned` and `SeilinkHostStatus.pinned`; the overlay's edit-mode
-  "Back to the room" unpins (`seilink:pin-set`, via `overlay`). A restore
+  "Back to the room" unpins (`seilink:pin-press`, via `overlay`). A restore
   keeps it; a new move-in, move-out, removal or account switch ends it; a
   failed host keeps her floating. Rules: shared/seilinkPin.ts,
   docs/agents/avatar-overlay.md.
@@ -1476,3 +1479,22 @@ revert on cancel); the host's coverage detection to ignore our own overlay
 (it pauses the wallpaper while a window covers it); and the talk box and
 calls bridged into the overlay. Until then: work-area staging, Minimize
 other windows, and the go-to-desktop hint.
+
+## Her spot in the room (261207, T641)
+
+The room editor moves and scales her: press her to select (toolbar: Smaller,
+Larger, Reset), drag to move, wheel or pinch to scale, arrows and -/+ while
+selected; a click without a drag still opens Avatar. Saved on the
+companion's RoomState as `spots[presetId] = {dx, dy, zoom}` (offset from the
+pack's seat in canvas px, size multiplier; shared/seilinkSpot.ts), sanitized
+by main (`sanitizeSpots`), kept across room switches and the guided setup's
+bare room. Bounds (`clampSpot`): about 0.8 of her height sideways (less as
+she grows), down up to 0.15, never up (every figure is cut at the bottom;
+lifted, the edge floats), zoom 0.6 to 1.3. Within 0.06 of her height of the
+seat she snaps onto it and stays seated: a zoom there scales her seat with
+her about her bottom centre, composed with the pack's fit for her figure
+(`seatTransform` / `seatBox` in roomDrawPlan). Moved off it, the seat is
+drawn as painted. The desktop stage still frames the pack's seat
+(stageViewport), so moving her shows on the desktop. RoomCanvas, the picker,
+RoomTogether and the renderer all read `placedSpot`; the renderer rebuilds
+its caches only when her seat changes (structureKey), not while she slides.

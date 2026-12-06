@@ -95,6 +95,9 @@ export const EDIT_TYPES = [
   'widget_edit',
   'widget_move',
   'lighting',
+  // 261207 her spot in the room:
+  'her_move',
+  'her_zoom',
 ] as const;
 export type EditType = (typeof EDIT_TYPES)[number];
 
@@ -250,6 +253,11 @@ export function classifyEdit(prev: RoomState, next: RoomState, lightSlots?: Read
     }
   }
   if (!same(prev.lighting, next.lighting)) out.add('lighting');
+  // 261207: she was moved or scaled in this room (a reset counts as both it undoes).
+  const ha = spotEditOf(prev, next.preset);
+  const hb = spotEditOf(next, next.preset);
+  if (ha.dx !== hb.dx || ha.dy !== hb.dy) out.add('her_move');
+  if (ha.zoom !== hb.zoom) out.add('her_zoom');
   return [...out];
 }
 

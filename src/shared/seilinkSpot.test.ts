@@ -25,7 +25,7 @@ import {
   spotSnapPx,
   withSpot,
 } from './seilinkSpot';
-import { SEILINK_AVATAR_SPOT_EVENT, desktopSaveEvents, isSeilinkRendererEvent, sanitizeSeilinkTrack } from './seilinkTelemetry';
+import { SEILINK_AVATAR_SPOT_EVENT, classifyEdit, desktopSaveEvents, isSeilinkRendererEvent, sanitizeSeilinkTrack } from './seilinkTelemetry';
 
 const bundled = (id: string): RoomPresetManifest =>
   parseRoomManifest(JSON.parse(fs.readFileSync(path.resolve(__dirname, `../../resources/seilink-packs/${id}/manifest.json`), 'utf8')))!;
@@ -180,6 +180,14 @@ describe('her spot: the save event (shape only)', () => {
     expect(desktopSaveEvents(moved, home, ctx).find((x) => x.event === SEILINK_AVATAR_SPOT_EVENT)?.props).toMatchObject({ action: 'reset', seated: true, zoom: 1 });
     // No offsets leave the device.
     expect(JSON.stringify(e.props)).not.toMatch(/-300|60/);
+  });
+
+  it('the editor session counts her moves and zooms as edit types', () => {
+    const home = defaultRoomState('cozy');
+    expect(classifyEdit(home, moveAvatarSpot(cozy, home, 300, 0))).toEqual(['her_move']);
+    expect(classifyEdit(home, zoomAvatarSpot(cozy, home, 1.2))).toEqual(['her_zoom']);
+    const both = zoomAvatarSpot(cozy, moveAvatarSpot(cozy, home, 300, 0), 1.2);
+    expect(classifyEdit(both, resetAvatarSpot(cozy, both)).sort()).toEqual(['her_move', 'her_zoom']);
   });
 
   it('main rebuilds the event from the closed shape', () => {

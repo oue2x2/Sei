@@ -50,6 +50,7 @@ import { IpcChannel, type AvatarCamera, type CallOverlayState } from '../shared/
 import { loadConfig, updateConfig } from './configStore';
 import { loadAnalytics } from './lazyAnalytics';
 import { pinDurationBucket, type OverlayFailure } from '../shared/seilinkPin';
+import { seilinkHostStatus } from './seilink/host/seilinkHost';
 import { OVERLAY_DEFAULT_PLACE, overlayPlaceFor, withOverlayPlace, type OverlayPlace } from '../shared/overlayPlaces';
 import {
   samplePointer,
@@ -136,6 +137,8 @@ const CURSOR_POLL_MS = 120;
 let lastPointer: OverlayPointerSample | null = null;
 /** When the current window was revealed (avatar_overlay_shown's duration), 0 = not shown. */
 let shownAt = 0;
+/** 261207: why she floats this time: pinned (Always) or a call or game with her (Calls & games). */
+let shownSource: 'worldlink_pin' | 'worldlink_calls' = 'worldlink_pin';
 
 /** Overlay analytics, shape only (no ids, no text). Never throws. */
 function captureOverlay(event: 'avatar_overlay_shown' | 'avatar_overlay_failed', props: Record<string, unknown>): void {
@@ -432,7 +435,14 @@ function ensureWindow(): BrowserWindow | null {
   const reveal = (): void => {
     if (revealed || win.isDestroyed()) return;
     revealed = true;
-    if (!shownAt) shownAt = Date.now();
+    if (!shownAt) {
+      shownAt = Date.now();
+      try {
+        shownSource = seilinkHostStatus().pinned ? 'worldlink_pin' : 'worldlink_calls';
+      } catch {
+        shownSource = 'worldlink_pin';
+      }
+    }
     pushState();
     win.showInactive();
     // showInactive on an all-workspaces panel can itself trigger the demotion;
@@ -718,7 +728,7 @@ export function closeCallOverlay(): void {
   lastPointer = null;
   moveStartPos = null;
   if (shownAt) {
-    captureOverlay('avatar_overlay_shown', { duration_bucket: pinDurationBucket(Date.now() - shownAt), source: 'worldlink_pin' });
+    captureOverlay('avatar_overlay_shown', { duration_bucket: pinDurationBucket(Date.now() - shownAt), source: shownSource });
     shownAt = 0;
   }
   if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy();

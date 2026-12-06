@@ -77,10 +77,12 @@ first frame and on Chromium's gpu-info-update (at most every 5 s).
 | `seilink_editor_talk` | a message from the editor's talk box | outcome `sent`/`limit`/`error` | Is the talk box used, how often the cap blocks it |
 | `seilink_line_shown` | a bubble line shows | kind poke/idle/react, chars, expression `tag`/`lexicon`/`none` (261105: where her face for the line came from) | How much she talks on the desktop, and how often her face changes with it |
 | `seilink_dock_action` | a dock button | action edit/deafen/moveout, deafened? (the pin button reports as `seilink_pin`) | Dock use |
-| `seilink_pin` | 261120: she was pinned on top or brought back to her room | pinned, via `dock`/`overlay`, character_id | Is pin on top used, from where |
+| `seilink_pin` | 261120: she was pinned on top or brought back to her room | pinned, via `dock`/`overlay`/`call`/`settings`/`editor` (261207), character_id, active (261207: a call or game with her ran) | Is pin on top used, from where |
+| `seilink_float_mode` | 261207: the Float on top mode changed | mode `off`/`calls`/`always`, prev_mode, via (as above), character_id, active | Which mode people pick, from where |
 | `seilink_pin_ended` | a pin span ended | reason `unpin`/`move_out`/`replaced`/`disabled`/`character_removed`/`link_failed`/`account_switch`/`app_quit`, duration_bucket `lt1m`/`1_5m`/`5_30m`/`30m_2h`/`2_8h`/`gt8h`, character_id | How long she floats, how it ends |
 | `seilink_pin_failed` | a pin toggle did not take | failure_class `not_moved_in`/`unavailable`/`config_write`, via | Pin failures |
-| `avatar_overlay_shown` | the overlay window closed after showing (main/callOverlay.ts) | duration_bucket (as above), source `worldlink_pin` | Overlay health: how long it stays up |
+| `avatar_overlay_shown` | the overlay window closed after showing (main/callOverlay.ts) | duration_bucket (as above), source `worldlink_pin`/`worldlink_calls` (261207) | Overlay health: how long it stays up |
+| `seilink_avatar_spot` | 261207: a room editor save moved, scaled or reset her | action `moved`/`zoomed`/`moved_zoomed`/`reset`, seated, zoom (0.1 steps), side `left`/`center`/`right`, preset, surface, character_id (never the offsets) | Do people move or scale her, which way |
 | `avatar_overlay_failed` | the overlay window failed | failure_class `create_failed`/`load_failed`/`renderer_gone`/`reveal_backstop` | Overlay failures |
 
 Idle lines: a "due window" opens when her gap has passed. `idle_due` counts
@@ -221,6 +223,9 @@ state at close.
 the anchor changed) and `lighting`; panels `panel_misc` and
 `panel_lighting`; at close `widgets_at_close` and `lighting_at_close`
 (true when the lighting is not neutral).
+261207: `her_move` and `her_zoom` (she was moved or scaled in the room; a
+reset counts as what it undoes) and `panel_float` (the Float on top panel,
+resident only).
 
 ## Open at login (261107)
 

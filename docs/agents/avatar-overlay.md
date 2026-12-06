@@ -13,8 +13,8 @@ Pinned, the wallpaper room stays but draws without her (no click area, no
 bubbles, idle lines blocked `pinned`). The pin persists on
 `seilink_moved_in.pinned` (main-owned): a restart keeps it, a new move-in or
 move-out resets it, a failed host keeps her floating. Rules (pure, tested):
-`src/shared/seilinkPin.ts`; main: `setSeilinkPinned` in
-`main/seilink/host/seilinkHost.ts` (IPC `seilink:pin-set`). She is drawn as
+`src/shared/seilinkPin.ts`; main: `pressSeilinkPin` / `setSeilinkFloatMode`
+in `main/seilink/host/seilinkHost.ts` (261207, see below). She is drawn as
 her room draws her (participant `figure` = the room's avatar choice →
 `RoomAvatar`, held in place). Settings > Appearance > Avatar is GONE:
 `avatar_mode` and `call_overlay_enabled` stay in the schema but are never
@@ -24,6 +24,29 @@ borderless button primitive (`.btn`): view mode = move + pencil (+ mute,
 interrupt on her call); edit mode adds captions (on a call) and Back to the
 room. Analytics: `avatar_overlay_shown {duration_bucket, source}` and
 `avatar_overlay_failed {failure_class}` from callOverlay.ts.
+
+**261207 (T641): Float on top modes, per-companion place.** Three modes for
+the WorldLink companion (shared/seilinkPin.ts `FloatMode`): `off`, `calls`
+("Calls & games": she floats while a call, backseat, chess, Draw! or a
+summon runs with her, `activeWith`) and `always` (pinned). Stored as two
+flags: `seilink_moved_in.pinned` (Always; a new move-in starts unpinned) and
+the profile's `seilink_float_calls` (main-owned; calls reuse the last mode).
+Main decides (`floatsNow`), the renderer only reports activity with her
+(`seilink:activity` from CallOverlayPusher) and draws what
+`SeilinkHostStatus.floating` says. Homes: the dock pin (pins: Always),
+Settings > Appearance "Float on top" (FloatOnTopRow, quiet Seg), the room
+editor's rail "Float on top" panel (CompanionRoomEditor, resident only), and
+a pin pill on the call bar (CallControls) while she is on the call. Any pin
+press while she floats brings her back to the room (during a call it also
+turns Calls & games off); the call-bar pin from the room turns Calls & games
+on, the dock and overlay pins pin her. IPC `seilink:pin-press` (via
+`call`/`overlay`) and `seilink:float-set` (via `settings`/`editor`) replace
+`seilink:pin-set`; main: `pressSeilinkPin`, `setSeilinkFloatMode`,
+`setSeilinkActivity`. The overlay window keeps its geometry per companion in
+`avatar_overlay.places[characterId] = {size, width?, x?, y?}`
+(shared/overlayPlaces.ts; the old top-level size/x/y is never read for a
+figure). `avatar_overlay_shown.source` is `worldlink_pin` or
+`worldlink_calls`.
 
 Before 261120 (history): the overlay showed static portrait tiles or a
 per-character Live2D model per `avatar_mode` ('off' | 'activity' |
