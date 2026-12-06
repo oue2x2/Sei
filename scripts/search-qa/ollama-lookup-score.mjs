@@ -50,10 +50,14 @@ function score(recs) {
   const conv = new Map(recs.map((r) => [`${r.char}|${r.conv}|${r.rep}|${r.turn}`, r]));
   const rows = [];
   for (const [sc, rs] of Object.entries(by).sort()) {
-    const s = { sc, n: rs.length, toolFirst: 0, leaked: 0, ran: 0, cont: 0, grounded: 0, claimNoLookup: 0, promiseOnly: 0, errors: 0 };
+    const s = { sc, n: rs.length, toolFirst: 0, leaked: 0, ran: 0, cont: 0, grounded: 0, claimNoLookup: 0, promiseOnly: 0, errors: 0, otherTool: 0 };
     for (const r of rs) {
       const first = r.calls[0] ? parseRaw(r.calls[0].raw) : null;
-      const structured = first?.tool_calls?.length > 0;
+      // Only search()/visit() count as a lookup call; remember()/launch() in
+      // the first reply are counted apart (2b called launch('minecraft') for news).
+      const names = (first?.tool_calls ?? []).map((c) => c?.function?.name);
+      const structured = names.some((n) => n === 'search' || n === 'visit');
+      const otherTool = !structured && names.length > 0;
       const leaked = !structured && /<tool_call>|<function=/.test(first?.content ?? '');
       const ranOk = r.web.some((w) => !w.is_error && !w.threw);
       const earlier = r.turn > 0 ? conv.get(`${r.char}|${r.conv}|${r.rep}|${r.turn - 1}`) : null;
@@ -80,9 +84,10 @@ function score(recs) {
       s.claimNoLookup += claim ? 1 : 0;
       s.promiseOnly += promiseOnly ? 1 : 0;
       s.errors += r.error ? 1 : 0;
+      s.otherTool += otherTool ? 1 : 0;
       if (DUMP) {
         console.log(
-          `--- ${r.label} ${r.char} ${sc}#${r.rep} first=${structured ? 'tool' : leaked ? 'LEAKED' : 'text'} ran=${ranOk} calls=${r.calls.length} grounded=${grounded} claim=${claim}` +
+          `--- ${r.label} ${r.char} ${sc}#${r.rep} first=${structured ? 'tool' : leaked ? 'LEAKED' : otherTool ? `other(${names.join(',')})` : 'text'} ran=${ranOk} calls=${r.calls.length} grounded=${grounded} claim=${claim}` +
             ` num_ctx=${r.calls[0]?.req?.num_ctx} pec=${first?.prompt_eval_count} chars=${r.calls[0]?.req?.totalChars}${r.error ? ` ERR=${r.error.slice(0, 80)}` : ''}`,
         );
         if (first && !structured) console.log(`   first.content=${JSON.stringify(first.content.slice(0, 300))}`);
@@ -101,10 +106,10 @@ for (const f of files) {
   const recs = readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   console.log(`\n== ${f} (${recs.length} turns)`);
   const pct = (a, n) => `${a}/${n}`;
-  console.log('scen  n  toolFirst(leaked)  ran  cont  grounded  claimNoLookup  promiseOnly  err');
+  console.log('scen  n  toolFirst(leaked)  ran  cont  grounded  claimNoLookup  promiseOnly  err  otherTool');
   for (const s of score(recs)) {
     console.log(
-      `${s.sc.padEnd(5)} ${String(s.n).padStart(2)}  ${pct(s.toolFirst, s.n).padStart(6)}(${s.leaked})        ${pct(s.ran, s.n).padStart(4)} ${pct(s.cont, s.n).padStart(5)}  ${pct(s.grounded, s.n).padStart(6)}    ${pct(s.claimNoLookup, s.n).padStart(6)}        ${pct(s.promiseOnly, s.n).padStart(5)}    ${s.errors}`,
+      `${s.sc.padEnd(5)} ${String(s.n).padStart(2)}  ${pct(s.toolFirst, s.n).padStart(6)}(${s.leaked})        ${pct(s.ran, s.n).padStart(4)} ${pct(s.cont, s.n).padStart(5)}  ${pct(s.grounded, s.n).padStart(6)}    ${pct(s.claimNoLookup, s.n).padStart(6)}        ${pct(s.promiseOnly, s.n).padStart(5)}    ${s.errors}    ${pct(s.otherTool, s.n)}`,
     );
   }
 }
