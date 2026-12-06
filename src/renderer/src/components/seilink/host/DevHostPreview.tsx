@@ -150,6 +150,11 @@ function fakeBridge(params: URLSearchParams): SeilinkHostBridge {
       if (p === 'edit' || p === 'deafen' || p === 'pin') later(() => cb(p), 2600);
       return () => {};
     },
+    // 261207: &hover=1, the pointer over the dock (awake), for dock shots.
+    onHover: (cb: Cb<boolean>) => {
+      if (params.get('hover') === '1') later(() => cb(true), 0);
+      return () => {};
+    },
     setDock: () => {},
     dockAction: (a) => {
       console.log(`[dev host] dock action ${a}`);

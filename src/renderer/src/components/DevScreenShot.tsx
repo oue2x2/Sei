@@ -304,6 +304,18 @@ function seed(): void {
       dst_survivor: who === 'own' ? {} : { [SUI]: { prefab: 'willow' } },
     }),
     seilinkAvailability: async () => seilinkAvailability,
+    // 261207: Float on top answers as main would (the store is the status main pushes).
+    seilinkFloatSet: async (mode: 'off' | 'calls' | 'always') => {
+      const st = { ...useSeilinkStore.getState().status, float: mode, pinned: mode === 'always' ? true : undefined, floating: mode === 'always' || (mode === 'calls' && screen === 'call') || undefined };
+      useSeilinkStore.setState({ status: st });
+      return st;
+    },
+    seilinkPinPress: async () => {
+      const cur = useSeilinkStore.getState().status;
+      const st = cur.floating ? { ...cur, floating: undefined, pinned: undefined, float: 'off' as const } : { ...cur, floating: true, float: 'calls' as const };
+      useSeilinkStore.setState({ status: st });
+      return st;
+    },
     seilinkLoginItemGet: async () => loginItemState ?? { supported: false, enabled: false, needsApproval: false, decided: false },
     seilinkLoginItemSet: async (enabled: boolean) => ({ ...(loginItemState ?? { supported: true, needsApproval: false }), enabled, decided: true }),
     getCharacter: async (id: string) => CHARACTERS.find((c) => c.id === id) ?? null,
@@ -436,8 +448,12 @@ function seed(): void {
   }
   if (seilinkAvailability) useSeilinkStore.setState({ availability: seilinkAvailability });
   if (seilinkAvailability && params.get('movedin') === '1') {
+    // 261207 (T641): &float=off|calls|always, her Float on top mode (Settings row, call bar pin).
+    const fm = params.get('float');
+    const float = fm === 'calls' || fm === 'always' ? fm : 'off';
+    const floating = float === 'always' || (float === 'calls' && screen === 'call');
     useSeilinkStore.setState({
-      status: { state: 'running', characterId: SUI, covered: false, paused: false, fps: 30 },
+      status: { state: 'running', characterId: SUI, covered: false, paused: false, fps: 30, float, ...(float === 'always' ? { pinned: true } : {}), ...(floating ? { floating } : {}) },
     });
   }
   useLibraryStateStore.setState({

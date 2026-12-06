@@ -78,6 +78,10 @@ const SHOTS = {
   // 261120: pin on top. Pressing pin (she leaves the room), pinned (room without her, pin lit), unpinning.
   'host-day-pin-caption': { kind: 'host', q: 'time=day&press=pin', seq: [400, 1200, 2000, 2800] },
   'host-day-pinned': { kind: 'host', q: 'time=day&pinned=1' },
+  // 261207: the dock awake (pointer over it), pin off and on.
+  'dock-pin-off': { kind: 'host', q: 'time=day&hover=1' },
+  'dock-pin-on': { kind: 'host', q: 'time=day&hover=1&pinned=1' },
+  'dock-pin-on-night': { kind: 'host', q: 'time=night&hover=1&pinned=1' },
   'host-day-unpin-caption': { kind: 'host', q: 'time=day&pinned=1&press=pin', seq: [400, 1200, 2000, 2800] },
   'host-ru-pin-caption': { kind: 'host', q: 'time=day&lang=ru&press=pin', seq: [2000] },
   'host-ja-confirm-line': { kind: 'host', q: `time=day&lang=ja&confirm=1&line=${encodeURIComponent(LINE_JA)}` },
@@ -110,6 +114,12 @@ const SHOTS = {
   'settings-login-light': { kind: 'app', q: 'screen=settings&seilink=on&loginitem=on&theme=light', act: 'login-row' },
   'settings-login-dark': { kind: 'app', q: 'screen=settings&seilink=on&loginitem=on&theme=dark', act: 'login-row' },
   'settings-login-approval-dark': { kind: 'app', q: 'screen=settings&seilink=on&loginitem=approval&theme=dark', act: 'login-row' },
+  // 261207 (T641): Float on top: the Settings > Appearance row, and the pin on the call bar (off, and lit while she floats).
+  'settings-float-light': { kind: 'app', q: 'screen=settings&seilink=on&movedin=1&float=calls&theme=light', act: 'float-row' },
+  'settings-float-dark': { kind: 'app', q: 'screen=settings&seilink=on&movedin=1&float=always&theme=dark', act: 'float-row' },
+  'settings-float-ru-light': { kind: 'app', q: 'screen=settings&seilink=on&movedin=1&float=calls&theme=light&lang=ru', act: 'float-row' },
+  'call-pin-off-dark': { kind: 'app', q: 'screen=call&seilink=on&movedin=1&float=off&theme=dark', act: 'none' },
+  'call-pin-on-light': { kind: 'app', q: 'screen=call&seilink=on&movedin=1&float=calls&theme=light', act: 'none' },
   'character-menu-dark': { kind: 'app', q: 'screen=character&seilink=on&theme=dark', act: 'menu' },
   'character-menu-light': { kind: 'app', q: 'screen=character&seilink=on&theme=light', act: 'menu' },
   // 261105: her face for a line (needs --facepacks): neutral, the line's face while the bubble is up, neutral again.
@@ -178,6 +188,10 @@ async function act(page, what) {
       await page.waitForSelector('[data-setup-step="login"] [role="status"]', { timeout: 10_000 }).catch(() => console.log('  no login note'));
     }
     await page.waitForTimeout(900);
+  } else if (what === 'float-row') {
+    await page.waitForSelector('[data-testid="settings-float-on-top"]', { timeout: 15_000 }).catch(() => console.log('  no float row'));
+    await page.evaluate(() => document.querySelector('[data-testid="settings-float-on-top"]')?.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(400);
   } else if (what === 'menu') {
     const gear = page.getByRole('button', { name: 'Companion settings', exact: true }).first();
     await gear.click({ timeout: 10_000 }).catch(() => console.log('  no gear menu button'));
