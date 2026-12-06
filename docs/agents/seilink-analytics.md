@@ -231,6 +231,22 @@ Main-side, `src/shared/openAtLogin.ts` lists the closed sets.
 `app_opened` carries `login_launch` (true for a login launch), so normal and
 login starts can be told apart.
 
+## Room display (261206, T631)
+
+All from main (`main/seilink/roomDisplay.ts`). The picker only shows for a
+launch from the app with more than one display.
+
+| Event | Props | Meaning |
+|---|---|---|
+| `seilink_display_picker_shown` | `displays`, `remembered`, `preselected_primary` | The picker came up. |
+| `seilink_display_chosen` | `displays`, `is_primary`, `kept_selection`, `remembered` | Continue with a display; `kept_selection` = the preselected row. |
+| `seilink_display_picker_dismissed` | `displays` | Cancel or Esc: the launch stopped. |
+| `seilink_display_fallback` | `reason` (`display_missing`), `displays`, `restored` | The remembered display is not connected; the room opened on the primary (once per session). |
+
+Host facts and health also carry `room_display` (`primary|other|unknown`)
+and `dpr_match` (Windows), and a reattach can have detail `moved` (the
+room window was not where its display is).
+
 ## Errors
 
 | Event | When | Props | Answers |

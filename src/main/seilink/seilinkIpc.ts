@@ -17,6 +17,7 @@ import { onTogetherClosed, onTogetherOpened, onTogetherSync } from './decorateTo
 import { setTogetherSink } from './editorTogether';
 import { openAtLoginState, setOpenAtLogin } from './openAtLogin';
 import type { OpenAtLoginUiSurface } from '../../shared/openAtLogin';
+import { chooseRoomDisplay, notePickerShown, roomDisplayChoices } from './roomDisplay';
 
 let previewWin: BrowserWindow | null = null;
 let registered = false;
@@ -78,6 +79,13 @@ export function registerSeilinkIpc(opts: { preloadPath: string; rendererTarget: 
     const surface: OpenAtLoginUiSurface = a.surface === 'setup' ? 'setup' : 'settings';
     return setOpenAtLogin(a.enabled, surface);
   });
+  // 261206 (T631): the room display picker (roomDisplay.ts). Main sends the analytics.
+  ipcMain.handle(IpcChannel.seilink.displayChoices, async () => roomDisplayChoices());
+  ipcMain.handle(IpcChannel.seilink.displayChoose, async (_e, key: unknown) => {
+    if (key !== null && (typeof key !== 'string' || key.length > 64)) throw new Error('SEILINK_BAD_ARGS');
+    return chooseRoomDisplay(key);
+  });
+  ipcMain.on(IpcChannel.seilink.displayPickerShown, () => notePickerShown());
 
   // 261105 Anima: her face set. Only while SeiLink is on: nobody else starts a bake.
   ipcMain.handle(IpcChannel.seilink.animaPrepare, async (_e, args: unknown) => {

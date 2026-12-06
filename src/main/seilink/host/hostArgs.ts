@@ -5,8 +5,10 @@
  * Velopack hooks.
  *
  * Main spawns the same Sei binary as `<exe> [appPath] --seilink-host
- * --seilink-ipc=<pipe> --seilink-userdata=<dir> [--seilink-test]`; the pipe
- * token travels in the SEI_SEILINK_TOKEN environment variable, not argv.
+ * --seilink-ipc=<pipe> --seilink-userdata=<dir> [--seilink-display=<id>]
+ * [--seilink-test]`; the pipe token travels in the SEI_SEILINK_TOKEN
+ * environment variable, not argv. 261206: `--seilink-display` is the Electron
+ * display id of the monitor her room lives on (none = the primary display).
  */
 export const SEILINK_HOST_FLAG = '--seilink-host';
 
@@ -19,6 +21,8 @@ export interface SeilinkHostArgs {
   userData: string;
   /** CI self-test host: honours test-only commands (test-hang). */
   test: boolean;
+  /** 261206: the room's display (Electron display id); null = the primary display. */
+  display: number | null;
 }
 
 function value(argv: readonly string[], name: string): string | null {
@@ -33,9 +37,17 @@ export function parseSeilinkHostArgs(argv: readonly string[]): SeilinkHostArgs |
   const ipc = value(argv, 'seilink-ipc');
   const userData = value(argv, 'seilink-userdata');
   if (!ipc || !userData) return null;
-  return { ipc, userData, test: argv.includes('--seilink-test') };
+  const display = value(argv, 'seilink-display');
+  const id = display !== null && /^-?\d+$/.test(display) ? Number(display) : null;
+  return { ipc, userData, test: argv.includes('--seilink-test'), display: id !== null && Number.isSafeInteger(id) ? id : null };
 }
 
-export function seilinkHostArgv(opts: { ipc: string; userData: string; test: boolean }): string[] {
-  return [SEILINK_HOST_FLAG, `--seilink-ipc=${opts.ipc}`, `--seilink-userdata=${opts.userData}`, ...(opts.test ? ['--seilink-test'] : [])];
+export function seilinkHostArgv(opts: { ipc: string; userData: string; test: boolean; display?: number | null }): string[] {
+  return [
+    SEILINK_HOST_FLAG,
+    `--seilink-ipc=${opts.ipc}`,
+    `--seilink-userdata=${opts.userData}`,
+    ...(typeof opts.display === 'number' && Number.isSafeInteger(opts.display) ? [`--seilink-display=${opts.display}`] : []),
+    ...(opts.test ? ['--seilink-test'] : []),
+  ];
 }

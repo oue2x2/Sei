@@ -11,13 +11,14 @@
  * WorkerW, macOS desktop level) and runs a sandboxed page with no app bridge;
  * lifting it above the icons means re-parenting it out of the desktop and
  * back, the riskiest native step SeiLink has. So the main window becomes the
- * stage: borderless, exactly the primary display (where the wallpaper is),
+ * stage: borderless, exactly the room's display (where the wallpaper is: the
+ * primary, or since 261206 the display picked for WorldLink, roomDisplay.ts),
  * drawing the same room with RoomCanvas fit="cover" at the same size, so it
  * lines up with the wallpaper pixel for pixel. While it covers the display
  * the wallpaper host sees itself covered and drops to 0 fps.
  *
  * Per platform:
- *  - macOS: move onto the primary display, then setSimpleFullScreen(true)
+ *  - macOS: move onto the room's display, then setSimpleFullScreen(true)
  *    (the screen's whole frame, menu bar and Dock auto-hidden, no Space
  *    animation, stays on the desktop's Space so the wallpaper is right under
  *    it) and hide the traffic lights. Exit: setSimpleFullScreen(false)
@@ -61,8 +62,9 @@
  * planEnter / planExit / planReveal are pure (tested); applyOps runs them on
  * a window.
  */
-import { BrowserWindow, app, screen, type Rectangle } from 'electron';
+import { BrowserWindow, app, type Rectangle } from 'electron';
 import type { SeilinkStageError } from '../../shared/seilinkHost';
+import { roomDisplayBounds } from './roomDisplay';
 
 export type StagePlatform = 'darwin' | 'win32' | 'linux';
 
@@ -94,9 +96,9 @@ export interface StageSnapshot {
   visible: boolean;
   nativeFullScreen: boolean;
   resizable: boolean;
-  /** The primary display's full bounds (DIP). */
+  /** The room display's full bounds (DIP). */
   display: Rectangle;
-  /** The primary display's work area (DIP): the display less the taskbar or Dock. */
+  /** The room display's work area (DIP): the display less the taskbar or Dock. */
   workArea?: Rectangle;
 }
 
@@ -123,7 +125,7 @@ export function frameIn(display: Rectangle, win: Rectangle): StageFrame {
   return { x: display.x - win.x, y: display.y - win.y, width: display.width, height: display.height };
 }
 
-/** A rect of the same size on the primary display (macOS: simple fullscreen uses the window's current screen). */
+/** A rect of the same size on the room display (macOS: simple fullscreen uses the window's current screen). */
 function ontoDisplay(b: Rectangle, d: Rectangle): Rectangle {
   const width = Math.min(b.width, d.width);
   const height = Math.min(b.height, d.height);
@@ -288,7 +290,8 @@ export function enterDesktopStage(win: BrowserWindow | null): { ok: true; frame?
   if (!win || win.isDestroyed()) return { ok: false, error: 'no_window' };
   if (staged) return staged.win === win ? { ok: true, frame: staged.frame } : { ok: false, error: 'busy' };
   try {
-    const primary = screen.getPrimaryDisplay();
+    // 261206 (T631): the display her room is on, not always the primary.
+    const room = roomDisplayBounds();
     const plan = planEnter({
       platform: platform(),
       bounds: win.isMaximized() ? win.getNormalBounds() : win.getBounds(),
@@ -297,8 +300,8 @@ export function enterDesktopStage(win: BrowserWindow | null): { ok: true; frame?
       visible: win.isVisible(),
       nativeFullScreen: win.isFullScreen(),
       resizable: win.isResizable(),
-      display: primary.bounds,
-      workArea: primary.workArea,
+      display: room.bounds,
+      workArea: room.workArea,
     });
     if (!plan.ok) return plan;
     staged = { win, saved: plan.saved, since: Date.now(), frame: plan.frame };
@@ -308,7 +311,7 @@ export function enterDesktopStage(win: BrowserWindow | null): { ok: true; frame?
     applyOps(win, plan.ops);
     // Where the window really landed (a monitor of another scale, a refused size).
     let frame = plan.frame;
-    if (process.platform === 'win32' && !win.isDestroyed()) frame = frameIn(primary.bounds, win.getContentBounds());
+    if (process.platform === 'win32' && !win.isDestroyed()) frame = frameIn(room.bounds, win.getContentBounds());
     staged.frame = frame;
     return { ok: true, frame };
   } catch (err) {

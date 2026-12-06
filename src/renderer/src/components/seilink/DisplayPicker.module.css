@@ -1,0 +1,70 @@
+/* DisplayPicker (261206, T631): which display her room opens on. Inside
+ * ModalShell. Tokens only; rows are background-only (no border lines), the
+ * picked one tinted with the accent. */
+
+.lead {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-tight);
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-md);
+  width: 100%;
+  padding: var(--pad-control) var(--pad-card);
+  border: none;
+  border-radius: var(--radius);
+  /* A neutral tint, so the rows read on the light sheet (where --bg3 is the sheet's white). */
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.row:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+/* Focus moves with the choice (roving tabindex), so the tint is the focus mark;
+ * no ring, which would show as a border line on the preselected row at open. */
+.row:focus-visible {
+  outline: none;
+}
+
+.row[aria-checked='true'] {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.row[aria-checked='true'] .name {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  flex: none;
+  color: var(--text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}

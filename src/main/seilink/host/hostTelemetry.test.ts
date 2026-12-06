@@ -85,6 +85,8 @@ describe('reattachCause', () => {
     expect(reattachCause('validate:timer:parent-not-progman')).toEqual({ cause: 'periodic_check', detail: 'parent_lost' });
     expect(reattachCause('validate:timer:level')).toEqual({ cause: 'periodic_check', detail: 'level_drift' });
     expect(reattachCause('validate:resume:not-directly-below-defview')).toEqual({ cause: 'resume', detail: 'z_order' });
+    expect(reattachCause('validate:timer:moved')).toEqual({ cause: 'periodic_check', detail: 'moved' });
+    expect(reattachCause('validate:display:moved')).toEqual({ cause: 'display_change', detail: 'moved' });
     expect(reattachCause('validate:session:x')).toEqual({ cause: 'session_change', detail: 'other' });
     expect(reattachCause('own-window-gone')).toEqual({ cause: 'window_lost', detail: 'window_gone' });
     expect(reattachCause('window-closed')).toEqual({ cause: 'window_lost', detail: 'window_gone' });

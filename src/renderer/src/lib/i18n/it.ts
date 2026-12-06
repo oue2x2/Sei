@@ -2428,4 +2428,13 @@ export const IT: Record<string, string> = {
   "Could not open the microphone. Another app may be using it.": "Impossibile aprire il microfono. Forse lo sta usando un'altra app.",
   "The microphone you picked is not connected, so calls use the default one.": "Il microfono che hai scelto non è collegato, quindi le chiamate usano quello predefinito.",
   "[using the default microphone, the one picked in Settings is not connected]": "[uso il microfono predefinito, quello scelto nelle Impostazioni non è collegato]",
+  // 261206 (T631): the WorldLink room display picker.
+  "Choose a display": "Scegli uno schermo",
+  "{name}'s room opens on the display you pick.": "La stanza di {name} si apre sullo schermo che scegli.",
+  "Primary display": "Schermo principale",
+  "Display {n}": "Schermo {n}",
+  "Left": "A sinistra",
+  "Right": "A destra",
+  "Above": "Sopra",
+  "Below": "Sotto",
 };

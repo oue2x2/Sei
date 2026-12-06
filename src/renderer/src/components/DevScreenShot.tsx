@@ -22,6 +22,8 @@
  *              topup | factoryreset | deleteaccount | movein   (over the Home screen)
  *     &seilink=on|unsupported       SeiLink availability (261104; no setting since 261105)
  *     movein: &pack=<url of a pack dir> (its thumbnail), &swap=1 (Lyra lives there now)
+ *     display (261206): the WorldLink display picker, &displays=2|3 (DEV_FAKE_DISPLAYS),
+ *              &remembered=102 (that display id preselected)
  *     &theme=light|dark  &lang=zh  &backdrop=1 (call: the character-art view)
  *     &ttsfail=1     (call) the voice could not load: notice + unvoiced line
  *                    as the caption with captions off (261121)
@@ -83,6 +85,8 @@ import { TopUpModal } from './TopUpModal';
 import { FactoryResetConfirmModal } from './FactoryResetConfirmModal';
 import { DeleteAccountModal } from './DeleteAccountModal';
 import { MoveInSheetView } from './seilink/MoveInSheet';
+import { DisplayPickerView } from './seilink/DisplayPicker';
+import { DEV_FAKE_DISPLAYS, PRIMARY_PREF, displayChoices, type RoomDisplayPref } from '@shared/seilinkDisplay';
 import { TutorialOverlay } from './tutorial/TutorialOverlay';
 import { useTutorialStore } from '../lib/stores/useTutorialStore';
 import type { SeilinkAvailability } from '@shared/seilinkHost';
@@ -442,6 +446,17 @@ function MoveInShot(): React.ReactElement {
   );
 }
 
+/** 261206: the WorldLink display picker over fake displays (&displays=2|3, &remembered=<id>). */
+function DisplayShot(): React.ReactElement {
+  const list = DEV_FAKE_DISPLAYS[params.get('displays') === '3' ? '3' : '2'];
+  const id = Number(params.get('remembered'));
+  const d = list.find((x) => x.id === id);
+  const pref: RoomDisplayPref = d
+    ? { kind: 'display', id: d.id, label: d.label, width: d.bounds.width * d.scaleFactor, height: d.bounds.height * d.scaleFactor, x: d.bounds.x, y: d.bounds.y }
+    : PRIMARY_PREF;
+  return <DisplayPickerView name={params.get('name') ?? 'Sui'} choices={displayChoices(pref, list)} onPick={noop} onCancel={noop} />;
+}
+
 function Modal(): React.ReactElement | null {
   switch (modal) {
     case 'delete':
@@ -464,6 +479,8 @@ function Modal(): React.ReactElement | null {
       return <DeleteAccountModal accountEmail="robin@example.com" onCancel={noop} onConfirmed={noop} />;
     case 'movein':
       return <MoveInShot />;
+    case 'display':
+      return <DisplayShot />;
     default:
       return null;
   }

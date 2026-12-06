@@ -5,7 +5,8 @@ the user-visible name changed. Code identifiers, file paths, IPC channels
 (`seilink:*`), storage keys and analytics events (`seilink_*`) keep `seilink`.
 
 The companion's room as a live wallpaper: one window behind the desktop
-icons on the primary display (Windows: the WorkerW/Progman layer; macOS: the
+icons on one display, the primary unless the user picked another (261206,
+see "Room display" below) (Windows: the WorkerW/Progman layer; macOS: the
 desktop window level plus a small hit panel over her). Available wherever
 the install can run it (`gate.ts` `seilinkEnabled()`: a supported install, or
 the dev flag, unpackaged with `SEI_SEILINK_PACKS`). Supported = macOS or
@@ -116,8 +117,9 @@ main (src/main/seilink/host/seilinkHost.ts)        host (hostEntry.ts, same bina
   `press_near_miss`, not acted on). macOS has two hit panels (addon
   `hitPanelSlots` 2: slot 0 her, slot 1 the dock; an older addon falls back
   to one union panel). hostEntry routes each press by position
-  (`pressTarget`, page CSS px via `toPagePoint`: Windows physical px divided
-  by the scale factor, mac global top-left points minus the display origin):
+  (`pressTarget`, page CSS px via `roomGeometry.nativeToPage` since 261206:
+  Windows physical px minus the room display's physical origin, divided by
+  the page dpr; mac global top-left points minus the display origin):
   a dock button → `CH.dockPress` to the page; her → the click classifier;
   the small gap the union adds → ignored. On mac the press target is taken
   at `down`, and a dock press acts on `click` (dblclick and drags dropped).
@@ -763,8 +765,8 @@ places. IPC `seilink:login-item-get|set` answers `OpenAtLoginState
 - **The desktop stage (261106, `main/seilink/desktopStage.ts`,
   `stageFlow.ts`).** The room editor (and the first-link intro) open ON the
   desktop, above the desktop icons, by turning the MAIN window into a
-  borderless surface the size of the primary display (where the wallpaper
-  is); RoomCanvas `fit="cover"` at that size draws the room where the
+  borderless surface the size of the room's display (where the wallpaper
+  is; `roomDisplay.ts` `roomDisplayBounds()`, the primary unless picked); RoomCanvas `fit="cover"` at that size draws the room where the
   wallpaper draws it, and the covered wallpaper drops to 0 fps. Not a second
   window (the editor needs the main renderer's stores, chat, call, modals)
   and not the wallpaper window raised (re-parenting out of WorkerW / the
@@ -1343,10 +1345,59 @@ room type switch, the guided bare room and a missing pack (`keepDesktop` in
 - Not done: the no-pack FallbackRoom does not draw widgets; a widget's
   position is not per display (one anchor for every display size).
 
+## Room display (261206, T631, GitHub issue #61)
+
+Which monitor the room lives on. Rules in `src/shared/seilinkDisplay.ts`
+(pure), main side `src/main/seilink/roomDisplay.ts`, picker
+`components/seilink/DisplayPicker.tsx` + `lib/seilink/displayPick.ts`.
+- **The picker** shows only for a launch from the app (`seilinkFlow.moveIn`
+  and `MoveInSheet.confirm` call `askRoomDisplay` before the host starts,
+  so before her entrance and the intro) and only with more than one display.
+  Login launches, app-start restores and host restarts never ask: they
+  start from main and use the remembered display. Rows: "Primary display"
+  (follows the OS primary) first, then the others left to right with the OS
+  name (or "Display n" when unnamed or shared by twins), physical size and
+  side. The remembered one is preselected; Enter or Continue goes on;
+  Cancel/Esc stops the launch and keeps the old choice.
+- **Persistence:** device-global `<userData>/worldlink-display.json`
+  `{choice: {kind:'primary'} | {kind:'display', id, label, width, height,
+  x, y}}`. Matching: Electron display id first (unless its OS label now
+  differs: Windows reuses ids per port), then a unique label, then for twins
+  the same size nearest the old place.
+- **Fallback:** a remembered display that is not connected opens the room
+  on the primary, keeps the choice and captures `seilink_display_fallback`
+  (once per session). If the display goes away during a run the room moves
+  to the primary and stays there until the next launch (no live move back).
+- **Host:** main passes `--seilink-display=<id>` (`hostArgs.ts`; absent =
+  primary). `hostEntry.roomDisplay()` resolves it; every conversion goes
+  through `host/roomGeometry.ts` (pure, tested): the Windows physical rect
+  comes from `screen.dipToScreenRect` (bounds x scale is wrong off the
+  primary with mixed DPI, and the DIP origin of a display left of or above
+  the primary is not physical/scale), and the page's own
+  `devicePixelRatio` is read back (`readPageDpr`), since a child of WorkerW
+  can be scaled by another monitor's factor. The old `setBounds(primary
+  DIP)` on display change was dropped: for a child window those are parent
+  coordinates, off by a display left of the primary; it re-attaches
+  instead. Windows validate also checks the window's position
+  (`physicalPlaced`, reattach detail `moved`, once per spot).
+- **Coverage (win.cc):** `ComputeCover` looks at the room's monitor (the
+  last attach rect), and the D3D-fullscreen notification state counts only
+  when the foreground window is on the room's monitor, so a fullscreen game
+  on another display no longer pauses the room. Not compiled on Linux: run
+  `seilink-host-check.yml`.
+- Facts / health props: `room_display` (`primary|other|unknown`),
+  `dpr_match` (Windows: the page dpr equals the display scale).
+- Dev: `SEI_FAKE_DISPLAYS=2|3|<json>` (unpackaged only) fakes the list for
+  the picker (the host still uses the real screen). Shots:
+  `?dashshot=screen&modal=display&displays=2|3&remembered=<id>`, or
+  `node scripts/seilink-host-shots.mjs --shots display-dark,display-light`.
+
 ## Not done
 
-- More displays: everything goes through `primaryRect()`; attach takes a
-  rect, so it is a window per display plus bookkeeping.
+- One room on several displays at once (a window per display). The room is
+  on ONE display (see "Room display").
+- Moving a running room back when its display reconnects: it stays on the
+  primary until the next launch (scope call, 261206).
 - Her voice on the desktop outside calls: desktop lines are bubbles only
   (the mouth moves without audio). Call TTS moves her desktop mouth (261110).
 - Touch taps on Windows (raw input is mouse only).

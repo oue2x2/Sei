@@ -45,6 +45,7 @@ import { useAnimaLook } from '../../lib/seilink/useAnimaLook';
 import { SEILINK_MOVEIN_SHEET_EVENT, WORLDLINK_CUSTOM_IMAGE_NOTICE_EVENT, type MoveInAction, type MoveInFail, type MoveInReason } from '@shared/seilinkTelemetry';
 import type { SeilinkEntrySource } from '@shared/seilinkIntroTelemetry';
 import { startSeilinkHost } from '../../lib/seilink/seilinkFlow';
+import { askRoomDisplay } from '../../lib/seilink/displayPick';
 import styles from './MoveInSheet.module.css';
 import { cardImageOrigin } from '@shared/characterSchema';
 import { useDataStore } from '../../lib/stores/useDataStore';
@@ -227,6 +228,12 @@ export function MoveInSheet({ characterId, name, otherName, reason, entry, onClo
     if (!sei.seilinkHostStart) return;
     setBusy(true);
     setError(null);
+    // 261206 (T631): which display, before anything is saved or started (more than one display only).
+    // Dismissed: back to the sheet as it was.
+    if ((await askRoomDisplay(characterId)) === 'cancel') {
+      setBusy(false);
+      return;
+    }
     let stage: MoveInFail = 'save_failed';
     try {
       const room = firstRoom ? first : null;

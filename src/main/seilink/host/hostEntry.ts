@@ -1,7 +1,8 @@
 /**
  * SeiLink room host process (261104, milestone 3). The companion's room as a
- * live wallpaper: one window behind the desktop icons on the primary
- * display, plus (macOS) a small hit panel over her.
+ * live wallpaper: one window behind the desktop icons on one display (the
+ * primary, or since 261206 the one main names with --seilink-display), plus
+ * (macOS) a small hit panel over her.
  *
  * Main spawns the same Sei binary with --seilink-host (boot.ts sends such a
  * launch here before the app name, the single-instance lock, the boot guard
@@ -16,9 +17,10 @@
  * (src/preload/seilinkHost.ts) and its own session (userData by argv), and
  * it can load exactly the pack files main lists in the room message.
  *
- * Multi-display: everything goes through `primaryRect()`; attach() takes a
- * rect, so a window per display is a loop over screen.getAllDisplays() plus
- * per-window bookkeeping, not a native change.
+ * Multi-display (261206, T631): everything goes through `roomDisplay()` and
+ * `geom()` (roomGeometry.ts: DIP, physical and page px, so mixed DPI and
+ * displays left of or above the primary line up). One room on one display;
+ * a remembered display that is not connected falls back to the primary.
  */
 import { app, BrowserWindow, ipcMain, powerMonitor, protocol, screen, type Display } from 'electron';
 import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -49,7 +51,8 @@ import {
   type SeilinkPokeKind,
 } from '../../../shared/seilinkHost';
 import { AvatarRelay } from './avatarRelay';
-import { dockHover, dragSlopPhysical, gazeMoved, gazeSample, HER_SLOP_PX, hitAreas, isNearMiss, pressTarget, toPagePoint, unionBox, type PressTarget } from './dock';
+import { dockHover, dragSlopPhysical, gazeMoved, gazeSample, HER_SLOP_PX, hitAreas, isNearMiss, pressTarget, unionBox, type PressTarget } from './dock';
+import { cssPerDip, dipToPage, nativeToPage, pageSize, pageToPhysical, physicalPlaced, pickRoomDisplay, roomGeometry, workAreaInPage, type GeomRect, type RoomGeometry } from './roomGeometry';
 import type { SeilinkHostCountKey } from './protocol';
 import { sanitizeArrival, type SeilinkArrival } from '../../../shared/seilinkEntrance';
 
@@ -220,7 +223,7 @@ function pressFeedback(): void {
 /** 261110: Windows raw input is physical px; the drag slop follows the scale factor. */
 function syncDragSlop(): void {
   try {
-    clicks.setDragPx(dragSlopPhysical(primaryDisplay().scaleFactor));
+    clicks.setDragPx(dragSlopPhysical(IS_WIN ? geom().dpr : roomDisplay().scaleFactor));
   } catch {
     /* keeps the last one */
   }
@@ -244,7 +247,7 @@ function targetAt(x: number, y: number): PressTarget {
 }
 
 function pagePoint(x: number, y: number): { x: number; y: number } {
-  return toPagePoint({ x, y }, primaryDisplay(), IS_WIN ? 'physical' : 'points');
+  return nativeToPage({ x, y }, geom(), UNITS);
 }
 
 /** A press went down: she reacts at once when it is on her; a near miss is counted (diagnostics). */
@@ -254,9 +257,7 @@ function onPressDown(x: number, y: number, target: PressTarget): void {
 }
 
 function layoutNow(): SeilinkHostLayout {
-  const d = primaryDisplay();
-  const wa = d.workArea;
-  return { workArea: { x: wa.x - d.bounds.x, y: wa.y - d.bounds.y, w: wa.width, h: wa.height } };
+  return { workArea: workAreaInPage(geom(), UNITS) };
 }
 
 function toPage(channel: string, payload: unknown): void {
@@ -400,15 +401,79 @@ function registerRoomProtocol(): void {
 
 // ── The room window ─────────────────────────────────────────────────────────
 
-function primaryDisplay(): Display {
-  return screen.getPrimaryDisplay();
+/** Native press units: Windows raw input is physical px, macOS global top-left points. */
+const UNITS: 'physical' | 'points' = IS_WIN ? 'physical' : 'points';
+
+/** 261206: the last answer of roomDisplay(), logged when it changes. */
+let lastRoomDisplay = '';
+
+/** 261206: the named display went away during this run; the room stays on the primary until the next launch. */
+let roomDisplayLost = false;
+
+/**
+ * 261206 (T631): the display her room lives on: the one main named (--seilink-display) while it
+ * is connected, else the primary. Once it is gone the room stays on the primary for the rest of
+ * this run (no move back on reconnect; the next launch places it again). A change of the
+ * display's size, place or scale still moves the room through the usual re-attach.
+ */
+function roomDisplay(): Display {
+  const primary = screen.getPrimaryDisplay();
+  if (ARGS.display === null) return primary;
+  let all: Display[];
+  try {
+    all = screen.getAllDisplays();
+  } catch {
+    return primary;
+  }
+  if (roomDisplayLost) return primary;
+  const { display, onTarget } = pickRoomDisplay(all, primary, ARGS.display);
+  if (!onTarget) roomDisplayLost = true;
+  const key = onTarget ? `display ${display.id}` : `primary ${display.id} (display ${ARGS.display} not connected)`;
+  if (key !== lastRoomDisplay) {
+    lastRoomDisplay = key;
+    log(`room on ${key}`);
+  }
+  return display;
 }
 
-/** Physical px rect of a display (Windows attach / hit test units). */
-function physicalRect(d: Display): { x: number; y: number; w: number; h: number } {
-  const b = d.bounds;
-  const s = d.scaleFactor;
-  return { x: Math.round(b.x * s), y: Math.round(b.y * s), w: Math.round(b.width * s), h: Math.round(b.height * s) };
+/**
+ * 261206: the page's devicePixelRatio (Windows) and the display it was read on. The room is a
+ * child of the desktop window, which spans every monitor, so Chromium may scale the page by
+ * another monitor's factor than the room display's; the conversions use what the page has.
+ */
+let pageDpr: { value: number; displayId: number } | null = null;
+
+function geom(): RoomGeometry {
+  const d = roomDisplay();
+  let physical: GeomRect | null = null;
+  if (IS_WIN) {
+    try {
+      physical = screen.dipToScreenRect(null, d.bounds);
+    } catch {
+      physical = null;
+    }
+  }
+  return roomGeometry(d, physical, IS_WIN && pageDpr?.displayId === d.id ? pageDpr.value : null);
+}
+
+/** Read the page's devicePixelRatio (Windows); a change re-sends the layout and the hit rect. */
+async function readPageDpr(): Promise<void> {
+  if (!IS_WIN || !pageWin || pageWin.isDestroyed() || !pageReady) return;
+  try {
+    const v = Number(await pageWin.webContents.executeJavaScript('window.devicePixelRatio'));
+    if (!Number.isFinite(v) || v <= 0) return;
+    const id = roomDisplay().id;
+    if (pageDpr && pageDpr.value === v && pageDpr.displayId === id) return;
+    const prev = pageDpr;
+    pageDpr = { value: v, displayId: id };
+    const sf = roomDisplay().scaleFactor;
+    if (!prev || Math.abs(v - sf) > 0.01) log(`page dpr ${v} (display scale ${sf})`);
+    toPage(CH.layout, layoutNow());
+    syncDragSlop();
+    applyHitRect();
+  } catch {
+    /* keeps the display's scale */
+  }
 }
 
 function pagePaths(): { preload: string; page: { url: string } | { file: string } } {
@@ -419,7 +484,7 @@ function pagePaths(): { preload: string; page: { url: string } | { file: string 
 }
 
 async function createRoomWindow(): Promise<BrowserWindow> {
-  const b = primaryDisplay().bounds;
+  const b = roomDisplay().bounds;
   const { preload, page } = pagePaths();
   const w = new BrowserWindow({
     x: b.x,
@@ -500,6 +565,7 @@ ipcMain.on(CH.ready, (e) => {
   e.sender.send(CH.busy, busy);
   e.sender.send(CH.layout, layoutNow());
   e.sender.send(CH.dockState, { deafened, offer });
+  void readPageDpr();
   if (arrival) e.sender.send(CH.arrival, arrival);
   if (room) e.sender.send(CH.room, room);
 });
@@ -581,7 +647,7 @@ function verifyNow(): { ok: boolean; hidden: boolean; reasons: string[] } {
   const reasons: string[] = [];
   try {
     if (IS_WIN) {
-      const px = physicalRect(primaryDisplay());
+      const px = geom().physical;
       const v = (addon as SeilinkWinAddon).validate(win.getNativeWindowHandle(), { w: px.w, h: px.h });
       for (const r of v.reasons) if (!(v.layout === 'raised' && SHELL_ONLY_WORKERW.has(r))) reasons.push(r);
       if (v.hidden) reasons.push('hidden');
@@ -616,8 +682,9 @@ function noteVerify(trigger: string, reasons: string[]): void {
  */
 function sendFacts(when: 'start' | 'first_frame' | 'gpu_update' | 'display' = 'start'): void {
   try {
-    const d = primaryDisplay();
-    const px = physicalRect(d);
+    const d = roomDisplay();
+    const g = geom();
+    const px = g.physical;
     let gpu = '';
     try {
       gpu = String((app.getGPUFeatureStatus() as unknown as Record<string, unknown>).gpu_compositing ?? '');
@@ -634,6 +701,9 @@ function sendFacts(when: 'start' | 'first_frame' | 'gpu_update' | 'display' = 's
       hwAccel: app.isHardwareAccelerationEnabled(),
       refreshHz: Number(d.displayFrequency) || 0,
       when,
+      // 261206: the room is not on the primary display; the page scales as its display does.
+      onPrimary: d.id === screen.getPrimaryDisplay().id,
+      ...(IS_WIN && pageDpr ? { dprMatch: Math.abs(g.dpr - g.scale) <= 0.01 } : {}),
     });
   } catch {
     /* analytics only */
@@ -652,9 +722,11 @@ let lastPanelKey = '';
 
 function applyHitRect(): void {
   if (!addon) return;
-  const d = primaryDisplay();
-  const b = d.bounds;
-  const toScreen = (r: SeilinkBox): SeilinkBox => ({ x: b.x + r.x, y: b.y + r.y, w: r.w, h: r.h });
+  const g = geom();
+  const b = g.bounds;
+  // Page CSS px to DIP screen coordinates (macOS: points, the same as CSS px).
+  const k = cssPerDip(g, UNITS);
+  const toScreen = (r: SeilinkBox): SeilinkBox => ({ x: b.x + r.x / k, y: b.y + r.y / k, w: r.w / k, h: r.h / k });
   // M4: the click area is her box plus the dock; presses are routed by position (dock.ts).
   // 261110: the dock sits in the screen's corner and takes presses whether or not she is in
   // the frame. Windows: one passive rect over both (it never blocks the desktop). macOS: a
@@ -666,14 +738,11 @@ function applyHitRect(): void {
     ...(dock ? { dock: dock.map((d0) => ({ id: d0.id, ...toScreen(d0) })) } : {}),
   });
   if (IS_WIN) {
-    const s = d.scaleFactor;
-    const one = areas.one ? toScreen(areas.one) : null;
-    (addon as SeilinkWinAddon).setHitRect(
-      one && attached ? { x: Math.round(one.x * s), y: Math.round(one.y * s), w: Math.round(one.w * s), h: Math.round(one.h * s) } : null,
-    );
+    // 261206: from the room display's physical origin (it was bounds x scale, wrong off the primary).
+    (addon as SeilinkWinAddon).setHitRect(areas.one && attached ? pageToPhysical(areas.one, g) : null);
   } else if (IS_MAC) {
     const mac = addon as SeilinkMacAddon;
-    const wa = d.workArea;
+    const wa = g.workArea;
     const inset = MAC_PANEL_EDGE_INSET;
     const clip = (r: SeilinkBox | null): SeilinkBox | null =>
       r && clipRect(toScreen(r), { x: wa.x + inset, y: wa.y + inset, w: wa.width - 2 * inset, h: wa.height - 2 * inset });
@@ -734,9 +803,7 @@ function pollHover(): void {
   let cursor: { x: number; y: number } | null = null;
   try {
     if (!a.paused) {
-      const c = screen.getCursorScreenPoint();
-      const b = primaryDisplay().bounds;
-      cursor = { x: c.x - b.x, y: c.y - b.y };
+      cursor = dipToPage(screen.getCursorScreenPoint(), geom(), UNITS);
     }
   } catch {
     cursor = null;
@@ -749,8 +816,7 @@ function pollHover(): void {
   }
   // Her gaze: only while she draws (a still picture cannot look anywhere).
   if (cursor && a.fps > 0) {
-    const b = primaryDisplay().bounds;
-    const g = gazeSample(cursor, box, { w: b.width, h: b.height });
+    const g = gazeSample(cursor, box, pageSize(geom(), UNITS));
     if (g && (gazeMoved(lastGaze, g) || now - gazeSentAt >= GAZE_KEEPALIVE_MS)) {
       lastGaze = g;
       gazeSentAt = now;
@@ -802,6 +868,10 @@ async function waitForShell(): Promise<void> {
   }
 }
 
+/** 261206: the physical rect the last Windows attach placed the room at, and the last spot a misplaced room was re-placed for. */
+let attachedRect = '';
+let misplacedTried = '';
+
 async function attach(reason: string): Promise<boolean> {
   if (!win || win.isDestroyed() || !addon) return false;
   const t = Date.now();
@@ -813,7 +883,8 @@ async function attach(reason: string): Promise<boolean> {
     layout = 'fake';
     method = 'plain window';
   } else if (IS_WIN) {
-    const res = (addon as SeilinkWinAddon).attach(handle, physicalRect(primaryDisplay()));
+    const px = geom().physical;
+    const res = (addon as SeilinkWinAddon).attach(handle, px);
     if (!res.ok) {
       attached = false;
       log(`attach failed (${reason}): ${res.failure} ${res.error ?? ''} ${(res.steps ?? []).join(' | ')}`, 'warn');
@@ -821,6 +892,7 @@ async function attach(reason: string): Promise<boolean> {
       return false;
     }
     win.showInactive();
+    attachedRect = `${px.x},${px.y} ${px.w}x${px.h}`;
     layout = res.layout ?? '';
     method = res.method;
     if (res.steps?.length) log(`attach steps: ${res.steps.join(' | ')}`);
@@ -854,6 +926,8 @@ async function attach(reason: string): Promise<boolean> {
   if (sceneReady && activity.current.fps === 0) reportFirstFrame(); // a still room is already drawn
   applyHitRect();
   pushFps();
+  // 261206: the page's scale on this display (a re-attach can move it to another monitor).
+  if (IS_WIN) setTimeout(() => void readPageDpr(), 300);
   return true;
 }
 
@@ -883,7 +957,7 @@ async function validate(trigger: string): Promise<void> {
   const handle = win.getNativeWindowHandle();
   if (IS_MAC) {
     const mac = addon as SeilinkMacAddon;
-    const b = primaryDisplay().bounds;
+    const b = roomDisplay().bounds;
     const wb = win.getBounds();
     if (wb.x !== b.x || wb.y !== b.y || wb.width !== b.width || wb.height !== b.height) {
       win.setBounds(b);
@@ -899,8 +973,18 @@ async function validate(trigger: string): Promise<void> {
   }
   if (!IS_WIN) return;
   const a = addon as SeilinkWinAddon;
-  const px = physicalRect(primaryDisplay());
+  const g = geom();
+  const px = g.physical;
   const v = a.validate(handle, { w: px.w, h: px.h });
+  // 261206: parented right and the right size, but not over the room display (a display change
+  // moved the desktop's origin, or the room's display came or went). Re-placed once per spot,
+  // so a window Windows keeps elsewhere is not re-attached every 2 s.
+  const spot = `${px.x},${px.y} ${px.w}x${px.h}`;
+  if (v.ok && attached && !physicalPlaced(v.rect, g, 2) && misplacedTried !== spot) {
+    misplacedTried = spot;
+    v.ok = false;
+    v.reasons = [...v.reasons, 'moved'];
+  }
   if (v.ok) {
     workerWMissingAccepted = false;
     // Parented right but hidden: validate() is ok, so nothing re-attaches. Report it (261105).
@@ -1148,12 +1232,27 @@ void app
     await attach('initial');
     setInterval(() => void validate('timer'), 2000);
     const onDisplays = (): void => {
-      if (IS_WIN && win && !win.isDestroyed()) win.setBounds(primaryDisplay().bounds);
+      // 261206: re-place the room when its physical rect moved (a resolution or scale change,
+      // a display added left of or above it, or its own display gone, which moves it to the
+      // primary until the next launch). It used to setBounds the primary's DIP bounds, which a
+      // child of the desktop window takes as coordinates in the desktop's own space: off by the
+      // width of a display left of the primary. attach() converts screen px to the parent's
+      // space itself.
+      if (IS_WIN && win && !win.isDestroyed() && attached && !reattaching) {
+        const px = geom().physical;
+        if (`${px.x},${px.y} ${px.w}x${px.h}` !== attachedRect) {
+          reattaching = true;
+          void attach('validate:display:moved').finally(() => {
+            reattaching = false;
+          });
+        }
+      }
       toPage(CH.layout, layoutNow());
       syncDragSlop();
       applyHitRect();
       validateSoon('display');
       sendFacts('display');
+      if (IS_WIN) setTimeout(() => void readPageDpr(), 500);
     };
     screen.on('display-metrics-changed', onDisplays);
     screen.on('display-added', onDisplays);
