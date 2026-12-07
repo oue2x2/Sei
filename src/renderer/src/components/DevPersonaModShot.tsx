@@ -7,11 +7,13 @@
  *     block    an interaction refused on cloud: I understand / Switch to local mode
  *
  * `&reason=minors|non_consent|incest|explicit|none` picks the reason
- * (default explicit), `&lang=<code>` the UI language, `&theme=light|dark` the
+ * (default explicit), `&name=<name>` makes the block popup name the character
+ * (as it does away from that character's own screen: group call, WorldLink)
+ * and `&surface=` sets its surface (default chat), `&lang=<code>` the UI language, `&theme=light|dark` the
  * theme. Deliberately no real IPC (window.sei is stubbed by devHarnessStubs.ts).
  */
 import React from 'react';
-import { isPersonaReasonCode, PERSONA_REASON_TEXT } from '@shared/personaModeration';
+import { isPersonaReasonCode, PERSONA_REASON_TEXT, PERSONA_SURFACES } from '@shared/personaModeration';
 import { isUiLanguage } from '@shared/uiLanguage';
 import { useLangStore } from '../lib/i18n';
 import { applyTheme } from '../lib/theme';
@@ -28,7 +30,12 @@ function seed(): void {
   const reason_code = isPersonaReasonCode(r) ? r : null;
   const verdict = { reason_code, reason: reason_code ? PERSONA_REASON_TEXT[reason_code] : null };
   if (params.get('part') === 'block') {
-    usePersonaModerationStore.getState().showBlocked({ characterId: 'dev-char', name: 'Dev', surface: 'chat', ...verdict });
+    const name = params.get('name');
+    const s = params.get('surface');
+    const surface = PERSONA_SURFACES.find((x) => x === s && x !== 'save') ?? 'chat';
+    usePersonaModerationStore
+      .getState()
+      .showBlocked({ characterId: 'dev-char', name: name ?? 'Dev', surface, ...verdict }, { named: !!name });
   } else {
     void usePersonaModerationStore.getState().ask(verdict);
   }

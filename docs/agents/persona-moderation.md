@@ -43,6 +43,25 @@ say). An error answer is never stored, so the next interaction asks again.
 When the popup is raised, `endPersonaFlaggedSessions` in `ipc.ts` stops that
 character's bot, chess, Draw! and backseat sessions.
 
+- The voice TTS handlers (`voice:tts`, `voice:tts-stream`) refuse a character
+  whose current persona is already flagged in the local verdict store, on
+  cloud only (`personaKnownFlagged`: no network, no popup). Defense in depth:
+  the text they speak comes from turns that were already gated.
+- Calls: the voice store's push handler drops the flagged companion. A solo
+  call ends and leaves the call screen for that character's chat (it used to
+  stay open behind the popup at 00:00); a group call keeps going without it.
+
+## Popup rules
+
+- One popup at a time. After one closes, the same character on the SAME
+  surface stays quiet for 3 s (one action's burst of refusals, e.g. call
+  start + greeting). A different surface always shows it again, so Call
+  pressed right after the chat popup still explains itself.
+- Copy: "this character" on that character's own screen (its chat, call,
+  Draw! page, character page, solo). Elsewhere (a group call, WorldLink,
+  another page) it names it: "Our system flagged <Name> as NSFW (<reason>)."
+  (`personaPopupNamesCharacter`, decided in App.tsx's push handler.)
+
 Bundled default characters (`is_default`) are never checked.
 
 The gate keys on `ai_backend_kind === 'cloud-proxy'`. The ChatGPT plan is
@@ -59,4 +78,4 @@ Turning that flag on must also gate those calls on the persona.
 ## Checking the popup
 
 `?dashshot=personamod&part=save|block&reason=minors|non_consent|incest|explicit|none`
-(add `&lang=` / `&theme=`), or `node scripts/persona-mod-shots.mjs --out <dir>`.
+(add `&name=<name>` for the named block copy, `&surface=`, `&lang=` / `&theme=`), or `node scripts/persona-mod-shots.mjs --out <dir>`.

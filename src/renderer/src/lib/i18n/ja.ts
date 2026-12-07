@@ -2654,6 +2654,8 @@ export const JA: Record<string, string> = {
   // 261207 (T643a): persona moderation popup.
   "Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.": "このキャラクターはシステムによってNSFWと判定されました（{reason}）。現在、クラウドは利用できません。",
   "Our system flagged this character as NSFW. At the moment cloud will not be available.": "このキャラクターはシステムによってNSFWと判定されました。現在、クラウドは利用できません。",
+  "Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.": "{name}はシステムによってNSFWと判定されました（{reason}）。現在、クラウドは利用できません。",
+  "Our system flagged {name} as NSFW. At the moment cloud will not be available.": "{name}はシステムによってNSFWと判定されました。現在、クラウドは利用できません。",
   "Go back": "戻る",
   "I understand": "了解しました",
   "Switch to local mode": "ローカルモードに切り替える",

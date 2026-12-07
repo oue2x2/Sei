@@ -12,6 +12,8 @@
  *   save-noreason the same without a reason (no parenthetical)
  *   block         an interaction refused on cloud (I understand / Switch to local mode)
  *   block-minors  the block popup with the longest reason
+ *   block-named-call       named (a group call), longest reason
+ *   block-named-worldlink  named (WorldLink), no reason
  * CHROME_PATH overrides the browser (default /usr/bin/google-chrome).
  */
 import fs from 'node:fs';
@@ -35,6 +37,8 @@ const SHOTS = {
   'save-noreason': 'part=save&reason=none',
   block: 'part=block&reason=non_consent',
   'block-minors': 'part=block&reason=minors',
+  'block-named-call': `part=block&reason=minors&surface=call&name=${encodeURIComponent('Seraphina Moonwhisper')}`,
+  'block-named-worldlink': `part=block&reason=none&surface=worldlink&name=${encodeURIComponent('Aria')}`,
 };
 
 async function main() {

@@ -9,6 +9,7 @@ import {
   isPersonaFlaggedProxyError,
   notePersonaFlaggedByProxy,
   personaCloudAllowed,
+  personaKnownFlagged,
   setPersonaBlockedHandler,
   CLEAN_TTL_MS,
   type PersonaCharacter,
@@ -180,6 +181,53 @@ describe('checkPersonaDraft', () => {
     // ...but the verdict it stored refuses the next interaction without a call.
     expect(await personaCloudAllowed('c1', 'chat')).toBe(false);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('personaKnownFlagged (TTS defense in depth)', () => {
+  it('stored verdict only: never asks the proxy, never raises the popup', async () => {
+    reply = () => new Response(JSON.stringify(FLAGGED), { status: 200 });
+    // Nothing stored yet: not known, and no request is made.
+    expect(await personaKnownFlagged('c1')).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // A gated turn stores the flagged verdict...
+    expect(await personaCloudAllowed('c1', 'call', { notify: false })).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // ...after which TTS for that character is refused, still with no request.
+    expect(await personaKnownFlagged('c1')).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(blocked).toEqual([]);
+  });
+
+  it('a clean stored verdict, local mode, defaults, unknown ids and errors all allow', async () => {
+    expect(await personaCloudAllowed('c1', 'chat')).toBe(true); // stores clean
+    expect(await personaKnownFlagged('c1')).toBe(false);
+
+    reply = () => new Response(JSON.stringify(FLAGGED), { status: 200 });
+    chars.set('c2', char({ id: 'c2', persona: { source: 'other', expanded: 'other text' } }));
+    await personaCloudAllowed('c2', 'chat', { notify: false }); // stores flagged
+    expect(await personaKnownFlagged('c2')).toBe(true);
+    backend = 'local';
+    expect(await personaKnownFlagged('c2')).toBe(false); // own keys: nothing goes through Sei
+    backend = 'cloud-proxy';
+    chars.set('c2', { ...chars.get('c2')!, is_default: true });
+    expect(await personaKnownFlagged('c2')).toBe(false);
+    expect(await personaKnownFlagged('missing')).toBe(false);
+    __setPersonaModerationDepsForTest({
+      backendKind: async () => 'cloud-proxy',
+      getCharacter: async () => {
+        throw new Error('disk');
+      },
+    });
+    expect(await personaKnownFlagged('c1')).toBe(false); // fails open
+  });
+
+  it('an edit to the persona clears it (the verdict is per persona text)', async () => {
+    reply = () => new Response(JSON.stringify(FLAGGED), { status: 200 });
+    await personaCloudAllowed('c1', 'chat', { notify: false });
+    expect(await personaKnownFlagged('c1')).toBe(true);
+    chars.set('c1', char({ persona: { source: 'gentle gardener', expanded: 'Aria tends a garden.' } }));
+    expect(await personaKnownFlagged('c1')).toBe(false);
   });
 });
 
