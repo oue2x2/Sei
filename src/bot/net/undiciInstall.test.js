@@ -59,12 +59,76 @@ describe('installSystemProxy', () => {
     resetInstallForTest()
   })
 
-  it('loads undici only at install time', () => {
+  it('does not load undici on import', () => {
     // Importing systemProxy.js (top of this file) left the shared slot empty;
     // the undici package would have filled it on load.
     expect(before).toBeUndefined()
     const src = readFileSync(new URL('src/bot/net/systemProxy.js', root), 'utf8')
     expect(src).not.toMatch(/^import[^\n]*from ['"]undici['"]/m)
+  })
+
+  // 261207 (T652): the undici package is ~110 files; loading it at install
+  // held up the main window's first page on Windows. A fresh process shows
+  // which undici files each step loads.
+  it('installs without the undici package and loads it on the first proxied request', () => {
+    // Runs in a fresh process: this file already holds undici. The global
+    // fetch (no dispatcher argument) goes DIRECT to a loopback target, then
+    // through a CONNECT proxy for a host the resolver sends there.
+    const script = `
+      import Module from 'node:module'
+      import http from 'node:http'
+      import net from 'node:net'
+      const undiciFiles = () => Object.keys(Module._cache).filter((k) => /[\\\\/]undici[\\\\/]/.test(k))
+      const hasIndex = () => undiciFiles().some((k) => /[\\\\/]undici[\\\\/]index\\.js$/.test(k))
+      const target = http.createServer((req, res) => res.end('hello ' + req.headers.host))
+      await new Promise((r) => target.listen(0, '127.0.0.1', r))
+      const targetPort = target.address().port
+      const connects = []
+      const proxy = http.createServer((_q, res) => res.writeHead(405).end())
+      proxy.on('connect', (req, socket, head) => {
+        connects.push(req.url)
+        const up = net.connect(targetPort, '127.0.0.1', () => {
+          socket.write('HTTP/1.1 200 Connection Established\\r\\n\\r\\n')
+          up.write(head)
+          up.pipe(socket)
+          socket.pipe(up)
+        })
+        up.on('error', () => socket.destroy())
+        socket.on('error', () => up.destroy())
+      })
+      await new Promise((r) => proxy.listen(0, '127.0.0.1', r))
+      const pac = 'PROXY 127.0.0.1:' + proxy.address().port
+      const { installSystemProxy } = await import(${JSON.stringify(new URL('src/bot/net/systemProxy.js', root).href)})
+      const d = await installSystemProxy({ resolve: (u) => (u.includes('proxied') ? pac : 'DIRECT') })
+      const out = { installed: globalThis[Symbol.for('undici.globalDispatcher.1')] === d }
+      out.afterInstall = undiciFiles().length
+      out.indexAfterInstall = hasIndex()
+      out.direct = await (await fetch('http://127.0.0.1:' + targetPort + '/')).text()
+      out.indexAfterDirect = hasIndex()
+      out.proxied = await (await fetch('http://proxied.invalid:' + targetPort + '/')).text()
+      out.connects = connects
+      out.indexAfterProxied = hasIndex()
+      await d.close()
+      target.close()
+      proxy.close()
+      console.log(JSON.stringify(out))
+    `
+    const out = JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: new URL('.', root),
+        timeout: 30_000,
+        encoding: 'utf8',
+      }).trim().split('\n').pop(),
+    )
+    expect(out.installed).toBe(true)
+    // Only the Dispatcher base class: dispatcher.js, wrap-handler.js, errors.js.
+    expect(out.afterInstall).toBeLessThanOrEqual(3)
+    expect(out.indexAfterInstall).toBe(false)
+    expect(out.direct).toMatch(/^hello 127\.0\.0\.1:/)
+    expect(out.indexAfterDirect).toBe(false)
+    expect(out.proxied).toMatch(/^hello proxied\.invalid:/)
+    expect(out.connects).toEqual([expect.stringMatching(/^proxied\.invalid:\d+$/)])
+    expect(out.indexAfterProxied).toBe(true)
   })
 
   it("keeps Node's built-in Agent for DIRECT and is idempotent", async () => {

@@ -7,10 +7,33 @@
 // slot is shared with Node's built-in fetch, so a static import would move
 // every request (DIRECT included) off Node's own Agent the moment this file
 // loaded. installSystemProxy first lets the built-in fetch create its Agent
-// (a `data:` fetch, no network), then loads undici and keeps that Agent as
-// the DIRECT route, so a DIRECT request takes the path it took before.
+// (a `data:` fetch, no network), then installs the dispatcher and keeps that
+// Agent as the DIRECT route, so a DIRECT request takes the path it took
+// before.
+//
+// 261207 (T652, launch speed): the install no longer loads the undici
+// package at all (proxyDispatcher.js loads it on the first proxied request).
+// It fills the slot the way undici's setGlobalDispatcher does. The package
+// import was ~80 ms of synchronous loading on Linux and 0.8-2 s on slow
+// Windows launches, and it held up the main window's first page load.
 
 const GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1')
+
+/**
+ * undici's setGlobalDispatcher (lib/global.js), without loading the package.
+ * @param {{ dispatch: Function }} agent
+ */
+function setGlobalDispatcher(agent) {
+  if (!agent || typeof agent.dispatch !== 'function') {
+    throw new TypeError('Argument agent must implement Agent')
+  }
+  Object.defineProperty(globalThis, GLOBAL_DISPATCHER, {
+    value: agent,
+    writable: true,
+    enumerable: false,
+    configurable: false,
+  })
+}
 
 /** @type {Promise<import('./proxyDispatcher.js').SystemProxyDispatcher> | null} */
 let installing = null
@@ -32,9 +55,11 @@ export function installSystemProxy(opts) {
       }
     }
     const builtIn = g[GLOBAL_DISPATCHER]
-    const { SystemProxyDispatcher } = await import('./proxyDispatcher.js')
+    const { SystemProxyDispatcher, loadUndici } = await import('./proxyDispatcher.js')
     if (builtIn instanceof SystemProxyDispatcher) return builtIn
-    const { setGlobalDispatcher } = await import('undici')
+    // No built-in Agent (no built-in fetch): load undici, which puts its own
+    // Agent in the empty slot, and use that for DIRECT, as before.
+    if (builtIn === undefined && !opts.direct) await loadUndici()
     const d = new SystemProxyDispatcher({
       ...opts,
       // Fall back to whatever undici put in the slot when it loaded.

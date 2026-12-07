@@ -1179,10 +1179,11 @@ async function bootstrap(): Promise<void> {
   // 261201 launch speed: everything from here to createMainWindow is
   // synchronous (no await), so the window is made, and the renderer starts
   // loading, before main's event loop runs anything else queued at ready.
-  // The big one is the system-proxy install (whenReady below): its undici
-  // package import is ~80 ms of synchronous CJS loading here and much more on
+  // The big one was the system-proxy install (whenReady below): its undici
+  // package import was ~80 ms of synchronous CJS loading here and much more on
   // a cold Windows start, and it used to land in the first await of this
-  // block, in front of the window. Keep this block free of awaits.
+  // block, in front of the window (261207, T652: the install no longer loads
+  // undici). Keep this block free of awaits.
   // 0-pre. Install marker (260926). MUST be the first thing bootstrap does:
   //        it tells a fresh install from an existing one by probing for Sei
   //        state under userData, which every later step starts creating. The

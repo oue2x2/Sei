@@ -83,8 +83,11 @@ export type StartupPhase =
   | 'window_created'
   /**
    * 261201: main's system-proxy dispatcher is installed (systemProxy.ts). Its
-   * undici import blocks the main thread wherever it lands, so this tells the
-   * field which phase paid for it.
+   * undici import blocked the main thread wherever it landed (0.8-2 s after
+   * window_created on slow Windows launches, holding up the window's first
+   * page). 261207 (T652): the install no longer loads the undici package
+   * (only on the first proxied request), so this lands a few ms after
+   * window_created.
    */
   | 'system_proxy'
   /** One-shot migrations and the other pre-window setup finished. */
