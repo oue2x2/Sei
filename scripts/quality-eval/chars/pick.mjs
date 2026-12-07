@@ -120,12 +120,25 @@ export function ledgerExclusions(lines, { freshDays = 14, now = Date.now() } = {
 }
 
 /**
+ * True when `id` is in the exclusion set. --mark-tune takes the 8-char short
+ * ids the reports print as well as full UUIDs, so a recorded id that is a
+ * prefix of `id` (8+ chars) also counts. Before 261207 a tune record of short
+ * ids never matched, and a "held-out" compare reused the tuned-on set.
+ */
+export function isExcluded(set, id) {
+  if (!id) return false
+  if (set.has(id)) return true
+  for (const x of set) if (typeof x === 'string' && x.length >= 8 && id.startsWith(x)) return true
+  return false
+}
+
+/**
  * Shortlist from the metadata pool: seeded shuffle, excluded ids out, one per
  * owner, "used in the last 30 days" first. Returns up to `size` rows.
  */
 export function shortlist(pool, { size, seed, exclude = new Set() }) {
   const rand = seeded(seed)
-  const order = shuffled(pool.filter((r) => !exclude.has(r.id)), rand)
+  const order = shuffled(pool.filter((r) => !isExcluded(exclude, r.id)), rand)
   const recent = order.filter((r) => r.recent), rest = order.filter((r) => !r.recent)
   const seen = new Set(), out = []
   for (const r of [...recent, ...rest]) {
@@ -272,7 +285,7 @@ export function pickCharacters({ n = 3, seed, date = new Date().toISOString().sl
     dir = setDirFor({ date, seed, n, anyLanguage }) + (k > 1 ? `-r${k}` : '')
     if (!fs.existsSync(path.join(dir, 'set.json'))) break
     const s = loadSet(dir)
-    if (s.chars.some((c) => tuned.has(c.id))) { log(`set ${dir} holds a tuned-on character, not reused`); continue }
+    if (s.chars.some((c) => isExcluded(tuned, c.id))) { log(`set ${dir} holds a tuned-on character, not reused`); continue }
     log(`reusing set ${dir}`)
     if (ledger) appendLedger({ purpose, label, set: dir, ids: s.chars.map((c) => c.id), reused: true })
     return s
