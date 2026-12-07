@@ -17,7 +17,7 @@ Sei voice, no cloud persona expansion.
 | `src/main/cloud/personaModeration.ts` | The client gate. `checkPersona` asks the proxy (`POST /moderation/v1/persona`, JWT), `personaCloudAllowed(char, surface)` is the gate every surface calls, `notePersonaFlaggedByProxy` records a proxy refusal. |
 | `<userData>/persona-moderation.json` | Device-global verdict store keyed by the sha256 of the persona text (never the text). Flagged verdicts are kept, clean ones expire after 30 days. Any edit changes the hash, so a clean edit restores cloud by itself. |
 | `src/renderer/src/lib/stores/usePersonaModerationStore.ts` + `components/PersonaFlaggedModal.tsx` | The popup. Save mode: Go back / I understand. Block mode: I understand / Switch to local mode (opens Playtime > My keys). |
-| The proxy | Decides the verdict (private repo) and also refuses a flagged persona on its LLM routes with `403 {error:'persona_flagged'}`, so a modified client cannot skip the check. |
+| The proxy | Decides the verdict (private repo) and, once its server-side gate is switched on, also refuses a flagged persona on its LLM routes with `403 {error:'persona_flagged'}`, so a modified client cannot skip the check. The gate ships off: older clients show a generic error on that 403, so it is enabled only after this client has spread through auto-update. The verdict endpoint works from day 1. |
 
 Fail open everywhere on the client: no session, a proxy without the route,
 a timeout or a bad reply all allow the turn (the proxy still has the final
