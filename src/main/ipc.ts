@@ -86,9 +86,11 @@ import {
   personaCloudAllowed,
   personaFlaggedError,
   personaKnownFlagged,
+  personaLabelState,
+  sendPersonaAppeal,
   setPersonaBlockedHandler,
 } from './cloud/personaModeration';
-import type { PersonaBlockedEvent } from '../shared/personaModeration';
+import { NO_PERSONA_LABEL, type PersonaAppealResult, type PersonaBlockedEvent, type PersonaLabelState } from '../shared/personaModeration';
 import { FIRST_VIEW_EVENT, firstViewProps } from './startupMarks';
 import {
   REPLY_LATENCY_EVENT,
@@ -607,25 +609,42 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // AFTER ensureCloudRowForModeration's portrait upload in both chars.save and
     // chars.setShared, so it overrides the reset_moderation_on_portrait_change
     // trigger's null. Best-effort — publishing must never be blocked by it.
+    //
+    // 261207 World NSFW label (product call, msgs 3848/3850): the persona check
+    // decides the status instead of a blind 'clean'. Flagged = 'soft_flagged'
+    // (the profile's NSFW label; the character stays public, publishing is
+    // never refused), clean = 'clean', both with the persona:v1 stamp; a check
+    // that could not run writes no status (the row keeps its value and the
+    // proxy's World sweep checks it). So an edit that cleans the text clears
+    // the label, and one that makes it explicit adds it. An admin 'flagged'
+    // (hidden) row is never overwritten: that write is filtered on it
+    // (main/cloud/publishModerationStatus.ts).
     const isFirstPartyDefault = (Object.values(DEFAULT_CHARACTER_UUIDS) as string[]).includes(characterId);
     if (!MODERATION_ENABLED || isFirstPartyDefault) {
       const provider = MODERATION_ENABLED ? 'first-party-exempt' : 'moderation-disabled';
       try {
         const { getAuthedClient } = await import('./auth/supabaseClient');
-        const { error } = await getAuthedClient(accessToken)
+        const client = getAuthedClient(accessToken);
+        const { error } = await client
           .from('characters')
           .update({
             shared: true,
-            moderation_status: 'clean',
             moderation_checked_at: new Date().toISOString(),
             moderation_provider: provider,
           })
           .eq('id', characterId);
         if (error) {
-          console.warn(`[sei] moderation-bypass (${provider}) clean write failed for ${characterId}: ${error.message}`);
+          console.warn(`[sei] moderation-bypass (${provider}) write failed for ${characterId}: ${error.message}`);
         }
+        const { publishModerationStatus, writePublishModerationStatus } = await import('./cloud/publishModerationStatus');
+        const { personaPublishStamp } = await import('./cloud/personaModeration');
+        const status = await publishModerationStatus(characterId, isFirstPartyDefault, {
+          getCharacter,
+          stamp: personaPublishStamp,
+        });
+        await writePublishModerationStatus(client as never, characterId, status);
       } catch (err) {
-        console.warn(`[sei] moderation-bypass (${provider}) clean write threw for ${characterId}: ${(err as Error).message}`);
+        console.warn(`[sei] moderation-bypass (${provider}) write threw for ${characterId}: ${(err as Error).message}`);
       }
       return { ok: true, moderationProvider: provider, textProvider: provider };
     }
@@ -1081,6 +1100,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       })
       .parse(draftRaw);
     return await checkPersonaDraft({ ...draft, is_default: false });
+  });
+  // 261207: World NSFW label + appeal (main/cloud/personaModeration.ts).
+  ipcMain.handle(IpcChannel.moderation.labelState, async (_event, idArg: unknown): Promise<PersonaLabelState> => {
+    const id = z.string().uuid().safeParse(idArg);
+    if (!id.success) return NO_PERSONA_LABEL;
+    return await personaLabelState(id.data);
+  });
+  ipcMain.handle(IpcChannel.moderation.appeal, async (_event, idArg: unknown): Promise<PersonaAppealResult> => {
+    const id = z.string().uuid().parse(idArg);
+    return await sendPersonaAppeal(id);
   });
   ipcMain.handle(IpcChannel.chars.delete, async (_event, idArg: unknown): Promise<void> => {
     const id = IdSchema.parse(idArg);

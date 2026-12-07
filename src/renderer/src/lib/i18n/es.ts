@@ -2664,4 +2664,11 @@ export const ES: Record<string, string> = {
   "sexual content involving family members": "contenido sexual con familiares",
   "explicit sexual content": "contenido sexual explícito",
   "Cloud is not available for this character.": "La nube no está disponible para este personaje.",
+  // 261207: World NSFW label popover ("NSFW" itself is never translated).
+  "Our system flagged this character as NSFW ({reason}).": "Nuestro sistema marcó a este personaje como NSFW ({reason}).",
+  "Our system flagged this character as NSFW.": "Nuestro sistema marcó a este personaje como NSFW.",
+  "I believe there's a mistake": "Creo que es un error",
+  "Appeal sent": "Apelación enviada",
+  "Thanks. We'll take another look.": "Gracias. Lo revisaremos de nuevo.",
+  "Couldn't send. Try again later.": "No se pudo enviar. Inténtalo más tarde.",
 };

@@ -45,7 +45,7 @@ import type { PopupAction } from './popupActions';
 import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason, CaptureFailDetail } from './callEndReasons';
 import type { CallInterruptCounts } from './callInterrupts';
 import type { CallConnectTiming } from './callConnect';
-import type { PersonaBlockedEvent, PersonaCheckResult } from './personaModeration';
+import type { PersonaAppealResult, PersonaBlockedEvent, PersonaCheckResult, PersonaLabelState } from './personaModeration';
 import type { FishAudioResult, FishFailureReason, FishOverrideResult } from './fishVoices';
 import type { TtsProvider } from './ttsEngine';
 export type { ErrorClass } from './errorClasses';
@@ -3549,6 +3549,14 @@ export interface RendererApi {
   /** 261207 (T643a): an interaction with a flagged character was refused on cloud. */
   onPersonaBlocked?: (cb: (ev: PersonaBlockedEvent) => void) => Unsubscribe;
   /**
+   * 261207: the profile header's NSFW label for a character (its cloud row's
+   * verdict; for the owner also this device's). Never throws: no label on any
+   * error.
+   */
+  personaLabelState?: (characterId: string) => Promise<PersonaLabelState>;
+  /** 261207: the owner's "I believe there's a mistake" for a labelled character. Never throws. */
+  personaAppeal?: (characterId: string) => Promise<PersonaAppealResult>;
+  /**
    * 261120: a depleted-credit wall main still holds because the modal was not
    * closed yet (it may have hit while no window was open). null when none.
    */
@@ -4747,6 +4755,9 @@ export const IpcChannel = {
   moderation: {
     checkPersona: 'moderation:check-persona',
     personaBlocked: 'moderation:persona-blocked',
+    // 261207: the World NSFW label and the owner's appeal.
+    labelState: 'persona:label-state',
+    appeal: 'persona:appeal',
   },
   credits: {
     get: 'credits:get',

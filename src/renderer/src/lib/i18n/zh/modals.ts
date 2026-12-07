@@ -692,4 +692,11 @@ export const ZH_MODALS: Record<string, string> = {
   'sexual content involving family members': '涉及家庭成员的性内容',
   'explicit sexual content': '露骨的性内容',
   'Cloud is not available for this character.': '这个角色无法使用云端。',
+  // 261207: World NSFW label popover ("NSFW" itself is never translated).
+  'Our system flagged this character as NSFW ({reason}).': '我们的系统将这个角色标记为 NSFW（{reason}）。',
+  'Our system flagged this character as NSFW.': '我们的系统将这个角色标记为 NSFW。',
+  'I believe there\'s a mistake': '我认为这是误判',
+  'Appeal sent': '申诉已发送',
+  'Thanks. We\'ll take another look.': '谢谢，我们会再看一下。',
+  'Couldn\'t send. Try again later.': '发送失败，请稍后再试。',
 };

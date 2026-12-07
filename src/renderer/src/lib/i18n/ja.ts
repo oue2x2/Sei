@@ -2664,4 +2664,11 @@ export const JA: Record<string, string> = {
   "sexual content involving family members": "家族が関わる性的な内容",
   "explicit sexual content": "露骨な性的内容",
   "Cloud is not available for this character.": "このキャラクターではクラウドを利用できません。",
+  // 261207: World NSFW label popover ("NSFW" itself is never translated).
+  "Our system flagged this character as NSFW ({reason}).": "このキャラクターはシステムによってNSFWと判定されました（{reason}）。",
+  "Our system flagged this character as NSFW.": "このキャラクターはシステムによってNSFWと判定されました。",
+  "I believe there's a mistake": "判定が間違っていると思う",
+  "Appeal sent": "異議を送信しました",
+  "Thanks. We'll take another look.": "ありがとうございます。もう一度確認します。",
+  "Couldn't send. Try again later.": "送信できませんでした。後でもう一度お試しください。",
 };
