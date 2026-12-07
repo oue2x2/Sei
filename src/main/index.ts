@@ -2149,7 +2149,15 @@ async function bootstrap(): Promise<void> {
   initNotices({ getMainWindow: () => mainWindow });
   void refreshNotices('startup');
   // 261107: a login launch waits until Sei is opened (the hand-off restarts Sei into a window).
-  afterLoginReveal(() => scheduleVelopackMigration({ isUpdateReady: isUpdateReadyToInstall, handOff: handOffUpdatesToMigration }));
+  // 261207: it starts 25 s after this (2 min on a fresh install's first launch), see velopackMigrationPolicy.ts.
+  afterLoginReveal(() =>
+    scheduleVelopackMigration({
+      isUpdateReady: isUpdateReadyToInstall,
+      handOff: handOffUpdatesToMigration,
+      // Cached by bootstrap's first call: the same answer, no I/O.
+      firstLaunch: noteLaunch(bootPaths.userData(), app.getVersion()) === 'fresh',
+    }),
+  );
 
   // 5d. 261013 (T120): run the "next time" check for sessions the last quit
   //     ended, once auth and the token refresh have settled. Fire and forget;
