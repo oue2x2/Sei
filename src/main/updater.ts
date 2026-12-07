@@ -54,11 +54,15 @@ import {
 import { restartInstallArgs } from './updateInstall';
 import {
   FailureDedupe,
+  UpdateCheckReporter,
   classifyUpdateError,
   durationMs,
+  heldByFrom,
   installOutcome,
   toMb,
   updaterKind,
+  type UpdateCheckOutcome,
+  type UpdateCheckTrigger,
   type UpdateStage,
   type UpdaterKind,
 } from './updateTelemetry';
@@ -254,6 +258,32 @@ function captureUpdate(event: string, props: Record<string, unknown>): void {
     .then(({ loadAnalytics }) => loadAnalytics())
     .then(({ capture }) => capture(event, props))
     .catch(() => {});
+}
+
+/**
+ * update_check (261207): what the first check of this process saw, also when
+ * it saw nothing, so an install that stops updating is not invisible.
+ */
+const checkReport = new UpdateCheckReporter();
+
+function checkTrigger(): UpdateCheckTrigger {
+  if (manualCheckInFlight) return 'manual';
+  return backgroundCheck ? 'background' : 'startup';
+}
+
+function noteCheckEnded(outcome: UpdateCheckOutcome): void {
+  const props = checkReport.finish(outcome, {
+    updater: currentUpdater(),
+    beta: allowPrerelease,
+    version: app.getVersion(),
+    now: Date.now(),
+  });
+  if (props) captureUpdate('update_check', props);
+}
+
+function versionOf(info: unknown): string | undefined {
+  const v = info && typeof info === 'object' ? (info as { version?: unknown }).version : undefined;
+  return typeof v === 'string' && v ? v : undefined;
 }
 
 function noteUpdateFailure(stage: UpdateStage, message: string): void {
@@ -642,14 +672,20 @@ function ensureAutoUpdater(): AutoUpdater | null {
   // actually finds something, so the Settings status label never flips on its
   // own when a focus/wake/timer check runs.
   autoUpdater.on('checking-for-update', () => {
+    checkReport.begin(checkTrigger(), Date.now(), process.uptime());
     if (!isBackgroundDiscovery()) send(IpcChannel.app.updateChecking);
   });
 
-  autoUpdater.on('update-not-available', () => {
+  autoUpdater.on('update-not-available', (info: unknown) => {
+    // The Velopack adapter says when a newer version exists but is held back here.
+    const heldBy = heldByFrom(info);
+    noteCheckEnded(heldBy ? { result: 'held', heldBy, to: versionOf(info) } : { result: 'none' });
     if (!isBackgroundDiscovery()) send(IpcChannel.app.updateNotAvailable);
   });
 
   autoUpdater.on('update-available', (info: unknown) => {
+    const to = versionOf(info);
+    noteCheckEnded({ result: 'found', to, level: to ? deriveLevel(app.getVersion(), to) : undefined });
     void handleUpdateAvailable(info);
   });
 
@@ -700,11 +736,13 @@ function ensureAutoUpdater(): AutoUpdater | null {
     // looks identical from here and would otherwise go unnoticed.
     if (isMissingReleaseArtifacts(err)) {
       logger.warn(`updater: ignoring feed entry with no installable assets (${message})`);
+      noteCheckEnded({ result: 'none' });
       if (!isBackgroundDiscovery()) send(IpcChannel.app.updateNotAvailable);
       return;
     }
     logger.warn(`updater error: ${message}`);
     const stage: UpdateStage = macPrepare ? 'prepare' : download ? 'download' : 'check';
+    if (stage === 'check') noteCheckEnded({ result: 'error', errorClass: classifyUpdateError(message) });
     if (stage === 'download') download = null;
     if (stage === 'prepare') finishMacPrepare(false);
     noteUpdateFailure(stage, message);

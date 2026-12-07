@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { FailureDedupe, classifyUpdateError, durationMs, installOutcome, toMb, updaterKind } from './updateTelemetry';
+import {
+  FailureDedupe,
+  UpdateCheckReporter,
+  classifyUpdateError,
+  durationMs,
+  heldByFrom,
+  installOutcome,
+  toMb,
+  updaterKind,
+} from './updateTelemetry';
 
 describe('updaterKind', () => {
   it('names each update path', () => {
@@ -72,5 +81,60 @@ describe('installOutcome', () => {
     expect(installOutcome(t, '0.7.1', 10_000 + 31 * 60_000)).toBeNull();
     expect(installOutcome(t, '0.7.2', 9_000)).toBeNull();
     expect(installOutcome(null, '0.7.2', 20_000)).toBeNull();
+  });
+});
+
+describe('update_check (261207)', () => {
+  const ctx = { updater: 'velopack' as const, beta: true, version: '0.7.2-beta.1', now: 10_000 };
+
+  it('reports the first check of the process, once', () => {
+    const r = new UpdateCheckReporter();
+    r.begin('startup', 9_000, 6.43);
+    expect(r.finish({ result: 'found', to: '0.7.2-beta.4', level: 'mandatory' }, ctx)).toEqual({
+      updater: 'velopack',
+      channel: 'beta',
+      result: 'found',
+      trigger: 'startup',
+      version: '0.7.2-beta.1',
+      check_s: 6.4,
+      check_ms: 1000,
+      to: '0.7.2-beta.4',
+      level: 'mandatory',
+    });
+    r.begin('background', 20_000, 300);
+    expect(r.finish({ result: 'none' }, { ...ctx, now: 21_000 })).toBeNull();
+  });
+
+  it('carries the held reason and the error class, never a message', () => {
+    const held = new UpdateCheckReporter();
+    held.begin('manual', 0, 1);
+    expect(held.finish({ result: 'held', heldBy: 'rollout', to: '0.7.2' }, { ...ctx, beta: false, now: 5 })).toMatchObject({
+      channel: 'stable',
+      result: 'held',
+      held_by: 'rollout',
+      to: '0.7.2',
+      trigger: 'manual',
+    });
+    const err = new UpdateCheckReporter();
+    err.begin('startup', 0, 1);
+    const props = err.finish({ result: 'error', errorClass: 'offline' }, ctx)!;
+    expect(props).toMatchObject({ result: 'error', class: 'offline' });
+    expect(Object.keys(props).sort()).toEqual(['channel', 'check_ms', 'check_s', 'class', 'result', 'trigger', 'updater', 'version']);
+  });
+
+  it('ignores an end without a start, and a second start before the end', () => {
+    const r = new UpdateCheckReporter();
+    expect(r.finish({ result: 'none' }, ctx)).toBeNull();
+    r.begin('startup', 1_000, 3);
+    r.begin('background', 5_000, 7);
+    expect(r.finish({ result: 'none' }, ctx)).toMatchObject({ trigger: 'startup', check_s: 3, check_ms: 9_000 });
+  });
+
+  it('reads only the known held reasons from an update-not-available payload', () => {
+    expect(heldByFrom({ heldBy: 'repair' })).toBe('repair');
+    expect(heldByFrom({ heldBy: 'rollout_unreadable', version: '1.0.0' })).toBe('rollout_unreadable');
+    expect(heldByFrom({ heldBy: 'whatever' })).toBeNull();
+    expect(heldByFrom({ version: '1.0.0' })).toBeNull(); // electron-updater's own payload
+    expect(heldByFrom(undefined)).toBeNull();
   });
 });
