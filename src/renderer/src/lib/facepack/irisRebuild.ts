@@ -42,7 +42,42 @@ const REST_MAX = 0.05;
 /** Eye-white pixels that may show through the moved iris at any end of its range. */
 const HOLE_MAX = 2;
 /** Eye white right under the upper lash: this much of the way to its shadow colour, fading over 4 px. */
-const SHADE = 0.85;
+const SHADE = 0.4;
+/** ...and fading out over this many px toward the plain eye white the base shows beside the iris. */
+const SHADE_SEAM = 2;
+/** 3x3 median passes over the empty under the upper lash. */
+const SHADE_MEDIAN = 2;
+/** The white fill's own detail: clipped to this, fading out over WHITE_FADE px from the visible white. */
+const WHITE_CLIP = 0.15;
+const WHITE_FADE = 4;
+/** Blue minus red below this: skin or lid line (pink, red-brown), never iris. */
+const PINK_BE = -0.05;
+/** In the lash band, line coverage below this stays with the iris. */
+const BAND_OS = 0.5;
+/** The lash's dark core: this much lighter than the lash colour at most, or within LASH_HUE of its hue. */
+const LASH_CORE = 0.05;
+const LASH_HUE = 0.03;
+/** A dark pixel in the lash's hue (luminance below this) beside a line is line. */
+const LASH_DARK = 0.45;
+/** The lash's lower edge: smoothed along the lash over +-LASH_SMOOTH px, by at most LASH_SMOOTH_MAX. */
+const LASH_SMOOTH = 2;
+const LASH_SMOOTH_MAX = 0.08;
+/** Smoothing passes of the shade under the lash's lower edge. */
+const LASH_PASSES = 30;
+/** Rest-frame slack (0..1) where the lash edge is smoothed or kept in the lash's hue. */
+const LASH_REST = 0.12;
+/** The iris rim's pixels outside the fit: passes, the clip they need, how far from the eye white. */
+const RIM_PASSES = 3;
+const RIM_C = 0.6;
+const RIM_D = 0.02;
+/** Sprite parts this small (px), cut off from the iris, stay with the base. */
+const SPECK_MAX = 6;
+/** Longest run of iris pixels between two lash pixels in a row that the empty bridges as lash. */
+const LASH_GAP = 3;
+/** The lash's soft lower edge over the iris is re-mixed only where lash and iris differ this much in luminance */
+const LASH_EDGE_MIN = 0.12;
+/** How much lighter than the lash's darkest a pixel above that edge may be and still count as the lash. */
+const LASH_EDGE_CORE = 0.15;
 /** How far (px) the iris alpha's half line sits outside the fitted rim. */
 const GROW = 0.75;
 /** Line coverage below this stays with the iris (no overlay). */
@@ -220,13 +255,13 @@ export function whiteFill(B: Float32Array, white: Mask, need: Mask, w: number, h
   const resid = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
     if (!wi[i]) continue;
-    for (let ch = 0; ch < 3; ch++) resid[i * 3 + ch] = Math.min(0.08, Math.max(-0.08, B[i * 3 + ch] - P[i * 3 + ch]));
+    for (let ch = 0; ch < 3; ch++) resid[i * 3 + ch] = Math.min(WHITE_CLIP, Math.max(-WHITE_CLIP, B[i * 3 + ch] - P[i * 3 + ch]));
   }
   const g = growFill(resid, wi, need, w, h);
   const d = steps(wi, w, h);
   const F = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    const f = Math.exp(-d[i] / 1.5);
+    const f = Math.exp(-d[i] / WHITE_FADE);
     for (let ch = 0; ch < 3; ch++) F[i * 3 + ch] = white[i] ? B[i * 3 + ch] : P[i * 3 + ch] + (g.ok[i] ? g.rgb[i * 3 + ch] : 0) * f;
   }
   return F;
@@ -297,6 +332,28 @@ function shift(a: Float32Array, k: number, w: number, h: number, dx: number, dy:
     }
   }
   return out;
+}
+
+/** Pixels of `m` that land on `onto` at some whole-px step along one of the moves. */
+function slidesOnto(m: Mask, onto: Mask, w: number, h: number, moves: readonly (readonly [number, number])[]): Mask {
+  const bad = new Uint8Array(w * h);
+  for (const [mdx, mdy] of moves) {
+    const k = Math.max(Math.abs(mdx), Math.abs(mdy));
+    for (let t = 1; t <= k; t++) {
+      const dx = Math.floor((mdx * t) / k + 0.5);
+      const dy = Math.floor((mdy * t) / k + 0.5);
+      for (let y = 0; y < h; y++) {
+        const ty = y + dy;
+        if (ty < 0 || ty >= h) continue;
+        for (let x = 0; x < w; x++) {
+          const tx = x + dx;
+          if (tx < 0 || tx >= w) continue;
+          if (m[y * w + x] && onto[ty * w + tx]) bad[y * w + x] = 1;
+        }
+      }
+    }
+  }
+  return bad;
 }
 
 /** One eye rebuilt: all 0..1 floats over the eye's window. */
@@ -543,6 +600,11 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
     if (!fitD2[i] || A[i] > 0 || O2b[i] || !open[i]) continue;
     if (Math.max(Math.abs(B[i * 3] - F[i * 3]), Math.abs(B[i * 3 + 1] - F[i * 3 + 1]), Math.abs(B[i * 3 + 2] - F[i * 3 + 2])) > 0.02) A[i] = 1;
   }
+  // skin-pink pixels the fit's rim ran over (the eye's inner corner): no iris, they stay. `still`
+  // collects every pixel kept out of the sprite like this, for the hole check
+  const fitIn3 = erode(fitM, w, h, 3);
+  const still = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (A[i] > 0 && be(B, i) < PINK_BE && !fitIn3[i]) (A[i] = 0), (still[i] = 1);
   inside = ins();
   // iris the opening's soft edge cut off under the lash (plain iris colour, joined to the opening),
   // and plain iris right beside a line: it moves too, so no strip of iris stays stuck there
@@ -566,9 +628,12 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
   // the lash's lower edge over the iris on the opening's soft edge, a mix of line and iris colour:
   // kept in the empty it stays behind as a blue fringe once the iris slides. It is line over iris
   // (the iris runs on under it, the line goes to the overlay, the empty there is eye white).
-  const lineOut = new Uint8Array(n);
-  for (let i = 0; i < n; i++) lineOut[i] = O[i] && C[i] < 0.02 ? 1 : 0;
-  const LG0 = growFill(B, lineOut, near, w, h);
+  const lineOut = (): Mask => {
+    const m = new Uint8Array(n);
+    for (let i = 0; i < n; i++) m[i] = O[i] && C[i] < 0.02 ? 1 : 0;
+    return m;
+  };
+  const LG0 = growFill(B, lineOut(), near, w, h);
   const viM = new Uint8Array(n);
   const solid1 = atLeast(0.999);
   const viSeed = new Uint8Array(n);
@@ -594,7 +659,33 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
     vi[i] = viM[i] && viReach[i] ? 1 : 0;
     if (vi[i]) A[i] = C[i] = 1;
   }
+  // the whole lash band over the eye (the lines and 2 px round them, where the opening reaches, above
+  // the iris's middle): a fixed overlay in front of whatever is under it (iris where the fit runs on),
+  // so no per-pixel copy of the lash's shade stays behind as dirt. Its colour is grown in from the
+  // lash outside the opening (its pixels over the iris are tinted by the iris, which moves)
+  let fitRows = 0;
+  let fitN = 0;
+  for (let i = 0; i < n; i++) if (fitM[i]) (fitRows += Math.floor(i / w)), fitN++;
+  const fitMid = fitRows / Math.max(1, fitN);
+  const band = new Uint8Array(n);
+  for (let i = 0; i < n; i++) band[i] = O2b[i] && C[i] >= 0.02 && need[i] && Math.floor(i / w) < fitMid && Afit[i] > 0 ? 1 : 0;
+  const bandOrNear = new Uint8Array(n);
+  for (let i = 0; i < n; i++) bandOrNear[i] = band[i] | near[i];
+  const LJ = growFill(B, lineOut(), bandOrNear, w, h);
+  for (let i = 0; i < n; i++) {
+    band[i] &= LJ.ok[i];
+    if (band[i]) (A[i] = Math.max(A[i], Afit[i])), (C[i] = 1);
+  }
   inside = ins();
+  // a dent in the clip inside the opening (the bake's partial alpha over the iris, cut off from the
+  // opening's edge): the opening runs on there, so the iris and the white under it are whole
+  const part = new Uint8Array(n);
+  const shut = new Uint8Array(n);
+  for (let i = 0; i < n; i++) (part[i] = C[i] > 0.02 && C[i] < 0.98 ? 1 : 0), (shut[i] = C[i] <= 0.02 ? 1 : 0);
+  const shutD = dilate(shut, w, h, 1);
+  for (let i = 0; i < n; i++) shutD[i] &= part[i];
+  const partReach = flood8(part, shutD, w, h);
+  for (let i = 0; i < n; i++) if (part[i] && inside[i] && !partReach[i] && !near[i]) C[i] = 1;
   // iris colour under the lines, grown in from the iris next to them
   const solid = new Uint8Array(n);
   for (let i = 0; i < n; i++) solid[i] = inside[i] && A[i] >= 0.999 && !near[i] ? 1 : 0;
@@ -607,14 +698,19 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
   for (let i = 0; i < n; i++) nearOrIn[i] = near[i] | inside[i];
   const LG = growFill(B, O, nearOrIn, w, h);
   const Lc = new Float32Array(n * 3);
-  for (let i = 0; i < n * 3; i++) Lc[i] = LG.ok[(i / 3) | 0] ? LG.rgb[i] : Lline;
+  for (let i = 0; i < n * 3; i++) {
+    const p3 = (i / 3) | 0;
+    Lc[i] = band[p3] ? LJ.rgb[i] : LG.ok[p3] ? LG.rgb[i] : Lline;
+  }
   const Os = new Float32Array(n);
   const cov = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const u = (k: number): number => I[i * 3 + k] * A[i] + F![i * 3 + k] * (1 - A[i]);
     const Yu = lum3(u(0), u(1), u(2));
     cov[i] = (Yu - Yb[i]) / Math.max(Yu - lum3(Lc[i * 3], Lc[i * 3 + 1], Lc[i * 3 + 2]), 0.05);
-    Os[i] = vi[i] ? Math.min(1, Math.max(OS_MIN, cov[i])) : near[i] && free[i] && cov[i] >= OS_MIN && C[i] > 0 ? clamp01(cov[i]) : 0;
+    if (band[i]) Os[i] = cov[i] >= BAND_OS ? clamp01(cov[i]) : 0;
+    else if (vi[i]) Os[i] = Math.min(1, Math.max(OS_MIN, cov[i]));
+    else Os[i] = near[i] && free[i] && cov[i] >= OS_MIN && C[i] > 0 ? clamp01(cov[i]) : 0;
   }
   // the empty eye: the base where nothing moves, the eye white where the iris was (open part); right
   // under the upper lash the eye white is in the lash's shadow, tinted half like the iris's top
@@ -627,9 +723,10 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
   let rowN = 0;
   for (let i = 0; i < n; i++) if (inside[i]) (rowSum += Math.floor(i / w)), rowN++;
   const midRow = rowSum / Math.max(1, rowN);
+  const upper = (i: number): boolean => Math.floor(i / w) < midRow;
   const tops: number[][] = [[], [], []];
   for (let i = 0; i < n; i++) {
-    if (inside[i] && Math.floor(i / w) < midRow && dl[i] <= 4 && !near[i]) for (let k = 0; k < 3; k++) tops[k].push(B[i * 3 + k]);
+    if (inside[i] && upper(i) && dl[i] <= 4 && !near[i]) for (let k = 0; k < 3; k++) tops[k].push(B[i * 3 + k]);
   }
   let Kd: number[];
   if (tops[0].length >= 4) Kd = tops.map((v) => percentile(v, 50));
@@ -641,7 +738,7 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
   Kd = Kd.map((v) => 0.5 * v + 0.5 * Ykd);
   // (the shade's steps softened: two 3x3 means, edges replicated)
   let sh = new Float32Array(n);
-  for (let i = 0; i < n; i++) sh[i] = Math.floor(i / w) < midRow ? SHADE * clamp01(1 - (dl[i] - 1) / 4) : 0;
+  for (let i = 0; i < n; i++) sh[i] = upper(i) ? SHADE * clamp01(1 - (dl[i] - 1) / 4) : 0;
   for (let pass = 0; pass < SHADE_BLUR; pass++) {
     const nx = new Float32Array(n);
     for (let y = 0; y < h; y++) {
@@ -653,21 +750,33 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
     }
     sh = nx;
   }
+  // the shade fades out toward the eye white the base shows beside the iris (unshaded there), so the
+  // white the iris uncovers meets it without a seam
+  const plain = new Uint8Array(n);
+  for (let i = 0; i < n; i++) plain[i] = (white[i] || (A[i] === 0 && C[i] >= 0.5 && Yb[i] > Lsc - 0.15 && !near[i])) && !inside[i] ? 1 : 0;
+  const dPlain = steps(plain, w, h, 10);
+  for (let i = 0; i < n; i++) sh[i] *= 1 - Math.exp(-dPlain[i] / SHADE_SEAM);
   const E2 = new Float32Array(n * 3);
   const Fs = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
+    if (band[i] && (Os[i] > 0 || A[i] > 0)) wv[i] = 1;
     for (let k = 0; k < 3; k++) {
       Fs[i * 3 + k] = F[i * 3 + k] + (Kd[k] - F[i * 3 + k]) * sh[i];
       E2[i * 3 + k] = Fs[i * 3 + k] * wv[i] + B[i * 3 + k] * (1 - wv[i]);
     }
   }
   // on the opening's soft edge, where the base shows something darker than eye white, the part the
-  // clip hides is lid or lash, not iris: the empty shows the colour just outside the opening there
+  // clip hides is lid or lash, not iris: the empty shows the colour just outside the opening there.
+  // Likewise just round the iris where the fit ends (its rim's soft edge against the lash): the base
+  // there mixes rim and lash, which a fixed copy would leave behind; un-mixed it moves with the iris
   const softE = new Uint8Array(n);
+  const vk = new Uint8Array(n);
   const outside = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const dark = Yb[i] < lum3(Fs[i * 3], Fs[i * 3 + 1], Fs[i * 3 + 2]) - SOFT_DARK;
-    softE[i] = inside[i] && C[i] < 0.98 && C[i] > 0 && dark ? 1 : 0;
+    const edge = C[i] < 0.98 && C[i] > 0 && dark;
+    vk[i] = A[i] === 0 && fitD2[i] && !O[i] && edge ? 1 : 0;
+    softE[i] = (inside[i] && edge) || vk[i] ? 1 : 0;
     outside[i] = C[i] < 0.02 || (O[i] && !inside[i]) ? 1 : 0;
   }
   const KG2 = growFill(B, outside, softE, w, h);
@@ -707,7 +816,7 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
         odd = false;
       }
     }
-    if (odd && near[i] && C[i] > 0 && cov[i] > 0.02) {
+    if (odd && near[i] && C[i] > 0 && cov[i] > 0.02 && !vk[i]) {
       Os[i] = Math.min(1, Math.max(0.1, cov[i]));
       odd = false;
     }
@@ -717,38 +826,597 @@ export function rebuildEye(Bb: Uint8ClampedArray, S: Uint8ClampedArray, Eb: Uint
       const f = odd ? B[i * 3 + k] : clamp01(fg[k]);
       let v = Os[i] > 0 ? I[i * 3 + k] : A[i] >= 0.999 && C[i] >= 0.999 ? B[i * 3 + k] : f;
       // under a line, the iris colour the line was laid over (its darker top moves with it)
-      if (Os[i] > 0 && Os[i] < 0.9 && A[i] > 0) v = clamp01((B[i * 3 + k] - Lc[i * 3 + k] * Os[i]) / Math.max(1 - Os[i], 1e-3));
+      if (Os[i] > 0 && Os[i] < (band[i] ? 0.8 : 0.9) && A[i] > 0) v = clamp01((B[i * 3 + k] - Lc[i * 3 + k] * Os[i]) / Math.max(1 - Os[i], 1e-3));
       rgb[i * 3 + k] = v;
     }
   }
-  // the lines' overlay, un-mixed from what the composite shows under them at rest
+  // pixels whose rest frame may differ from the base by up to this much more (a smoothed lash edge)
+  const tol = new Float32Array(n);
+  // overlay pixels drawn in the lash's own colour
+  const Lforce = new Uint8Array(n);
+  const set3 = (dst: Float32Array, i: number, src: Float32Array | number[], j = i): void => {
+    dst[i * 3] = src[j * 3];
+    dst[i * 3 + 1] = src[j * 3 + 1];
+    dst[i * 3 + 2] = src[j * 3 + 2];
+  };
+  // the lash band over the iris: only its dark core is a fixed overlay. Its lower edge, a mix of lash
+  // and the iris's dark top, is iris and moves with it; the empty under it is the lash's shade running
+  // smoothly from the core down into the eye white, so the strip the iris leaves is clean
+  let Lg: number[] | null = null;
+  let Ylg = 0;
+  const lo: number[] = [];
+  for (let i = 0; i < n; i++) if (O[i] && C[i] < 0.02) lo.push(i);
+  if (lo.length >= 6) {
+    const cut = percentile(lo.map((i) => Yb[i]), 40);
+    const dk = lo.filter((i) => Yb[i] <= cut);
+    Lg = [0, 1, 2].map((k) => percentile(dk.map((i) => B[i * 3 + k]), 50));
+    Ylg = lum3(Lg[0], Lg[1], Lg[2]);
+    const beN = Math.max(Lg[2] - Lg[0], 0) + LASH_HUE;
+    // the lines: dark, or not in the iris's hue. Over the open iris a dark pixel in the iris's hue is
+    // the iris's own dark top, not lash
+    const lcore = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const b = be(B, i);
+      lcore[i] = O[i] && (Yb[i] <= Ylg + LASH_CORE || b <= beN) && !(Afit[i] >= 0.999 && C[i] >= 0.999 && b > beN) ? 1 : 0;
+    }
+    const reg = new Uint8Array(n);
+    let regN = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!(band[i] && Afit[i] >= 0.999 && C[i] >= 0.999 && !lcore[i])) continue;
+        // a pixel with the line beside it (a lid line running down over the iris), or in the line's hue
+        // and not light, is that line's edge and stays with it
+        const side = lcore[y * w + Math.max(0, x - 1)] || lcore[y * w + Math.min(w - 1, x + 1)] || (be(B, i) <= beN && Yb[i] < thr);
+        if (!side) {
+          reg[i] = 1;
+          regN++;
+          continue;
+        }
+        const Yi = lum3(I[i * 3], I[i * 3 + 1], I[i * 3 + 2]);
+        let cvs = clamp01((Yi - Yb[i]) / Math.max(Yi - Ylg, 0.05));
+        if (cvs < OS_MIN) cvs = 0;
+        Os[i] = cvs;
+        A[i] = 1;
+        C[i] = 1;
+        set3(rgb, i, I);
+        if (cvs > 0) Lforce[i] = 1;
+        tol[i] = LASH_REST;
+        set3(E2, i, Fs);
+        wv[i] = 1;
+      }
+    }
+    if (regN) {
+      // the empty there: the lash core above, the shaded eye white below, filled smoothly between
+      let E3 = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) set3(E3, i, lcore[i] ? B : E2);
+      for (let pass = 0; pass < LASH_PASSES; pass++) {
+        const nx = new Float32Array(E3);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x;
+            if (!reg[i]) continue;
+            for (let k = 0; k < 3; k++) {
+              let s = 0;
+              for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (a || b) s += E3[(Math.min(h - 1, Math.max(0, y + a)) * w + Math.min(w - 1, Math.max(0, x + b))) * 3 + k];
+              nx[i * 3 + k] = s / 8;
+            }
+          }
+        }
+        E3 = nx;
+      }
+      // the sprite there: the base, smoothed along the lash a little, so the edge's ragged texture
+      // does not shift against the lash's own as a dotted edge when it slides with the iris
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (!reg[i]) continue;
+          Os[i] = 0;
+          A[i] = 1;
+          const acc = [0, 0, 0];
+          let cnt = 0;
+          for (let k = -LASH_SMOOTH; k <= LASH_SMOOTH; k++) {
+            const j = y * w + Math.min(w - 1, Math.max(0, x - k));
+            if (!reg[j]) continue;
+            cnt++;
+            for (let c = 0; c < 3; c++) acc[c] += B[j * 3 + c];
+          }
+          for (let c = 0; c < 3; c++) {
+            const sm = acc[c] / Math.max(cnt, 1);
+            rgb[i * 3 + c] = B[i * 3 + c] + Math.min(LASH_SMOOTH_MAX, Math.max(-LASH_SMOOTH_MAX, sm - B[i * 3 + c]));
+          }
+          tol[i] = LASH_REST;
+          set3(E2, i, E3);
+          wv[i] = 1;
+        }
+      }
+      // under the lash core the iris runs on in the colour of the lash's lower edge, so the part that
+      // slides out from under the core continues that edge instead of opening a light gap
+      const uc = new Uint8Array(n);
+      for (let i = 0; i < n; i++) uc[i] = lcore[i] && band[i] && Afit[i] >= 0.999 && C[i] >= 0.999 && Os[i] >= 0.999 ? 1 : 0;
+      const UG = growFill(B, reg, uc, w, h);
+      for (let i = 0; i < n; i++) if (uc[i] && UG.ok[i]) (A[i] = 1), set3(rgb, i, UG.rgb);
+    }
+  }
+  // dark pixels in the lash's hue the sprite still carries beside the lines (the lid line's red-brown
+  // rim, the inner corner's pink, the lash's neutral dark): they belong to the line, so they stay as a
+  // fixed overlay and never ride with the iris as a fleck. A dark pixel the line surrounds is line too
+  // (no iris pixel left in a notch of it); a line pixel hanging off it (a strand tip one pixel wide)
+  // goes with the iris, since left behind it reads as a speck under the lash. (These stay out of
+  // `still`: the iris moved off them must still show no eye white through itself.)
+  // the opening's outermost pixels the lines leave visible (where the skin beside the lash starts)
+  const openingEdge = (): Mask => {
+    const c5 = new Uint8Array(n);
+    for (let i = 0; i < n; i++) c5[i] = C[i] >= 0.5 ? 1 : 0;
+    const inner = erode(c5, w, h, 1);
+    const e = new Uint8Array(n);
+    for (let i = 0; i < n; i++) e[i] = C[i] >= 0.02 && Os[i] < 0.5 && !inner[i] ? 1 : 0;
+    return e;
+  };
+  const keepm: Mask = new Uint8Array(n);
+  {
+    const lashHue = Lg ? Math.max(Lg[2] - Lg[0], 0) + LASH_HUE : -Infinity;
+    const lineD = new Uint8Array(n);
+    const fixed = new Uint8Array(n);
+    const dkc = new Uint8Array(n);
+    let lx = new Uint8Array(n);
+    for (let i = 0; i < n; i++) (lineD[i] = O[i] || Os[i] >= 0.5 ? 1 : 0), (fixed[i] = Os[i] >= 0.5 || C[i] < 0.02 ? 1 : 0);
+    const lineD1 = dilate(lineD, w, h, 1);
+    for (let i = 0; i < n; i++) {
+      const b = be(B, i);
+      dkc[i] = A[i] > 0 && Yb[i] < LASH_DARK && C[i] >= 0.5 ? 1 : 0;
+      lx[i] = A[i] > 0 && (b < PINK_BE || b <= lashHue) && Yb[i] < LASH_DARK && lineD1[i] ? 1 : 0;
+    }
+    const around = (m: Mask): Uint8Array => {
+      const t = new Uint8Array(n);
+      for (let i = 0; i < n; i++) t[i] = m[i] | fixed[i];
+      return nb8(t, w, h);
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      const c = around(lx);
+      const nx = new Uint8Array(lx);
+      for (let i = 0; i < n; i++) if (dkc[i] && c[i] >= 5) nx[i] = 1;
+      lx = nx;
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      const c = around(lx);
+      const nx = new Uint8Array(lx);
+      for (let i = 0; i < n; i++) if (lx[i] && !(c[i] > 3 || be(B, i) < PINK_BE)) nx[i] = 0;
+      lx = nx;
+    }
+    for (let i = 0; i < n; i++) {
+      if (!lx[i]) continue;
+      Os[i] = 1;
+      A[i] = 0;
+      C[i] = 1;
+      set3(E2, i, B);
+      Lforce[i] = 0;
+      tol[i] = 0;
+    }
+    // inside the iris the line only covers it: the iris goes on under the lash (filled below from the
+    // iris beside it), or a lash-shaped gap opens in its top as it slides out from under. None of it may
+    // slide out past the opening's edge (across the lash onto the skin beside it)
+    for (let i = 0; i < n; i++) keepm[i] = lx[i] && Afit[i] >= 0.5 ? 1 : 0;
+    const out = openingEdge();
+    const bad = slidesOnto(keepm, out, w, h, moves);
+    for (let i = 0; i < n; i++) if (keepm[i]) bad[i] ? (keepm[i] = 0) : (A[i] = 1);
+  }
+  // the iris's own rim, its dark outline and the thin light arc just outside it: where the fit's edge
+  // split it (some pixels in the sprite, some left in the empty) it reads as a dotted arc on both sides
+  // once the iris slides. Every rim pixel touching the sprite that is not plain eye white goes with it
+  {
+    const fitD1 = dilate(fitM, w, h, 1);
+    for (let pass = 0; pass < RIM_PASSES; pass++) {
+      const halfD = dilate(atLeast(0.5), w, h, 1);
+      const mv: number[] = [];
+      const rz = [0, 0, 0];
+      for (let i = 0; i < n; i++) {
+        if (!(halfD[i] && A[i] < 0.5 && C[i] >= RIM_C && Os[i] < 0.02 && !near[i] && fitD1[i])) continue;
+        const Yf = lum3(Fs[i * 3], Fs[i * 3 + 1], Fs[i * 3 + 2]);
+        if (!(Yb[i] < Yf - RIM_D || Yb[i] > Yf + RIM_D)) continue;
+        let ok = true;
+        for (let k = 0; k < 3; k++) {
+          rz[k] = (B[i * 3 + k] - Fs[i * 3 + k] * (1 - C[i])) / Math.max(C[i], 1e-3);
+          if (rz[k] <= -0.02 || rz[k] >= 1.02) ok = false;
+        }
+        if (ok) mv.push(i, clamp01(rz[0]), clamp01(rz[1]), clamp01(rz[2]));
+      }
+      if (!mv.length) break;
+      for (let j = 0; j < mv.length; j += 4) {
+        const i = mv[j];
+        A[i] = 1;
+        rgb[i * 3] = mv[j + 1];
+        rgb[i * 3 + 1] = mv[j + 2];
+        rgb[i * 3 + 2] = mv[j + 3];
+        set3(E2, i, Fs);
+        still[i] = 0;
+      }
+    }
+  }
+  // eye white the sprite took past the iris's rim (the fit ran wide, or the rim rule took the white's
+  // own shading): it stays with the base, or its shading slides along with the iris as a double
+  {
+    const body = new Uint8Array(n);
+    for (let i = 0; i < n; i++) body[i] = A[i] > 0 && be(B, i) > 0.05 && Afit[i] >= 0.5 ? 1 : 0;
+    const bodyD = dilate(body, w, h, 2);
+    const ww = new Uint8Array(n);
+    const keep = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      ww[i] = A[i] > 0 && Os[i] < 0.02 && be(B, i) < 0.02 && Yb[i] > 0.5 && !bodyD[i] && !fitIn3[i] ? 1 : 0;
+      keep[i] = A[i] >= 0.5 && !ww[i] ? 1 : 0;
+    }
+    // but the rim's anti-aliased edge (a shade off the white beside it) touching what moves stays with
+    // the iris: left behind it reads as a dotted ghost of the old outline
+    const keepD = dilate(keep, w, h, 1);
+    for (let i = 0; i < n; i++) {
+      if (!ww[i]) continue;
+      if (keepD[i] && Math.abs(Yb[i] - lum3(Fs[i * 3], Fs[i * 3 + 1], Fs[i * 3 + 2])) > RIM_D) continue;
+      (A[i] = 0), set3(E2, i, B), (still[i] = 1);
+    }
+  }
+  // sprite pixels a solid overlay or the lid hides at rest are only seen once the iris slides out from
+  // under it: outside the iris they carry nothing (a lash pixel's dark there would ride along as a
+  // fleck), inside it the colour of the iris just beside it that the base does show (the iris's own
+  // dark top). The iris goes on under the lid and the lash where they hide it (no lash-shaped gap in its
+  // top once it slides out from under them), but never past the opening's edge onto the skin
+  {
+    const hin = new Uint8Array(n);
+    const shown = new Uint8Array(n);
+    const lid = new Uint8Array(n);
+    for (let i = 0; i < n; i++) lid[i] = (C[i] < 0.02 || Os[i] >= 0.5) && Afit[i] >= 0.5 && A[i] === 0 ? 1 : 0;
+    const lidBad = slidesOnto(lid, openingEdge(), w, h, moves);
+    for (let i = 0; i < n; i++) {
+      if (lid[i] && lidBad[i]) lid[i] = 0;
+      if (lid[i]) A[i] = 1;
+      if (A[i] > 0 && (Os[i] >= 0.5 || C[i] < 0.02)) {
+        if (Afit[i] < 0.5 && Os[i] >= 0.999) A[i] = 0;
+        else hin[i] = 1;
+      }
+      shown[i] = A[i] >= 0.999 && Os[i] < 0.02 && C[i] >= 0.98 && Afit[i] >= 0.5 ? 1 : 0;
+    }
+    const HG = growFill(rgb, shown, hin, w, h);
+    for (let i = 0; i < n; i++) {
+      if (hin[i] && HG.ok[i]) set3(rgb, i, HG.rgb);
+      else if (keepm[i] || lid[i]) A[i] = 0;
+    }
+  }
+  // a sprite speck cut off from the iris (a few pixels the rules left behind): it stays as the base
+  {
+    const sp = new Uint8Array(n);
+    for (let i = 0; i < n; i++) sp[i] = A[i] > 0.02 ? 1 : 0;
+    for (const comp of components8(sp, w, h)) {
+      if (comp.length > SPECK_MAX) continue;
+      for (const i of comp) {
+        if (Os[i] < 0.02) set3(E2, i, B);
+        A[i] = 0;
+      }
+    }
+  }
+  // the eye white the iris uncovers under the upper lash is one smooth shade: a fill pixel that came
+  // out lighter or darker than its neighbours (each rule filled its own pixels) is a dot in the fringe
+  // once the iris slides. A 3x3 median over the part the iris or a line covers at rest
+  {
+    const bo = new Uint8Array(n);
+    for (let i = 0; i < n; i++) bo[i] = band[i] | O[i];
+    const boD = dilate(bo, w, h, 2);
+    const rg2 = new Uint8Array(n);
+    for (let i = 0; i < n; i++) rg2[i] = upper(i) && boD[i] && C[i] >= 0.5 && (A[i] * C[i] >= 0.999 || Os[i] > 0) ? 1 : 0;
+    const v9 = new Float32Array(9);
+    for (let pass = 0; pass < SHADE_MEDIAN; pass++) {
+      const src = new Float32Array(E2);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (!rg2[i]) continue;
+          for (let k = 0; k < 3; k++) {
+            let m = 0;
+            for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) v9[m++] = src[(Math.min(h - 1, Math.max(0, y + a)) * w + Math.min(w - 1, Math.max(0, x + b))) * 3 + k];
+            v9.sort();
+            E2[i * 3 + k] = v9[4];
+          }
+        }
+      }
+    }
+  }
+  // a short gap in the lash's lower edge (iris pixels between fixed line pixels in a row): the empty
+  // there continues the lash, so no light notch opens in it once the iris slides away
+  for (let y = 0; y < h; y++) {
+    let a = -1;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!(Os[i] >= 0.5)) continue;
+      if (a >= 0 && x - a > 1 && x - a <= LASH_GAP + 1) {
+        let ok = true;
+        for (let g = a + 1; g < x && ok; g++) {
+          const j = y * w + g;
+          ok = upper(j) && ((A[j] * C[j] >= 0.999 && Os[j] < 0.5) || C[j] < 0.02);
+        }
+        if (ok) {
+          for (let g = a + 1; g < x; g++) {
+            const j = y * w + g;
+            if (!(A[j] * C[j] >= 0.999 && Os[j] < 0.5)) continue;
+            const t = (g - a) / (x - a);
+            for (let k = 0; k < 3; k++) E2[j * 3 + k] = B[(y * w + a) * 3 + k] * (1 - t) + B[i * 3 + k] * t;
+          }
+        }
+      }
+      a = x;
+    }
+  }
+  // the iris under the lash's soft edge: its un-mix there came out lighter or darker pixel by pixel (a
+  // dot once the iris slides out from under the lash), so it takes the median of the iris around it
+  // (the line's colour takes up the difference at rest)
+  {
+    const solidIris = (i: number): boolean => A[i] >= 0.999 && Afit[i] >= 0.5;
+    const md = new Float32Array(rgb);
+    const v: number[] = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!(solidIris(i) && Os[i] > 0 && Os[i] < 0.999 && upper(i) && (band[i] || near[i]))) continue;
+        for (let k = 0; k < 3; k++) {
+          v.length = 0;
+          for (let a = -1; a <= 1; a++) {
+            for (let b = -1; b <= 1; b++) {
+              const j = Math.min(h - 1, Math.max(0, y + a)) * w + Math.min(w - 1, Math.max(0, x + b));
+              if (solidIris(j)) v.push(rgb[j * 3 + k]);
+            }
+          }
+          v.sort((p, q) => p - q);
+          const m = v.length >> 1;
+          md[i * 3 + k] = v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+        }
+      }
+    }
+    rgb.set(md);
+  }
+  // the lash's lower edge over the iris that the rules above made solid line (dark and in the lash's
+  // hue, but at the iris's own darkness: mostly iris). Solid, each pixel keeps its own shade in the
+  // lash's tint, a hard dotted brown edge at rest and dirt on the eye white once the iris slides. It
+  // covers the iris under it (the sprite's colour there) only as far as it is darker than that iris:
+  // the art's own soft edge, in the lash's colour, with the shaded eye white under it
+  if (Lg) {
+    const fit = new Uint8Array(n);
+    for (let i = 0; i < n; i++) fit[i] = Afit[i] >= 0.5 ? 1 : 0;
+    const fit2 = dilate(fit, w, h, 2);
+    // the lash proper next to a pixel: solid line (or outside the opening), lash-dark and darker than it
+    const core = (x: number, y: number, i: number): boolean => {
+      if (x < 0 || x >= w || y < 0) return false;
+      const j = y * w + x;
+      return (Os[j] >= 0.999 || C[j] < 0.02) && Yb[j] <= Ylg + LASH_EDGE_CORE && Yb[j] < Yb[i] - LASH_CORE;
+    };
+    const soft = new Uint8Array(n);
+    let softN = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!(Os[i] >= 0.999 && (A[i] >= 0.999 || A[i] === 0) && fit2[i] && C[i] >= 0.5 && Yb[i] > Ylg + LASH_CORE)) continue;
+        let under = false;
+        for (let a = 1; a <= 2 && !under; a++) for (let b = -1; b <= 1 && !under; b++) under = core(x + b, y - a, i);
+        if (under) (soft[i] = 1), softN++;
+      }
+    }
+    if (softN) {
+      // one with no iris under it inside the fit gets the iris grown in, so no hole in the iris rides
+      // along under the lash's edge (not where that iris would slide out onto the opening's edge)
+      const bare = new Uint8Array(n);
+      for (let i = 0; i < n; i++) bare[i] = soft[i] && A[i] === 0 && fit[i] ? 1 : 0;
+      // (an edge pixel the iris already shows at rest takes it sliding in without a speck)
+      const bareEdge = openingEdge();
+      for (let i = 0; i < n; i++) if (A[i] >= 0.5) bareEdge[i] = 0;
+      const off = slidesOnto(bare, bareEdge, w, h, moves);
+      const solid = new Uint8Array(n);
+      for (let i = 0; i < n; i++) solid[i] = A[i] >= 0.999 && fit[i] && !soft[i] ? 1 : 0;
+      const GI = growFill(rgb, solid, bare, w, h);
+      for (let i = 0; i < n; i++) {
+        if (!bare[i]) continue;
+        if (off[i] || !GI.ok[i]) soft[i] = 0;
+        else (A[i] = 1), set3(rgb, i, GI.rgb);
+      }
+      const known = new Uint8Array(n);
+      const fit3 = dilate(fit, w, h, 3);
+      for (let i = 0; i < n; i++) known[i] = !soft[i] && fit3[i] && C[i] >= 0.5 && Os[i] < 0.5 && upper(i) ? 1 : 0;
+      const G = growFill(E2, known, soft, w, h);
+      for (let i = 0; i < n; i++) {
+        if (!soft[i] || !G.ok[i]) continue;
+        set3(E2, i, G.rgb);
+        const U = A[i] >= 0.999 ? rgb : E2;
+        const Yu = lum3(U[i * 3], U[i * 3 + 1], U[i * 3 + 2]);
+        if (A[i] >= 0.999 && Yb[i] >= Yu) {
+          // lighter than the iris under it: the light sliver between the lash and the iris's dark
+          // outline, part of the iris. It moves with it
+          Os[i] = 0;
+          set3(rgb, i, B);
+          continue;
+        }
+        if (Yu - Ylg < LASH_EDGE_MIN) continue;
+        let cov = clamp01((Yu - Yb[i]) / (Yu - Ylg));
+        if (cov < OS_MIN) cov = 0;
+        Os[i] = cov;
+        Lforce[i] = 1;
+        tol[i] = Math.max(tol[i], LASH_REST);
+      }
+    }
+    // the iris runs on under the solid lash inside its fit too: a pixel there the sprite left empty is
+    // a hole that rides along with the iris and shows the eye white through it as a light chip by the
+    // lash (not where that iris would slide out onto the opening's edge)
+    {
+      const gap = new Uint8Array(n);
+      for (let i = 0; i < n; i++) gap[i] = A[i] === 0 && Os[i] >= 0.999 && fit[i] && C[i] >= 0.5 && upper(i) ? 1 : 0;
+      // (an edge pixel the iris already shows at rest takes it sliding in without a speck)
+      const bareEdge = openingEdge();
+      for (let i = 0; i < n; i++) if (A[i] >= 0.5) bareEdge[i] = 0;
+      const off = slidesOnto(gap, bareEdge, w, h, moves);
+      const solid = new Uint8Array(n);
+      for (let i = 0; i < n; i++) solid[i] = A[i] >= 0.999 && fit[i] && Os[i] < 0.5 ? 1 : 0;
+      const GI = growFill(rgb, solid, gap, w, h);
+      for (let i = 0; i < n; i++) if (gap[i] && !off[i] && GI.ok[i]) (A[i] = 1), set3(rgb, i, GI.rgb);
+    }
+    // a speck of solid line inside the opening cut off from the lash (a fleck of the iris's dark
+    // outline a rule took for line): kept still it is dirt on the eye white once the iris slides, so
+    // over the iris it moves with it, the faint line pixels round it too
+    {
+      const sol = new Uint8Array(n);
+      const outside = new Uint8Array(n);
+      for (let i = 0; i < n; i++) (sol[i] = Os[i] >= 0.5 && C[i] >= 0.5 ? 1 : 0), (outside[i] = C[i] < 0.5 ? 1 : 0);
+      const outD = dilate(outside, w, h, 1);
+      const speck = new Uint8Array(n);
+      for (const comp of components8(sol, w, h)) {
+        if (comp.length > SPECK_MAX || comp.some((i) => outD[i] || !(A[i] >= 0.999 && fit[i]))) continue;
+        for (const i of comp) speck[i] = 1;
+      }
+      const keep = new Uint8Array(n);
+      for (let i = 0; i < n; i++) keep[i] = sol[i] && !speck[i] ? 1 : 0;
+      const keepD = dilate(keep, w, h, 1);
+      const speckD = dilate(speck, w, h, 1);
+      for (let i = 0; i < n; i++) {
+        if (!(speck[i] || (speckD[i] && !keepD[i] && Os[i] > 0 && Os[i] < 0.5 && A[i] >= 0.999))) continue;
+        Os[i] = 0;
+        Lforce[i] = 0;
+        set3(rgb, i, B);
+      }
+    }
+    // over the iris the lash's lower edge has no soft edge of its own (dark on dark), so once the iris
+    // slides it shows as a hard staircase over the eye white, a dotted edge. The iris pixels just
+    // outside it take a little of the lash (how much of the 3x3 round them is lash): the art's
+    // anti-aliasing, faint over the iris at rest
+    const q = new Float32Array(n);
+    for (let i = 0; i < n; i++) q[i] = C[i] >= 0.5 ? Os[i] : C[i] < 0.02 && Yb[i] <= Ylg + LASH_CORE ? 1 : 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!(fit[i] && C[i] >= 0.5 && A[i] >= 0.999 && Os[i] < 0.5)) continue;
+        if (!upper(i) && !(y > 0 && [-1, 0, 1].some((b) => q[(y - 1) * w + Math.min(w - 1, Math.max(0, x + b))] >= 0.5))) continue;
+        let s = 0;
+        let edge = false;
+        for (let a = -1; a <= 1; a++) {
+          for (let b = -1; b <= 1; b++) {
+            const v = q[Math.min(h - 1, Math.max(0, y + a)) * w + Math.min(w - 1, Math.max(0, x + b))];
+            s += v;
+            if (v >= 0.5) edge = true;
+          }
+        }
+        if (!edge) continue;
+        // no more than the rest frame allows (lash over the iris may differ from it by LASH_REST)
+        const err = (os: number): number => {
+          let e = 0;
+          for (let k = 0; k < 3; k++) {
+            const c2 = Lg![k] * os + rgb[i * 3 + k] * (1 - os);
+            e = Math.max(e, Math.abs(c2 * C[i] + E2[i * 3 + k] * (1 - C[i]) - B[i * 3 + k]));
+          }
+          return e;
+        };
+        let aa = s / 9;
+        while (aa - Os[i] >= 0.05 && err(aa) > Math.max(tol[i], LASH_REST) + REST_MAX / 2) aa -= 0.05;
+        if (aa - Os[i] < 0.05) continue;
+        Os[i] = aa;
+        Lforce[i] = 1;
+        tol[i] = Math.max(tol[i], LASH_REST);
+      }
+    }
+  }
+  // the lines' overlay, un-mixed from what the composite shows under them at rest; where the lash lies
+  // over the iris, kept in the lash's own hue (its darkness kept): an iris tint left in a fixed line
+  // pixel stays behind as a blue fleck on the lash once the iris slides
   const L = new Float32Array(n * 3);
-  let err = 0;
   for (let i = 0; i < n; i++) {
+    if (!(Os[i] > 0)) continue;
     const al = Os[i] + A[i] * (1 - Os[i]);
     for (let k = 0; k < 3; k++) {
       const col = (B[i * 3 + k] - E2[i * 3 + k] * (1 - al * C[i])) / Math.max(C[i], 1e-3);
-      const l = Os[i] > 0 ? clamp01((col - rgb[i * 3 + k] * A[i] * (1 - Os[i])) / Math.max(Os[i], 1e-3)) : 0;
-      L[i * 3 + k] = l;
-      // the rest frame must come out as the base
-      const c2 = l * Os[i] + rgb[i * 3 + k] * A[i] * (1 - Os[i]);
-      err = Math.max(err, Math.abs(c2 * C[i] + E2[i * 3 + k] * (1 - al * C[i]) - B[i * 3 + k]));
+      L[i * 3 + k] = clamp01((col - rgb[i * 3 + k] * A[i] * (1 - Os[i])) / Math.max(Os[i], 1e-3));
+    }
+    if (Lg && Lforce[i]) set3(L, i, Lg, 0);
+    if (Lg && Afit[i] >= 0.5 && (near[i] || band[i]) && upper(i)) {
+      // a lighter line pixel is the lash mixed with what lies under it (eye white, a neutral), not a
+      // brighter lash: its darkness moves, its tint stays the lash's (scaling the brown up reads as
+      // red-brown dots on the lash once the iris has left)
+      const dY = lum3(L[i * 3], L[i * 3 + 1], L[i * 3 + 2]) - Ylg;
+      const ln = [0, 1, 2].map((k) => clamp01(Lg![k] + dY));
+      if (Math.max(...ln.map((v, k) => Math.abs(v - L[i * 3 + k]))) * Os[i] <= LASH_REST) {
+        set3(L, i, ln, 0);
+        tol[i] = Math.max(tol[i], LASH_REST);
+      }
     }
   }
-  if (err > REST_MAX) return null;
+  // the rest frame must come out as the base
+  for (let i = 0; i < n; i++) {
+    const al = Os[i] + A[i] * (1 - Os[i]);
+    for (let k = 0; k < 3; k++) {
+      const c2 = L[i * 3 + k] * Os[i] + rgb[i * 3 + k] * A[i] * (1 - Os[i]);
+      if (Math.abs(c2 * C[i] + E2[i * 3 + k] * (1 - al * C[i]) - B[i * 3 + k]) - tol[i] > REST_MAX) return null;
+    }
+  }
   const out: RebuiltEye = { rgb, A, E2, C, L, Os };
-  if (holes(out, Afit, Lsc, w, h, moves) > HOLE_MAX) return null;
+  // a gap between lash strands above the lash line is no hole in the iris
+  const skip = new Uint8Array(n);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!upper(i) || O[i]) continue;
+      for (let k = 1; k <= 4 && !skip[i]; k++) if (O[Math.min(h - 1, y + k) * w + x]) skip[i] = 1;
+    }
+  }
+  if (holes(out, Afit, Lsc, w, h, moves, skip, still) > HOLE_MAX) return null;
+  return out;
+}
+
+/** Blue minus red: the iris is blue-ish, lash and skin are not. */
+const be = (X: Float32Array, i: number): number => X[i * 3 + 2] - X[i * 3];
+
+/** Set 8-neighbours of each pixel (edges replicated, so an edge pixel counts itself). */
+function nb8(m: Mask, w: number, h: number): Uint8Array {
+  const c = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if ((a || b) && m[Math.min(h - 1, Math.max(0, y + a)) * w + Math.min(w - 1, Math.max(0, x + b))]) s++;
+      c[y * w + x] = s;
+    }
+  }
+  return c;
+}
+
+/** The 8-connected parts of a mask, as pixel index lists. */
+function components8(m: Mask, w: number, h: number): number[][] {
+  const seen = new Uint8Array(w * h);
+  const out: number[][] = [];
+  for (let s = 0; s < w * h; s++) {
+    if (!m[s] || seen[s]) continue;
+    const comp: number[] = [];
+    const st = [s];
+    seen[s] = 1;
+    while (st.length) {
+      const i = st.pop()!;
+      comp.push(i);
+      const x = i % w;
+      const y = (i / w) | 0;
+      for (let a = -1; a <= 1; a++) {
+        for (let b = -1; b <= 1; b++) {
+          const yy = y + a;
+          const xx = x + b;
+          if (yy < 0 || yy >= h || xx < 0 || xx >= w) continue;
+          const j = yy * w + xx;
+          if (m[j] && !seen[j]) (seen[j] = 1), st.push(j);
+        }
+      }
+    }
+    out.push(comp);
+  }
   return out;
 }
 
 /**
  * Eye-white pixels showing through the iris moved by each of `moves`: well
  * inside its moved fitted ellipse, in the opening, and much brighter than the
- * moved sprite there.
+ * moved sprite there. Not counted: `skip` pixels (gaps between lash strands),
+ * and pixels next to where a `still` pixel (one kept out of the sprite: the
+ * inner corner's pink, a line's edge) moves to.
  */
-export function holes(e: RebuiltEye, Afit: Float32Array, Lsc: number, w: number, h: number, moves: readonly (readonly [number, number])[]): number {
+export function holes(e: RebuiltEye, Afit: Float32Array, Lsc: number, w: number, h: number, moves: readonly (readonly [number, number])[], skip?: Mask, still?: Mask): number {
   const n = w * h;
   let worst = 0;
+  const stillF = still ? Float32Array.from(still) : null;
   for (const [dx, dy] of moves) {
     const rs = shift(e.rgb, 3, w, h, dx, dy);
     const As = shift(e.A, 1, w, h, dx, dy);
@@ -756,9 +1424,16 @@ export function holes(e: RebuiltEye, Afit: Float32Array, Lsc: number, w: number,
     const m = new Uint8Array(n);
     for (let i = 0; i < n; i++) m[i] = Af[i] >= 0.5 ? 1 : 0;
     const well = erode(m, w, h, 1);
+    let moved: Mask | null = null;
+    if (stillF) {
+      const s = shift(stillF, 1, w, h, dx, dy);
+      const sm = new Uint8Array(n);
+      for (let i = 0; i < n; i++) sm[i] = s[i] > 0 ? 1 : 0;
+      moved = dilate(sm, w, h, 1);
+    }
     let cnt = 0;
     for (let i = 0; i < n; i++) {
-      if (!well[i] || e.C[i] < 0.5) continue;
+      if (!well[i] || e.C[i] < 0.5 || skip?.[i] || moved?.[i]) continue;
       const al = e.Os[i] + As[i] * (1 - e.Os[i]);
       const o = [0, 1, 2].map((k) => (e.L[i * 3 + k] * e.Os[i] + rs[i * 3 + k] * As[i] * (1 - e.Os[i])) * e.C[i] + e.E2[i * 3 + k] * (1 - al * e.C[i]));
       const Yo = lum3(o[0], o[1], o[2]);

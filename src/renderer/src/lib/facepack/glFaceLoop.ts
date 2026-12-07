@@ -141,6 +141,12 @@ const LAYER_X = 1.5;
 const LAYER_Y = 1.5;
 /** The eye region is redrawn when an eye's offset moved this far (pack px): smooth, and still when she is. */
 const LAYER_EPS = 0.04;
+/**
+ * A rebuilt iris layer fades in over the baked one this long once its worker
+ * is done (and the iris's range widens from IRIS_KEPT_SCALE to full with it),
+ * so the swap never pops.
+ */
+const REBUILT_FADE_MS = 200;
 /** The half-lid patch is cached per look, rounded to this (layer units; well under a pack px of slide). */
 const LAYER_HALF_Q = 0.02;
 /** Room above her head inside the view, so a tilt never clips her hair at the top edge. */
@@ -320,6 +326,18 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
    * it is in, the layer draws as baked with the tight sprite.
    */
   const rebuilt = new Map<string, { sprite: HTMLCanvasElement; empty: HTMLCanvasElement; clip: HTMLCanvasElement; overlay: HTMLCanvasElement } | 'pending' | null>();
+  /** When each rebuilt layer came in (the frame clock), by sprite file, while it fades in. */
+  const rebuiltAt = new Map<string, number>();
+  /** The frame clock (performance.now() at the frame's start), so one frame sees one fade. */
+  let clock = 0;
+  /** How far the rebuilt layer has faded in (0..1, eased); 1 once in, or when there is none. */
+  const rebuiltMix = (lay: FacepackIrisLayer): number => {
+    const t0 = rebuiltAt.get(lay.sprite);
+    if (t0 === undefined) return 1;
+    const u = Math.min(1, Math.max(0, (clock - t0) / REBUILT_FADE_MS));
+    if (u >= 1) rebuiltAt.delete(lay.sprite);
+    return u * u * (3 - 2 * u);
+  };
   const canvasOf = (data: Uint8ClampedArray<ArrayBuffer>, w: number, h: number): HTMLCanvasElement => {
     const cv = document.createElement('canvas');
     cv.width = w;
@@ -330,7 +348,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
   /** An eye's offset at her look: the full range once its layer is rebuilt, IRIS_KEPT_SCALE of it until then or when it can't be. */
   const eyeOffset = (lay: FacepackIrisLayer, eye: FacepackIrisLayer['eyes'][number]): [number, number] => {
     const rb = rebuilt.get(lay.sprite);
-    const s = rb && rb !== 'pending' ? 1 : IRIS_KEPT_SCALE;
+    const s = rb && rb !== 'pending' ? IRIS_KEPT_SCALE + (1 - IRIS_KEPT_SCALE) * rebuiltMix(lay) : IRIS_KEPT_SCALE;
     return layerOffset(lay, eye, look[0], look[1], IRIS_MAX * s, Math.min(IRIS_MAX, IRIS_MAX_Y) * s);
   };
   const rebuiltOf = (lay: FacepackIrisLayer, baked: ImageBitmap): { sprite: HTMLCanvasElement; empty: HTMLCanvasElement; clip: HTMLCanvasElement; overlay: HTMLCanvasElement } | null => {
@@ -374,7 +392,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
             key,
             r.rebuilt > 0 ? { sprite: canvasOf(r.sprite, w, h), empty: canvasOf(r.empty, w, h), clip: canvasOf(r.clip, w, h), overlay: canvasOf(r.overlay, w, h) } : null,
           );
-          if (r.rebuilt > 0) layerDrawnFor = null;
+          if (r.rebuilt > 0) rebuiltAt.set(key, clock);
         },
         () => rebuilt.set(key, null),
       );
@@ -395,12 +413,17 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
   const spriteCv = document.createElement('canvas');
   const sg = spriteCv.getContext('2d');
   if (!sg) throw new Error('2d context unavailable');
+  /** The rebuilt layer composed apart while it fades in. */
+  const fadeCv = document.createElement('canvas');
+  const fg = fadeCv.getContext('2d');
+  if (!fg) throw new Error('2d context unavailable');
   /**
    * The iris layer over `g` (its origin at pack px (ox, oy)): the eyes with
    * the iris taken out, then each eye's part of the sprite moved by its
    * offset at `look` (sub-pixel, filtered) under the lines in front of it,
    * kept to the opening (the half lid's narrower one with `half`). Open, it
-   * draws the rebuilt layer once that is in (see `rebuilt`).
+   * draws the rebuilt layer once that is in (see `rebuilt`), faded in over
+   * the baked one for REBUILT_FADE_MS.
    */
   const drawIrisLayer = (g: CanvasRenderingContext2D, lay: FacepackIrisLayer, ox: number, oy: number, half = false): void => {
     const src = half ? lay.half : lay;
@@ -409,11 +432,39 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     const bakedClip = c.get(src.clip);
     const baked = c.get(lay.sprite);
     if (!bakedEmpty || !bakedClip || !baked) return;
-    const rb = rebuiltOf(lay, baked);
-    const open = !half && rb;
-    const sprite = open ? rb.sprite : spriteOf(lay, baked);
-    const empty = open ? rb.empty : bakedEmpty;
-    const clip = open ? rb.clip : bakedClip;
+    const made = rebuiltOf(lay, baked);
+    const rb = half ? null : made;
+    const mix = rb ? rebuiltMix(lay) : 1;
+    if (!rb || mix < 1) paintIrisLayer(g, lay, spriteOf(lay, baked), bakedEmpty, bakedClip, null, ox, oy);
+    if (!rb) return;
+    if (mix >= 1) {
+      paintIrisLayer(g, lay, rb.sprite, rb.empty, rb.clip, rb.overlay, ox, oy);
+      return;
+    }
+    // Fading in: the rebuilt layer composed apart, then over the baked one at its weight.
+    const [bx, by] = lay.box;
+    if (fadeCv.width !== rb.empty.width || fadeCv.height !== rb.empty.height) {
+      fadeCv.width = rb.empty.width;
+      fadeCv.height = rb.empty.height;
+    }
+    fg.clearRect(0, 0, fadeCv.width, fadeCv.height);
+    paintIrisLayer(fg, lay, rb.sprite, rb.empty, rb.clip, rb.overlay, bx, by);
+    const a = g.globalAlpha;
+    g.globalAlpha = a * mix;
+    g.drawImage(fadeCv, bx - ox, by - oy);
+    g.globalAlpha = a;
+  };
+  /** One iris layer's images over `g` (see drawIrisLayer); `overlay` is the rebuilt layer's lines. */
+  const paintIrisLayer = (
+    g: CanvasRenderingContext2D,
+    lay: FacepackIrisLayer,
+    sprite: CanvasImageSource,
+    empty: HTMLCanvasElement | ImageBitmap,
+    clip: CanvasImageSource,
+    overlay: HTMLCanvasElement | null,
+    ox: number,
+    oy: number,
+  ): void => {
     const [bx, by] = lay.box;
     g.drawImage(empty, bx - ox, by - oy);
     const w = empty.width;
@@ -434,7 +485,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
       const sh = Math.min(h, eye.rect[3] - by) - sy;
       if (sw > 0 && sh > 0) sg.drawImage(sprite, sx, sy, sw, sh, sx + dx, sy + dy, sw, sh);
     }
-    if (open) sg.drawImage(rb.overlay, 0, 0);
+    if (overlay) sg.drawImage(overlay, 0, 0);
     sg.globalCompositeOperation = 'destination-in';
     sg.drawImage(clip, 0, 0);
     sg.globalCompositeOperation = 'source-over';
@@ -640,6 +691,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
   let irisDrawnFor: FacepackIris | null = null;
   /** The iris layer the eye region was last composed with, and each eye's offset then (dx, dy, ...). */
   let layerDrawnFor: FacepackIrisLayer | null = null;
+  let layerDrawnMix = 1;
   const layerDrawn: number[] = [];
   const markDrawn = (ir: FacepackIris | null): void => {
     irisDrawnFor = ir;
@@ -717,6 +769,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     }
     raf = requestAnimationFrame(frame);
     const now = performance.now();
+    clock = now;
     if (L.fps !== undefined && L.fps > 0 && !pacer.due(now, L.fps)) return;
     if (gl.isLost) return;
 
@@ -834,7 +887,9 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
     if (lay) {
       look[0] = g ? g.eyeX * LAYER_X : 0;
       look[1] = g ? g.eyeY * LAYER_Y : 0;
-      let moved = lay !== layerDrawnFor;
+      // (and while a rebuilt layer fades in, every frame until it is fully in)
+      const mix = rebuiltMix(lay);
+      let moved = lay !== layerDrawnFor || mix !== layerDrawnMix;
       for (let i = 0; i < lay.eyes.length && !moved; i++) {
         const [dx, dy] = eyeOffset(lay, lay.eyes[i]);
         moved = !(Math.abs(dx - (layerDrawn[2 * i] ?? NaN)) < LAYER_EPS && Math.abs(dy - (layerDrawn[2 * i + 1] ?? NaN)) < LAYER_EPS);
@@ -843,6 +898,7 @@ export function runGlFace(env: GlFaceEnv): { resume(): void; stop(): void } {
         const at = composeIris(shown, lastViseme, null, lay);
         gl.updateRegion(irisCv, at[0], at[1]);
         layerDrawnFor = lay;
+        layerDrawnMix = mix;
         layerDrawn.length = 0;
         for (const eye of lay.eyes) layerDrawn.push(...eyeOffset(lay, eye));
       }
