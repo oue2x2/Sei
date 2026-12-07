@@ -11,6 +11,7 @@ import {
   RENDERER_PHASES,
   rendererMarkName,
   rendererPhaseKey,
+  type BrowserTimedPhase,
   type RendererPhase,
   type StampedPhase,
 } from '@shared/firstViewMarks';
@@ -26,13 +27,26 @@ export function markRenderer(phase: StampedPhase): void {
   }
 }
 
+/** The phases read from the navigation timing entry, and its field for each. */
+type NavTimedPhase = Exclude<BrowserTimedPhase, 'first_paint'>;
+const NAV_TIMING_FIELD: Record<NavTimedPhase, 'fetchStart' | 'responseStart' | 'responseEnd' | 'domInteractive'> = {
+  fetch_start: 'fetchStart',
+  response_start: 'responseStart',
+  html_loaded: 'responseEnd',
+  html_parsed: 'domInteractive',
+};
+
+function isNavTimed(phase: RendererPhase): phase is NavTimedPhase {
+  return Object.prototype.hasOwnProperty.call(NAV_TIMING_FIELD, phase);
+}
+
 /** The stamp of `phase` in ms since navigation start, if it happened. */
 export function rendererMark(phase: RendererPhase): number | undefined {
   try {
-    if (phase === 'html_loaded' || phase === 'html_parsed') {
+    if (isNavTimed(phase)) {
       const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-      const ms = nav ? (phase === 'html_loaded' ? nav.responseEnd : nav.domInteractive) : 0;
-      return ms > 0 ? ms : undefined;
+      const ms = nav ? nav[NAV_TIMING_FIELD[phase]] : 0;
+      return typeof ms === 'number' && ms > 0 ? ms : undefined;
     }
     if (phase === 'first_paint') {
       return performance.getEntriesByType('paint').find((e) => e.name === 'first-paint')?.startTime;

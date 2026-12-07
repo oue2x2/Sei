@@ -7,9 +7,29 @@
  * the renderer's navigation start). A phase that did not happen before the
  * first view is left out. Shape only.
  *
- * In launch order (from the browser's own timing for the first three):
- *   html_loaded    index.html read (navigation timing responseEnd); before it
- *                  is the renderer process start, the preload, the file read
+ * In launch order (fetch_start, response_start, html_loaded, html_parsed and
+ * first_paint are the browser's own timing; the rest are stamped):
+ *   fetch_start    261207 (T651): the browser starts the file:// read of
+ *                  index.html (navigation timing fetchStart)
+ *   response_start 261207 (T651): the read's first bytes are in (navigation
+ *                  timing responseStart; under file:// the read is done here)
+ *   node_init      261207 (T651): Node's per-process init in this renderer
+ *                  process (Node's timeOrigin, stamped by the preload), the
+ *                  closest cheap stand-in for the process start: on Linux it
+ *                  lands ~40-50 ms after the process was forked (checked
+ *                  against /proc). Left out if before the navigation start
+ *   html_loaded    index.html in the renderer (navigation timing
+ *                  responseEnd). The navigation commits through main's UI
+ *                  thread, so a long synchronous stretch in main after
+ *                  loadFile delays this (measured 261207: a 1 s block in main
+ *                  right after window_created moved it by ~1 s). Main's own
+ *                  marks in the same event line it up: navigation start on
+ *                  main's clock is about ms_since_process_start - renderer_ms
+ *   node_env       261207 (T651): the renderer's Node environment is
+ *                  created for the preload (sandbox off), after the commit
+ *   preload_start  261207 (T651): the preload's first module runs (node_env
+ *                  to here is Node's bootstrap, ~120-150 ms on Linux)
+ *   preload_done   261207 (T651): window.sei is exposed, the preload is done
  *   html_parsed    index.html parsed (navigation timing domInteractive); the
  *                  module scripts start after this
  *   first_paint    the static boot splash painted (paint timing first-paint)
@@ -30,7 +50,13 @@
  */
 
 export const RENDERER_PHASES = [
+  'fetch_start',
+  'response_start',
+  'node_init',
   'html_loaded',
+  'node_env',
+  'preload_start',
+  'preload_done',
   'html_parsed',
   'first_paint',
   'script_start',
@@ -48,7 +74,7 @@ export const RENDERER_PHASES = [
 export type RendererPhase = (typeof RENDERER_PHASES)[number];
 
 /** The phases the browser times itself (read at report time, never stamped). */
-export type BrowserTimedPhase = 'html_loaded' | 'html_parsed' | 'first_paint';
+export type BrowserTimedPhase = 'fetch_start' | 'response_start' | 'html_loaded' | 'html_parsed' | 'first_paint';
 
 /** The phases the app stamps as performance marks. */
 export type StampedPhase = Exclude<RendererPhase, BrowserTimedPhase>;

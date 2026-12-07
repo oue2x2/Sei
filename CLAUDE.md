@@ -413,7 +413,11 @@ range (`A–Z`), never as prose punctuation.
   `app_first_view` carry them as `<phase>_ms` props; `app_first_view` also
   splits its `renderer_ms` into the renderer's own phases
   (`renderer_<phase>_ms`, same clock, `shared/firstViewMarks.ts`; 261205).
-  A new await on the boot path gets a phase there. The window's first
+  A new await on the boot path gets a phase there. The renderer's navigation
+  commits through main's UI thread, so a long synchronous stretch in main
+  after `loadFile` delays `renderer_html_loaded` by about as much (261207,
+  T651); the preload runs after it (`renderer_preload_*`, node_env to
+  preload_start = the renderer's Node bootstrap). The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.
