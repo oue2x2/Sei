@@ -93,6 +93,15 @@ export default defineConfig(({ mode }) => {
           safeMode: path.resolve('src/preload/safeMode.ts'),
           seilinkHost: path.resolve('src/preload/seilinkHost.ts'),
         },
+        // 261207 (T651, launch speed): the preload reaches shared/ipc.ts for
+        // its channel names, which drags in the Stardew / DST zod schemas.
+        // The preload never uses them, but rollup kept every `z.object(...)`
+        // (it cannot tell zod's builders are side-effect free), so each window
+        // load required zod (10 files, ~160 KB) and built ~20 dead schemas
+        // before the bridge existed. Marking `z` pure drops the unused
+        // schemas, and `no-external` then drops the unused `require("zod")`.
+        // A schema the preload really uses is still kept (with its require).
+        treeshake: { manualPureFunctions: ['z'], moduleSideEffects: 'no-external' },
         output: {
           format: 'cjs',
           entryFileNames: '[name].cjs',
