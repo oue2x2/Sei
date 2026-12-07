@@ -7,6 +7,10 @@
  * — a renderer-local AbortController can't reach the child process running
  * fabric-installer.
  */
+// 261207 (T651): first, so the preload_start launch phase is stamped before
+// the rest of the preload evaluates (preloadStart.ts).
+import './preloadStart';
+import { markPreloadDone } from './launchMarks';
 import { contextBridge, ipcRenderer as rawIpcRenderer } from 'electron';
 import type { FaceCue } from '../shared/facepack';
 import {
@@ -903,3 +907,5 @@ function withCleanRejections<T extends object>(target: T): T {
 }
 
 contextBridge.exposeInMainWorld('sei', withCleanRejections(api));
+// 261207 (T651): launch timing, the bridge is exposed (launchMarks.ts).
+markPreloadDone();
