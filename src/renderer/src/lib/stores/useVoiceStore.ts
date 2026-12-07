@@ -509,6 +509,7 @@ let offTtsChunk: (() => void) | null = null;
 let offTtsNotice: (() => void) | null = null;
 let offCallEnded: (() => void) | null = null;
 let offCreditsHardStop: (() => void) | null = null;
+let offPersonaBlocked: (() => void) | null = null;
 
 // ── PFC steer: turn-taking director state ────────────────────────────────────
 // The decision policy (who speaks, whether to chain, junk rejection) lives in
@@ -2109,6 +2110,19 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   } catch {
     /* preload without onCreditsHardStop — the popup alone covers it */
   }
+  // 261207 (T643a) persona moderation: main refused a cloud interaction with
+  // a flagged companion. Product call: end the call with it. On a group call
+  // only that companion leaves (the others' personas are fine and the call
+  // keeps going); a solo call ends (removeParticipant hangs up on the last).
+  try {
+    offPersonaBlocked =
+      sei.onPersonaBlocked?.((ev) => {
+        const st = useVoiceStore.getState();
+        if (st.participants.includes(ev.characterId)) st.removeParticipant(ev.characterId, 'persona_flagged');
+      }) ?? null;
+  } catch {
+    /* preload without onPersonaBlocked: the popup alone covers it */
+  }
 
   return {
     participants: [],
@@ -2913,5 +2927,6 @@ if (import.meta.hot) {
     offTtsNotice?.();
     offCallEnded?.();
     offCreditsHardStop?.();
+    offPersonaBlocked?.();
   });
 }

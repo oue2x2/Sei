@@ -668,6 +668,15 @@ export const useChatStore = create<ChatState>((set, get) => {
       const result = await replyPromise;
       // A newer send superseded us mid-flight — it owns the reply + awaiting now.
       if (!isCurrent()) return result;
+      // 261207 (T643a): refused on cloud, the persona is flagged. Main stored
+      // nothing and pushed the popup; take back the optimistic bubble.
+      if (result.blocked) {
+        put((s) => ({
+          messages: { ...s.messages, [characterId]: (s.messages[characterId] ?? []).filter((m) => m.id !== userMsg.id) },
+          awaiting: { ...s.awaiting, [characterId]: false },
+        }));
+        return result;
+      }
       // Task 4 — routed into a live game session: the reply comes back async over
       // the chat:message push, so keep the typing indicator up and let the push
       // handler append + clear it. Safety-clear after a timeout if nothing lands.

@@ -5857,6 +5857,25 @@ function maybeWarnByteCap(loop, warned) {
           }
           return
         }
+        // 261207 (T643a): the proxy refused this character's persona (403
+        // persona_flagged, persona moderation). Every turn would get the same
+        // answer: stop once, quietly. Main raises the persona popup off the
+        // lifecycle error; `message` carries the proxy's plain reason.
+        if (err && err.status === 403 && err?.error?.error === 'persona_flagged') {
+          _halted = true
+          logger.warn?.('[sei/orch] persona flagged by the proxy, stopping the session')
+          if (typeof onTerminalError === 'function') {
+            try {
+              onTerminalError({
+                error: 'CLOUD_PERSONA_FLAGGED',
+                message: typeof err.error.reason === 'string' ? err.error.reason : '',
+              })
+            } catch (cbErr) {
+              logger.warn?.(`[sei/orch] onTerminalError callback threw: ${cbErr && cbErr.message}`)
+            }
+          }
+          return
+        }
         // 261010: a local Ollama model that cannot do this job at all (no
         // tool support, or not pulled). Every turn would fail identically and
         // the companion just stood there mute; stop with a plain reason the

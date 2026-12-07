@@ -31,6 +31,8 @@ import {
   type ChatAttachmentUpload,
 } from '../../shared/chatAttachments';
 import { classifyUsageLimit, raiseUsageLimitPopup } from './usageLimit';
+import { personaCloudAllowed } from '../cloud/personaModeration';
+import type { PersonaSurface } from '../../shared/personaModeration';
 import {
   buildSystemBlocks,
   markLastMessageCached,
@@ -820,10 +822,26 @@ async function prepareChatTurn(
     voicePeers?: string[];
     /** Cap the transcript to the last N rows (voice calls, see VOICE_RECENT_CAP). */
     recentCap?: number;
+    /**
+     * 261207 (T643a) persona moderation: which surface this turn is for, and
+     * whether a refusal shows the popup (false for a turn the player did not
+     * start). Default: 'call' on a call, else 'chat', with the popup.
+     */
+    persona?: { surface: PersonaSurface; notify: boolean };
   },
 ) {
   const character = await getCharacter(characterId);
   if (!character) return null;
+  // 261207 (T643a): the backstop for every chat-family turn (text, call
+  // lines, greetings, first meeting, WorldLink lines). A flagged persona on
+  // Sei cloud never gets a turn; the IPC entry points refuse earlier.
+  if (
+    !(await personaCloudAllowed(character, opts.persona?.surface ?? (opts.voiceCall ? 'call' : 'chat'), {
+      notify: opts.persona?.notify ?? true,
+    }))
+  ) {
+    return null;
+  }
   const config = await loadConfig();
   // Watermark-based context (260702): every not-yet-summarized message verbatim
   // (50-99 between folds) + the rolling summary. Pure read — the batch fold runs
@@ -1780,7 +1798,7 @@ async function sendChatMessageImpl(
   } catch (err) {
     // Usage limit (260730): a 402/429 from the proxy raises the HardStopModal
     // instead of hiding behind the generic "sorry" fallback.
-    void raiseUsageLimitPopup(err, args.voiceCall === true ? 'voice' : 'chat');
+    void raiseUsageLimitPopup(err, args.voiceCall === true ? 'voice' : 'chat', args.characterId);
     // Interrupt/supersede surfaces as a typed sentinel so the renderer can tell
     // it apart from a real failure (and NOT show the "sorry" fallback).
     if (isAbortError(err) || ctrl.signal.aborted || superseded()) {
@@ -2054,7 +2072,7 @@ async function sendVoiceGreetingTurnImpl(
     // Superseded by a real message (or a real failure) — the greeting is
     // best-effort either way; the call works without it.
     if (!isAbortError(err)) {
-      void raiseUsageLimitPopup(err, 'voice');
+      void raiseUsageLimitPopup(err, 'voice', characterId);
       console.warn(`[sei] voice greeting turn failed: ${(err as Error).message}`);
     }
     return [];
@@ -2208,7 +2226,7 @@ async function sendCompanionVoiceTurnImpl(
   } catch (err) {
     if (!isAbortError(err)) {
       // Usage limit (260730): raise the popup; useVoiceStore hangs up on it.
-      void raiseUsageLimitPopup(err, 'voice');
+      void raiseUsageLimitPopup(err, 'voice', characterId);
       console.warn(`[sei] companion voice turn failed: ${(err as Error).message}`);
     }
     return [];
@@ -2320,7 +2338,7 @@ async function sendVoiceIdleTurnImpl(
     return { messages: spoken, ...(endCall ? { endCall: true } : {}) };
   } catch (err) {
     if (!isAbortError(err)) {
-      void raiseUsageLimitPopup(err, 'voice');
+      void raiseUsageLimitPopup(err, 'voice', characterId);
       console.warn(`[sei] voice idle turn failed: ${(err as Error).message}`);
     }
     return { messages: [] };
@@ -2568,7 +2586,13 @@ async function sendDesktopLineTurnImpl(
   const ctrl = new AbortController();
   inflight.set(characterId, ctrl);
   try {
-    const prep = await prepareChatTurn(characterId, { openWorldDetected: false, inGame: false, recentCap: VOICE_RECENT_CAP });
+    const prep = await prepareChatTurn(characterId, {
+      openWorldDetected: false,
+      inGame: false,
+      recentCap: VOICE_RECENT_CAP,
+      // A poke is the player's; an idle or room-reaction line is not.
+      persona: { surface: 'worldlink', notify: kind === 'poke' },
+    });
     if (!prep || !prep.room) return skip('no_room');
     const { system, messages } = prep;
     markLastMessageCached(messages);

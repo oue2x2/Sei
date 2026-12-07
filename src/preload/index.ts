@@ -45,6 +45,7 @@ import type { SeilinkAvailability, SeilinkHostStatus, SeilinkOpenEditor } from '
 import type { SeilinkEditorEvent } from '../shared/seilinkTogether';
 import type { AnimaStatus } from '../shared/anima';
 import type { AvatarLibraryView } from '../shared/avatarLibrary';
+import type { PersonaBlockedEvent } from '../shared/personaModeration';
 import { unwrapIpcRejection } from '../shared/ipcError';
 import { createGatedIpc } from './mainReadyGate';
 import { rendererMarkName } from '../shared/firstViewMarks';
@@ -681,6 +682,12 @@ const api: RendererApi = {
     const handler = (_e: Electron.IpcRendererEvent, info: CreditsHardStopEvent): void => cb(info);
     ipcRenderer.on(IpcChannel.credits.hardStop, handler);
     return () => ipcRenderer.off(IpcChannel.credits.hardStop, handler);
+  },
+  checkPersonaDraft: (draft) => ipcRenderer.invoke(IpcChannel.moderation.checkPersona, draft),
+  onPersonaBlocked(cb: (ev: PersonaBlockedEvent) => void) {
+    const handler = (_e: Electron.IpcRendererEvent, ev: PersonaBlockedEvent): void => cb(ev);
+    ipcRenderer.on(IpcChannel.moderation.personaBlocked, handler);
+    return () => ipcRenderer.off(IpcChannel.moderation.personaBlocked, handler);
   },
   creditsHardStopPending: () => ipcRenderer.invoke(IpcChannel.credits.hardStopPending),
   creditsHardStopAck: () => ipcRenderer.invoke(IpcChannel.credits.hardStopAck),

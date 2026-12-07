@@ -1523,7 +1523,7 @@ async function dispatchGuess(s: Session): Promise<void> {
     // A failed call must not swallow what the player said.
     s.guess.pendingPlayerChat.unshift(...said);
     {
-      const limit = await raiseUsageLimitPopup(err, 'draw');
+      const limit = await raiseUsageLimitPopup(err, 'draw', s.characterId);
       if (limit) pauseForUsageLimit(s, limit);
     }
     // Analytics (260828): genuine guess-turn failure. Abort-shaped errors
@@ -1679,7 +1679,7 @@ async function runTurnEndReaction(
     }
   } catch (err) {
     log(s, `turn-end reaction failed: ${String(err)}`);
-    void raiseUsageLimitPopup(err, 'draw');
+    void raiseUsageLimitPopup(err, 'draw', s.characterId);
     // Analytics (260828): genuine turn-end reaction failure; aborts never emit.
     void (async () => {
       try {
@@ -1787,7 +1787,7 @@ async function runDrawTurn(s: Session): Promise<void> {
   } catch (err) {
     log(s, `draw turn failed: ${String(err)}`);
     {
-      const limit = await raiseUsageLimitPopup(err, 'draw');
+      const limit = await raiseUsageLimitPopup(err, 'draw', s.characterId);
       if (limit) pauseForUsageLimit(s, limit);
     }
     // Analytics (260828): genuine drawing-turn failure; aborts never emit.

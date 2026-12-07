@@ -2651,4 +2651,15 @@ export const PT_BR: Record<string, string> = {
   "Right": "À direita",
   "Above": "Acima",
   "Below": "Abaixo",
+  // 261207 (T643a): persona moderation popup.
+  "Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.": "Nosso sistema marcou este personagem como NSFW ({reason}). No momento, a nuvem não estará disponível.",
+  "Our system flagged this character as NSFW. At the moment cloud will not be available.": "Nosso sistema marcou este personagem como NSFW. No momento, a nuvem não estará disponível.",
+  "Go back": "Voltar",
+  "I understand": "Entendi",
+  "Switch to local mode": "Mudar para o modo local",
+  "sexual content involving minors": "conteúdo sexual envolvendo menores",
+  "non-consensual sexual content": "conteúdo sexual não consensual",
+  "sexual content involving family members": "conteúdo sexual envolvendo familiares",
+  "explicit sexual content": "conteúdo sexual explícito",
+  "Cloud is not available for this character.": "A nuvem não está disponível para este personagem.",
 };

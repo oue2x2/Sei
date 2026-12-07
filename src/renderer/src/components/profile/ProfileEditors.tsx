@@ -68,6 +68,8 @@ import {
   type DraftSection,
 } from '../../lib/profileEditDrafts';
 import { regenerateStoredPersona, updateStoredCharacter } from '../../lib/characterSaveQueue';
+import { usePersonaModerationStore } from '../../lib/stores/usePersonaModerationStore';
+import type { PersonaCheckResult } from '@shared/personaModeration';
 import type { ProfileAction } from '../../lib/profileRows';
 import { cloudVoiceProvider, localTtsModel } from '@shared/ttsEngine';
 import type { Character } from '@shared/characterSchema';
@@ -548,6 +550,30 @@ interface PersonaDraft {
  *  the source (discarding the edits), because Standard assumes
  *  expanded == expansion(source).
  */
+/**
+ * 261207 (T643a): the persona moderation pre-save check (main answers
+ * "not flagged" off cloud, and on any failure). Bundled defaults are never
+ * checked. null = no answer.
+ */
+async function personaVerdict(
+  character: Character,
+  persona: { source: string; expanded: string },
+): Promise<PersonaCheckResult | null> {
+  if (character.is_default) return null;
+  try {
+    return (
+      (await sei.checkPersonaDraft?.({
+        id: character.id,
+        name: character.name,
+        description: character.description ?? null,
+        persona,
+      })) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 export function PersonaEditor({ character, onAction, onTipOpen }: EditorProps): React.ReactElement {
   const t = useT();
   const [restored] = useState(() => getEditDraft<PersonaDraft>(character.id, 'persona'));
@@ -601,6 +627,27 @@ export function PersonaEditor({ character, onAction, onTipOpen }: EditorProps): 
     activeRequestId.current = requestId;
     setExpansion({ pct: 0, label: t('Starting') });
     try {
+      // 261207 (T643a) persona moderation: on Sei cloud the new source is
+      // checked before the cloud expander sees it. Flagged: Go back saves
+      // nothing; I understand stores the source verbatim as the prompt.
+      const verdict = await personaVerdict(character, { source: trimmed, expanded: '' });
+      if (verdict?.flagged) {
+        const choice = await usePersonaModerationStore.getState().ask(verdict);
+        if (choice === 'back') return false;
+        const kept = await updateStoredCharacter(character.id, (latest) => ({
+          ...latest,
+          persona: { source: trimmed, expanded: trimmed },
+          metadata: { ...(latest.metadata ?? {}), prompt_mode: 'advanced' },
+        }));
+        if (!kept) return false;
+        await refresh(character.id);
+        setSourceDraft(null);
+        setExpandedDraft(null);
+        onAction('save_persona');
+        first.reset();
+        flashSaved();
+        return true;
+      }
       // Expand first, then store only the persona on the row as it is then
       // (lib/characterSaveQueue.ts), so a save made meanwhile is kept.
       const stored = await regenerateStoredPersona(character.id, trimmed, requestId);
@@ -627,6 +674,10 @@ export function PersonaEditor({ character, onAction, onTipOpen }: EditorProps): 
     setSavingAdvanced(true);
     setError(null);
     try {
+      // 261207 (T643a): same check for a hand-edited prompt. I understand saves
+      // it (local only); the next cloud interaction is refused.
+      const verdict = await personaVerdict(character, { source: character.persona.source, expanded });
+      if (verdict?.flagged && (await usePersonaModerationStore.getState().ask(verdict)) === 'back') return;
       const stored = await updateStoredCharacter(character.id, (latest) => ({
         ...latest,
         persona: { source: latest.persona.source, expanded },

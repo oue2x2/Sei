@@ -24,6 +24,7 @@ const REASONS: ReadonlySet<SessionEndReason> = new Set<SessionEndReason>([
   'disconnected',
   'credits_depleted',
   'rate_limited',
+  'persona_flagged',
   'crash',
   'error',
   'bot_exit',
@@ -53,6 +54,8 @@ function errorEndReason(status: Extract<BotStatus, { kind: 'error' }>): SessionE
   switch (status.error) {
     case 'CLOUD_CREDITS_DEPLETED':
       return 'credits_depleted';
+    case 'CLOUD_PERSONA_FLAGGED':
+      return 'persona_flagged';
     case 'DAILY_LIMIT_REACHED':
     case 'CHATGPT_USAGE_LIMIT':
       return 'rate_limited';

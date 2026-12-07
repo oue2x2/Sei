@@ -45,6 +45,7 @@ import type { PopupAction } from './popupActions';
 import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason, CaptureFailDetail } from './callEndReasons';
 import type { CallInterruptCounts } from './callInterrupts';
 import type { CallConnectTiming } from './callConnect';
+import type { PersonaBlockedEvent, PersonaCheckResult } from './personaModeration';
 import type { FishAudioResult, FishFailureReason, FishOverrideResult } from './fishVoices';
 export type { ErrorClass } from './errorClasses';
 import type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
@@ -159,13 +160,18 @@ export type SessionEndReason =
   | 'disconnected'
   | 'credits_depleted'
   | 'rate_limited'
+  // 261207 (T643a): persona moderation flagged the character on cloud.
+  | 'persona_flagged'
   | 'crash'
   | 'error'
   | 'bot_exit'
   | 'unknown';
 
 /** The subset of end reasons a caller can pass to `supervisor.stop()`. */
-export type StopReason = Extract<SessionEndReason, 'user_stop' | 'companion_quit' | 'app_quit' | 'account_switch'>;
+export type StopReason = Extract<
+  SessionEndReason,
+  'user_stop' | 'companion_quit' | 'app_quit' | 'account_switch' | 'persona_flagged'
+>;
 
 export type BotStatus = BotStatusBase & {
   /**
@@ -675,6 +681,12 @@ export interface ChatSendResult {
    * bookkeeping. Absent/false → the classic blocking path (renderer speaks them).
    */
   streamed?: boolean;
+  /**
+   * 261207 (T643a): the send was refused because this character's persona is
+   * flagged and the player is on Sei cloud. Nothing was sent or stored; main
+   * already pushed `moderation:persona-blocked` (the popup).
+   */
+  blocked?: 'persona_flagged';
 }
 
 /** One curated-pool voice, renderer-safe (creation-flow voice picker, 260705). */
@@ -3504,6 +3516,19 @@ export interface RendererApi {
    */
   onCreditsHardStop: (cb: (info: CreditsHardStopEvent) => void) => Unsubscribe;
   /**
+   * 261207 (T643a) persona moderation: check a character draft before it is
+   * saved. Never throws; `flagged: false` when not on cloud or the check could
+   * not run (fail open). The draft's text goes only to the Sei proxy.
+   */
+  checkPersonaDraft?: (draft: {
+    id: string;
+    name: string;
+    description?: string | null;
+    persona: { source: string; expanded: string };
+  }) => Promise<PersonaCheckResult>;
+  /** 261207 (T643a): an interaction with a flagged character was refused on cloud. */
+  onPersonaBlocked?: (cb: (ev: PersonaBlockedEvent) => void) => Unsubscribe;
+  /**
    * 261120: a depleted-credit wall main still holds because the modal was not
    * closed yet (it may have hit while no window was open). null when none.
    */
@@ -4693,6 +4718,11 @@ export const IpcChannel = {
     // renderer that guessed 'local' while main ran cloud-proxy billed the
     // user under a BYOK-looking UI (recurring incident, last on 260725).
     kindChanged: 'proxy:kind-changed',
+  },
+  // 261207 (T643a): character persona moderation (main/cloud/personaModeration.ts).
+  moderation: {
+    checkPersona: 'moderation:check-persona',
+    personaBlocked: 'moderation:persona-blocked',
   },
   credits: {
     get: 'credits:get',

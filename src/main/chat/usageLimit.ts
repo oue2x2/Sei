@@ -17,8 +17,17 @@
  */
 import { getAiBackendKind } from '../apiKeyStore';
 import type { CreditWallSurface } from '../creditWall';
+import type { PersonaSurface } from '../../shared/personaModeration';
 
 export type UsageLimitReason = 'depleted' | 'rate_limited';
+
+function personaSurfaceFor(surface: CreditWallSurface): PersonaSurface {
+  if (surface === 'voice') return 'call';
+  if (surface === 'chess' || surface === 'draw') return 'minigame';
+  if (surface === 'backseat') return 'backseat';
+  if (surface === 'game') return 'game';
+  return 'chat';
+}
 
 /** 402 → depleted, 429 → rate_limited, anything else → null. */
 export function classifyUsageLimit(err: unknown): UsageLimitReason | null {
@@ -65,7 +74,23 @@ export function retryAfterSeconds(err: unknown): number | undefined {
 export async function raiseUsageLimitPopup(
   err: unknown,
   surface: CreditWallSurface = 'unknown',
+  characterId?: string,
 ): Promise<UsageLimitReason | null> {
+  // 261207 (T643a): the proxy refused this character's persona (403
+  // persona_flagged): a check that failed open on this side, or a verdict
+  // that changed server-side. Record it and raise the persona popup.
+  if (characterId) {
+    try {
+      const pm = await import('../cloud/personaModeration');
+      if (pm.isPersonaFlaggedProxyError(err)) {
+        const body = (err as { error?: { reason_code?: unknown; reason?: unknown } }).error ?? {};
+        await pm.notePersonaFlaggedByProxy(characterId, body, personaSurfaceFor(surface));
+        return null;
+      }
+    } catch {
+      /* fall through */
+    }
+  }
   const reason = classifyUsageLimit(err);
   if (!reason) return null;
   try {
