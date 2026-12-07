@@ -2068,6 +2068,28 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     return await voiceTts(args);
   });
 
+  // Text-chat read-aloud (T630): same synthesis, never Sei's cloud voices
+  // (VOICE_CLOUD_BLOCKED, see chatReadAloudTts), and the provider main used.
+  ipcMain.handle(IpcChannel.voice.chatTts, async (_event, argsRaw: unknown) => {
+    const args = z
+      .object({
+        characterId: IdSchema,
+        text: z.string().min(1).max(4000),
+        more: z.boolean().optional(),
+        prev: z.string().max(4000).optional(),
+      })
+      .parse(argsRaw);
+    const { chatReadAloudTts } = await import('./voice/tts');
+    return await chatReadAloudTts(args);
+  });
+  ipcMain.handle(IpcChannel.voice.chatReadAloudRoute, async (_event, argsRaw: unknown) => {
+    const args = z.object({ characterId: IdSchema, wanted: z.boolean().optional() }).parse(argsRaw);
+    const { chatReadAloudRoute, noteChatReadAloudSuppressed } = await import('./voice/tts');
+    const route = await chatReadAloudRoute(args.characterId);
+    if (args.wanted && !route.allowed) noteChatReadAloudSuppressed('toggle', route.provider);
+    return route;
+  });
+
   // Streaming TTS (260705): resolves {streamId} on upstream 200, then pushes
   // ordered audio chunks on voice:tts-chunk until {done} / {error}. Pre-flight
   // failures reject with the same VOICE_* sentinels as voice:tts.

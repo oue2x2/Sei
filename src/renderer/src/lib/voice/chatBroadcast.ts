@@ -2,9 +2,13 @@
  * "Read replies aloud" in text chat (T630, GitHub issue #60, product call
  * (261206)). The composer's speaker toggle: while it is on, each NEW companion
  * reply that lands in the open chat is spoken once in the companion's own
- * voice, through the same TTS the calls use (voice:tts in main: same routing,
- * same proxy metering and plan gates, same on-device / ElevenLabs / Fish
- * choice). No microphone, no call, no STT.
+ * voice, through the TTS the calls use (voice:chat-tts in main: same routing,
+ * same on-device / ElevenLabs / Fish choice). No microphone, no call, no STT.
+ *
+ * Never Sei's cloud voices (261207): until the proxy meters TTS, read-aloud
+ * speaks only with voices that cost Sei nothing (on-device packs, the user's
+ * own ElevenLabs or Fish key). Main refuses a cloud line (VOICE_CLOUD_BLOCKED)
+ * and ChatScreen hides the toggle where the route is cloud (readAloudActive).
  *
  * This file is the state machine, kept free of audio so it can be tested:
  *   - lines are OFFERED by useChatStore at the moment a reply bubble is
@@ -23,10 +27,15 @@
  */
 import type { ChatMessage } from '@shared/ipc';
 import type { UserConfig } from '@shared/characterSchema';
-import { cloudVoiceProvider, localTtsModel, seiVoicesActive } from '@shared/ttsEngine';
+import { cloudVoiceProvider, localTtsModel, seiVoicesActive, type TtsProvider } from '@shared/ttsEngine';
 
-/** Where a spoken line came from, for analytics (never the text). */
-export type BroadcastProvider = 'sei' | 'elevenlabs' | 'local' | 'kokoro' | 'fish' | 'unknown';
+/** Where a spoken line came from, as MAIN reports it (voice:chat-tts), for
+ * analytics (never the text). */
+export type BroadcastProvider = TtsProvider;
+
+/** Which voice the config plays with, read in the renderer only to choose
+ * HOW to play (Kokoro per sentence, a Fish override's rate). */
+export type PlaybackVoice = 'sei' | 'elevenlabs' | 'local' | 'kokoro' | 'fish';
 
 /** Shape-only failure class of a TTS rejection (main's VOICE_* sentinels). */
 export type BroadcastErrorClass =
@@ -38,6 +47,7 @@ export type BroadcastErrorClass =
   | 'pack_missing'
   | 'runtime'
   | 'no_session'
+  | 'cloud_blocked'
   | 'playback'
   | 'failed';
 
@@ -51,11 +61,12 @@ export function ttsErrorClass(message: string): BroadcastErrorClass {
   if (/VOICE_PACK_MISSING/.test(m)) return 'pack_missing';
   if (/SPEECH_RUNTIME_FAILED/.test(m)) return 'runtime';
   if (/VOICE_NO_SESSION/.test(m)) return 'no_session';
+  if (/VOICE_CLOUD_BLOCKED/.test(m)) return 'cloud_blocked';
   if (/PLAYBACK/.test(m)) return 'playback';
   return 'failed';
 }
 
-export type BroadcastRoute = { provider: BroadcastProvider; sentences: boolean; fishOverrides: Set<string> };
+export type BroadcastRoute = { voice: PlaybackVoice; sentences: boolean; fishOverrides: Set<string> };
 
 /** How the current config speaks, mirroring a call's setup read
  * (useVoiceStore: seiVoicesCall / localTtsCall / kokoroTtsCall / fishTtsCall). */
@@ -63,17 +74,27 @@ export function broadcastRoute(cfg: Partial<UserConfig> | null, elevenKeyPresent
   const none = new Set<string>();
   const kind = cfg?.ai_backend_kind ?? 'cloud-proxy';
   if (kind !== 'local') {
-    return { provider: cloudVoiceProvider(cfg) === 'fish' ? 'fish' : 'sei', sentences: false, fishOverrides: none };
+    return { voice: cloudVoiceProvider(cfg) === 'fish' ? 'fish' : 'sei', sentences: false, fishOverrides: none };
   }
-  if (seiVoicesActive(cfg)) return { provider: 'sei', sentences: false, fishOverrides: none };
+  if (seiVoicesActive(cfg)) return { voice: 'sei', sentences: false, fishOverrides: none };
   const local = cfg?.tts_engine === 'local' || !elevenKeyPresent;
-  if (!local) return { provider: 'elevenlabs', sentences: false, fishOverrides: none };
+  if (!local) return { voice: 'elevenlabs', sentences: false, fishOverrides: none };
   const model = localTtsModel(cfg);
-  if (model === 'kokoro') return { provider: 'kokoro', sentences: true, fishOverrides: none };
+  if (model === 'kokoro') return { voice: 'kokoro', sentences: true, fishOverrides: none };
   if (model === 'fish' && cfg?.tts_engine === 'local') {
-    return { provider: 'fish', sentences: false, fishOverrides: new Set(Object.keys(cfg?.fish_voice_overrides ?? {})) };
+    return { voice: 'fish', sentences: false, fishOverrides: new Set(Object.keys(cfg?.fish_voice_overrides ?? {})) };
   }
-  return { provider: 'local', sentences: false, fishOverrides: none };
+  return { voice: 'local', sentences: false, fishOverrides: none };
+}
+
+/**
+ * Whether read-aloud runs for the open chat: the saved toggle AND main's
+ * answer that this companion's route is not Sei's cloud voices
+ * (voice:chat-read-aloud-route). Unknown (not answered yet) counts as no, so
+ * a stale saved `chat_read_aloud: true` on a cloud account never speaks.
+ */
+export function readAloudActive(saved: boolean, route: { allowed: boolean } | null | undefined): boolean {
+  return saved && route?.allowed === true;
 }
 
 /** One line handed to the speaker. `prev` / `more` place it in its reply for
@@ -181,6 +202,9 @@ export function createChatBroadcast(deps: BroadcastDeps): ChatBroadcast {
           }
           const cls = ttsErrorClass(outcome.error);
           deps.track('chat_broadcast_spoken', { provider: outcome.provider, ok: false, error_class: cls });
+          // A cloud refusal is policy, not a fault: no notice (main reports
+          // chat_read_aloud_suppressed).
+          if (cls === 'cloud_blocked') return;
           if (!noticeShown) {
             noticeShown = true;
             deps.onNotice(cls, outcome.error, outcome.provider);

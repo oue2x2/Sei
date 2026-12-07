@@ -892,8 +892,9 @@ export const UserConfigSchema = z.object({
    * chat, the speaker toggle in the chat composer. Off by default; one
    * setting for the user, not per message or per companion. Hydrated into
    * useUiStore.chatReadAloud like chat_panel_hidden. Speech goes through the
-   * call path's TTS (voice:tts) with the same routing, metering and plan
-   * gates; see lib/voice/chatBroadcast.ts.
+   * call path's TTS (voice:chat-tts) but never Sei's cloud voices (261207):
+   * where the route would be cloud the toggle is hidden and a saved true is
+   * inert; see lib/voice/chatBroadcast.ts.
    */
   chat_read_aloud: z.boolean().optional(),
   /**

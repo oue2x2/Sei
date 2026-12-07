@@ -3,13 +3,13 @@
  * machine is chatBroadcast.ts; this file gives it a speaker and owns the one
  * app-wide instance (`chatBroadcast`).
  *
- * Every clip comes from `sei.voiceTts`, the same IPC a call line uses, so
- * main's voiceTts decides the route exactly as on a call: the proxy's
- * /tts/speech with the account session on cloud (same metering, rate gates
- * and plan gates), the user's own ElevenLabs key, Fish Audio, or an
- * on-device pack. Nothing here picks a provider; it only reads the config to
- * choose how to PLAY the result (Kokoro sentence by sentence, like a call),
- * to label analytics, and to word a failure notice.
+ * Every clip comes from `sei.voiceChatTts`: main synthesizes it exactly as a
+ * call line (the user's own ElevenLabs key, Fish Audio, or an on-device pack)
+ * except that it never uses Sei's cloud voices (/tts/speech on Sei's key):
+ * that route resolves VOICE_CLOUD_BLOCKED (261207, until TTS metering). Main
+ * also says which provider it used, which is what analytics records. Nothing
+ * here picks a provider; it only reads the config to choose how to PLAY the
+ * result (Kokoro sentence by sentence, like a call).
  *
  * Its audio queue is separate from a call's and is created on first use.
  * A call starting stops it (ChatScreen), and the state machine never offers
@@ -68,7 +68,7 @@ export function broadcastNoticeText(cls: BroadcastErrorClass, error: string, pro
         ? t('[voice blocked by Windows security, pick an online voice in Playtime]')
         : t('[voice unavailable, local speech cannot run on this install]');
     default:
-      return provider === 'local' || provider === 'kokoro'
+      return provider === 'local'
         ? t('[voice could not play this line]')
         : t('[voice could not load, check your connection]');
   }
@@ -76,6 +76,18 @@ export function broadcastNoticeText(cls: BroadcastErrorClass, error: string, pro
 
 /** Config reads are shared by the lines of one reply (they land together). */
 const ROUTE_TTL_MS = 2000;
+
+/** One read-aloud clip through main (voice:chat-tts). Rejects with main's
+ * error on a failed line; `onProvider` gets the provider main used either way. */
+async function chatClip(
+  request: { characterId: string; text: string; prev?: string; more?: boolean },
+  onProvider: (provider: BroadcastProvider) => void,
+): Promise<ArrayBuffer> {
+  const res = await sei.voiceChatTts(request);
+  onProvider(res.provider);
+  if (!res.ok) throw new Error(res.error);
+  return res.audio;
+}
 
 export function createRealSpeaker(): BroadcastSpeaker {
   let queue: AudioQueue | null = null;
@@ -103,24 +115,26 @@ export function createRealSpeaker(): BroadcastSpeaker {
   };
 
   const rateOf = (characterId: string, route: Route): number => {
-    if (route.provider === 'fish' && route.fishOverrides.has(characterId)) return 1;
+    if (route.voice === 'fish' && route.fishOverrides.has(characterId)) return 1;
     const character = useDataStore.getState().characters.find((c) => c.id === characterId);
     return voicePitchRate(character ?? { id: characterId, metadata: {} });
   };
 
   const speakClip = (line: BroadcastLine, route: Route, gen: number, onDone: (o: BroadcastOutcome) => void): void => {
     let error: string | null = null;
+    let provider: BroadcastProvider = 'unknown';
     const slot = ensureQueue().enqueueStream(line.characterId, line.text, rateOf(line.characterId, route), {
       blob: true,
       onDone: (completed) => {
-        if (completed) onDone({ ok: true, provider: route.provider });
+        if (completed) onDone({ ok: true, provider });
         else if (gen !== generation) onDone({ ok: false, cancelled: true });
-        else onDone({ ok: false, error: error ?? 'PLAYBACK', provider: route.provider });
+        else onDone({ ok: false, error: error ?? 'PLAYBACK', provider });
       },
     });
     const { characterId, text, prev, more } = line;
-    sei
-      .voiceTts({ characterId, text, ...(prev ? { prev } : {}), ...(more ? { more } : {}) })
+    chatClip({ characterId, text, ...(prev ? { prev } : {}), ...(more ? { more } : {}) }, (p) => {
+      provider = p;
+    })
       .then((buf) => {
         if (gen !== generation) {
           slot.fail();
@@ -135,12 +149,22 @@ export function createRealSpeaker(): BroadcastSpeaker {
       });
   };
 
+  // The provider main used for the latest sentence clip (one reply shares a
+  // route, so the latest is the line's).
+  let sentenceProvider: BroadcastProvider = 'unknown';
   const speakSentences = (line: BroadcastLine, route: Route, gen: number, onDone: (o: BroadcastOutcome) => void): void => {
     if (!sentenceTts || sentenceTts.gen !== gen) {
       const made = gen;
       sentenceTts = {
         gen,
-        speak: createSentenceTts(ensureQueue(), (request) => sei.voiceTts(request), () => generation === made),
+        speak: createSentenceTts(
+          ensureQueue(),
+          (request) =>
+            chatClip(request, (p) => {
+              sentenceProvider = p;
+            }),
+          () => generation === made,
+        ),
       };
     }
     let error: string | null = null;
@@ -153,10 +177,10 @@ export function createRealSpeaker(): BroadcastSpeaker {
         },
         onDone: (completed) => {
           // onError runs before the cancel that reports onDone(false).
-          if (completed) onDone({ ok: true, provider: route.provider });
-          else if (error) onDone({ ok: false, error, provider: route.provider });
+          if (completed) onDone({ ok: true, provider: sentenceProvider });
+          else if (error) onDone({ ok: false, error, provider: sentenceProvider });
           else if (gen !== generation) onDone({ ok: false, cancelled: true });
-          else onDone({ ok: false, error: 'PLAYBACK', provider: route.provider });
+          else onDone({ ok: false, error: 'PLAYBACK', provider: sentenceProvider });
         },
       },
     );
