@@ -59,7 +59,9 @@
  *     &attach=1      (chat, T630) the last exchange carries an image and a
  *                    file (bubble thumbnails / chips)
  *     &readaloud=1   (chat, T630) "Read replies aloud" on; &readaloudnotice=1
- *                    adds its quiet failure notice
+ *                    adds its quiet failure notice. The toggle shows only
+ *                    with &backend=local (on Sei cloud read-aloud would use
+ *                    Sei's cloud voices, so it is hidden, 261207)
  *     &novision=1    (chat, T630) the active model cannot see images
  *
  * The World tab and a profile opened from World: ?dashshot=screen&screen=world|worldprofile
@@ -310,6 +312,11 @@ function seed(): void {
     listCharacters: async () => CHARACTERS,
     getSkinServerUrl: async () => ({ baseUrl: 'http://127.0.0.1:1' }),
     voiceListVoices: async () => VOICES,
+    // 261207: read-aloud never uses Sei's cloud voices (main's answer).
+    voiceChatReadAloudRoute: async () =>
+      shotBackend === 'local'
+        ? { allowed: true, provider: 'local', reason: null }
+        : { allowed: false, provider: 'sei_cloud', reason: 'cloud_tts' },
     voiceListOwnVoices: async () =>
       params.get('ownkey') === '1'
         ? { status: 'ok', voices: [{ id: 'own1', name: 'My voice', category: 'cloned', hasPreview: true }] }

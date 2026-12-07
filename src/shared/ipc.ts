@@ -46,6 +46,7 @@ import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason, Capture
 import type { CallInterruptCounts } from './callInterrupts';
 import type { CallConnectTiming } from './callConnect';
 import type { FishAudioResult, FishFailureReason, FishOverrideResult } from './fishVoices';
+import type { TtsProvider } from './ttsEngine';
 export type { ErrorClass } from './errorClasses';
 import type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
 export type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
@@ -2863,6 +2864,25 @@ export interface RendererApi {
    */
   voiceTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<ArrayBuffer>;
   /**
+   * Text-chat "Read replies aloud" (T630): one line, synthesized like voiceTts
+   * but never with Sei's cloud voices (main refuses that route with
+   * VOICE_CLOUD_BLOCKED until the proxy meters TTS). Resolves, never rejects,
+   * with the provider main actually used.
+   */
+  voiceChatTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<
+    { ok: true; audio: ArrayBuffer; provider: TtsProvider } | { ok: false; error: string; provider: TtsProvider }
+  >;
+  /**
+   * Can read-aloud speak for this companion without Sei's cloud voices?
+   * `wanted`: the toggle is on, so a refusal is reported once per run
+   * (chat_read_aloud_suppressed).
+   */
+  voiceChatReadAloudRoute(args: { characterId: string; wanted?: boolean }): Promise<{
+    allowed: boolean;
+    provider: TtsProvider;
+    reason: 'cloud_tts' | null;
+  }>;
+  /**
    * Streaming variant (260705): main starts the same synthesis but resolves
    * as soon as the upstream responds, with a stream id; the audio then
    * arrives as ordered onVoiceTtsChunk pushes ({chunk}* then {done:true}, or
@@ -4302,6 +4322,10 @@ export const IpcChannel = {
   voice: {
     /** Invoke: synthesize a spoken line ({characterId, text} → ArrayBuffer of audio/mpeg). */
     tts: 'voice:tts',
+    /** Invoke: one read-aloud line, never Sei's cloud voices ({characterId, text} → {ok, audio?, provider}). */
+    chatTts: 'voice:chat-tts',
+    /** Invoke: may read-aloud speak for this companion ({characterId, wanted?} → {allowed, provider, reason}). */
+    chatReadAloudRoute: 'voice:chat-read-aloud-route',
     /** Invoke: streaming synthesis ({characterId, text} → {streamId}); audio follows on ttsChunk. */
     ttsStream: 'voice:tts-stream',
     /** Push (main → renderer): VoiceTtsChunkPush — ordered audio chunks for a ttsStream. */

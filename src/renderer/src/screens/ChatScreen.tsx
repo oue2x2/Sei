@@ -71,6 +71,7 @@ import {
   FileIcon,
 } from '../components/icons';
 import { chatBroadcast } from '../lib/voice/chatBroadcastSpeaker';
+import { readAloudActive } from '../lib/voice/chatBroadcast';
 import { prepareAttachments, rejectReasonOrder, type AttachSource } from '../lib/chatAttachmentsClient';
 import {
   CHAT_ATTACH_MAX_COUNT,
@@ -223,8 +224,37 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
   // setting (UserConfig.chat_read_aloud). The broadcast speaks only the chat
   // that is open, so this screen owns its target; leaving or switching stops
   // playback, and so does a call starting (the call speaks for itself).
-  const readAloud = useUiStore((s) => s.chatReadAloud);
+  const readAloudSaved = useUiStore((s) => s.chatReadAloud);
   const readAloudNotice = useUiStore((s) => s.chatReadAloudNotice);
+  // 261207: never Sei's cloud voices (no TTS metering yet). Main answers
+  // whether this companion's route costs Sei nothing (own key, on-device);
+  // where it does not, the toggle is hidden and a saved "on" stays inert.
+  // Asked again on companion / voice change and when the window regains
+  // focus (a backend or key change happens on other screens). Main also
+  // refuses a cloud line on its own (voice:chat-tts).
+  const [readAloudRoute, setReadAloudRoute] = useState<{ id: string; allowed: boolean } | null>(null);
+  const voiceKey = character?.metadata?.voiceId ?? '';
+  useEffect(() => {
+    let live = true;
+    const ask = (): void => {
+      void sei
+        .voiceChatReadAloudRoute({ characterId, wanted: useUiStore.getState().chatReadAloud })
+        .then((r) => {
+          if (live) setReadAloudRoute({ id: characterId, allowed: r.allowed });
+        })
+        .catch(() => {
+          if (live) setReadAloudRoute({ id: characterId, allowed: false });
+        });
+    };
+    ask();
+    window.addEventListener('focus', ask);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', ask);
+    };
+  }, [characterId, voiceKey, readAloudSaved]);
+  const readAloudAllowed = readAloudRoute?.id === characterId && readAloudRoute.allowed;
+  const readAloud = readAloudActive(readAloudSaved, readAloudRoute?.id === characterId ? readAloudRoute : null);
   useEffect(() => {
     chatBroadcast.setEnabled(readAloud);
   }, [readAloud]);
@@ -1069,7 +1099,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
             <div className={styles.composerNote} role="status">
               {rejectCopy(attachReject)}
             </div>
-          ) : readAloudNotice ? (
+          ) : readAloudNotice && readAloudAllowed ? (
             <div className={styles.composerNote} role="status">
               {readAloudNotice}
             </div>
@@ -1147,16 +1177,18 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
               rows={1}
               aria-label={t('Message {name}', { name: companionName })}
             />
-            <button
-              type="button"
-              className={readAloud ? `${styles.composerIconBtn} ${styles.composerIconOn}` : styles.composerIconBtn}
-              onClick={toggleReadAloud}
-              aria-pressed={readAloud}
-              aria-label={t('Read replies aloud')}
-              title={t('Read replies aloud')}
-            >
-              {readAloud ? <SpeakerIcon size={18} /> : <SpeakerOffIcon size={18} />}
-            </button>
+            {readAloudAllowed ? (
+              <button
+                type="button"
+                className={readAloud ? `${styles.composerIconBtn} ${styles.composerIconOn}` : styles.composerIconBtn}
+                onClick={toggleReadAloud}
+                aria-pressed={readAloud}
+                aria-label={t('Read replies aloud')}
+                title={t('Read replies aloud')}
+              >
+                {readAloud ? <SpeakerIcon size={18} /> : <SpeakerOffIcon size={18} />}
+              </button>
+            ) : null}
             {draft.trim() !== '' || attachments.length > 0 ? (
               <button
                 type="button"
