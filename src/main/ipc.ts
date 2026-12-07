@@ -85,6 +85,7 @@ import {
   checkSavedPersonaInBackground,
   personaCloudAllowed,
   personaFlaggedError,
+  personaKnownFlagged,
   setPersonaBlockedHandler,
 } from './cloud/personaModeration';
 import type { PersonaBlockedEvent } from '../shared/personaModeration';
@@ -2119,6 +2120,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         prev: z.string().max(4000).optional(),
       })
       .parse(argsRaw);
+    // 261207 (T643a follow-up): defense in depth. The text comes from a turn
+    // that was already gated, but a character known to be flagged is never
+    // voiced by Sei on cloud (local verdict store only, no network).
+    if (await personaKnownFlagged(args.characterId)) throw personaFlaggedError();
     await wireTtsNotice();
     const { voiceTts } = await import('./voice/tts');
     return await voiceTts(args);
@@ -2158,6 +2163,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         prev: z.string().max(4000).optional(),
       })
       .parse(argsRaw);
+    // 261207 (T643a follow-up): same defense in depth as voice:tts.
+    if (await personaKnownFlagged(args.characterId)) throw personaFlaggedError();
     await wireTtsNotice();
     const { voiceTtsStream } = await import('./voice/tts');
     const sender = event.sender;

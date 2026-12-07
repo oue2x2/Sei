@@ -682,6 +682,8 @@ export const ZH_MODALS: Record<string, string> = {
   // 261207 (T643a): persona moderation popup.
   'Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.': '我们的系统将这个角色标记为 NSFW（{reason}）。目前无法使用云端。',
   'Our system flagged this character as NSFW. At the moment cloud will not be available.': '我们的系统将这个角色标记为 NSFW。目前无法使用云端。',
+  'Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.': '我们的系统将{name}标记为 NSFW（{reason}）。目前无法使用云端。',
+  'Our system flagged {name} as NSFW. At the moment cloud will not be available.': '我们的系统将{name}标记为 NSFW。目前无法使用云端。',
   'Go back': '返回',
   'I understand': '我知道了',
   'Switch to local mode': '切换到本地模式',

@@ -10,7 +10,7 @@ const navigate = vi.fn();
 vi.mock('../ipcClient', () => ({ sei: { track: (...a: unknown[]) => track(...a) } }));
 vi.mock('./useUiStore', () => ({ useUiStore: { getState: () => ({ navigate }) } }));
 
-const { usePersonaModerationStore, shouldShowBlocked } = await import('./usePersonaModerationStore');
+const { usePersonaModerationStore, shouldShowBlocked, personaPopupNamesCharacter } = await import('./usePersonaModerationStore');
 
 const ev = { characterId: 'c1', name: 'Aria', reason_code: 'explicit' as const, reason: 'explicit sexual content', surface: 'call' as const };
 
@@ -65,6 +65,62 @@ describe('block mode', () => {
     expect(usePersonaModerationStore.getState().prompt?.characterId).toBe('b2');
   });
 
+  it('the quiet window is per character AND surface: Call right after the chat popup still explains itself', () => {
+    const s = usePersonaModerationStore.getState();
+    s.showBlocked({ ...ev, characterId: 'q1', surface: 'chat' });
+    s.answer('understand');
+    // The chat action's own burst (a second chat refusal) stays quiet...
+    s.showBlocked({ ...ev, characterId: 'q1', surface: 'chat' });
+    expect(usePersonaModerationStore.getState().prompt).toBeNull();
+    // ...but pressing Call within 3 s is a new action: the popup shows.
+    s.showBlocked({ ...ev, characterId: 'q1', surface: 'call' });
+    expect(usePersonaModerationStore.getState().prompt).toMatchObject({ characterId: 'q1', surface: 'call' });
+    s.answer('understand');
+    // Same for a game, a minigame and WorldLink.
+    for (const surface of ['game', 'minigame', 'worldlink'] as const) {
+      s.showBlocked({ ...ev, characterId: 'q1', surface });
+      expect(usePersonaModerationStore.getState().prompt?.surface).toBe(surface);
+      s.answer('understand');
+    }
+    // And the call's own burst (call start + its greeting) is one popup.
+    s.showBlocked({ ...ev, characterId: 'q1', surface: 'call' });
+    expect(usePersonaModerationStore.getState().prompt).toBeNull();
+  });
+
+  it('names the character only when asked to (away from its own screen)', () => {
+    const s = usePersonaModerationStore.getState();
+    s.showBlocked({ ...ev, characterId: 'n1' });
+    expect(usePersonaModerationStore.getState().prompt?.name).toBeNull();
+    s.answer('understand');
+    s.showBlocked({ ...ev, characterId: 'n2' }, { named: true });
+    expect(usePersonaModerationStore.getState().prompt?.name).toBe('Aria');
+    s.answer('understand');
+    s.showBlocked({ ...ev, characterId: 'n3', name: '  ' }, { named: true });
+    expect(usePersonaModerationStore.getState().prompt?.name).toBeNull(); // no name to say: "this character"
+  });
+
+  it('personaPopupNamesCharacter: own screen says "this character", elsewhere the name', () => {
+    const e = { characterId: 'a', surface: 'call' as const };
+    // Own screens, solo.
+    expect(personaPopupNamesCharacter(e, { kind: 'voice-call', characterId: 'a' }, ['a'])).toBe(false);
+    expect(personaPopupNamesCharacter(e, { kind: 'voice-call', characterId: 'a' }, [])).toBe(false);
+    expect(personaPopupNamesCharacter({ ...e, surface: 'chat' }, { kind: 'chat', characterId: 'a' }, [])).toBe(false);
+    expect(personaPopupNamesCharacter({ ...e, surface: 'minigame' }, { kind: 'draw', characterId: 'a' }, [])).toBe(false);
+    expect(personaPopupNamesCharacter({ ...e, surface: 'game' }, { kind: 'character', id: 'a' }, [])).toBe(false);
+    // Group call: whether or not the flagged one was already dropped.
+    expect(personaPopupNamesCharacter(e, { kind: 'voice-call', characterId: 'b' }, ['b', 'a'])).toBe(true);
+    expect(personaPopupNamesCharacter(e, { kind: 'voice-call', characterId: 'b' }, ['b'])).toBe(true);
+    expect(personaPopupNamesCharacter(e, { kind: 'voice-call', characterId: 'a' }, ['a', 'b'])).toBe(true);
+    expect(personaPopupNamesCharacter(e, { kind: 'voice-call', characterId: 'a' }, ['b'])).toBe(true);
+    // In-place group call under another character's chat.
+    expect(personaPopupNamesCharacter(e, { kind: 'chat', characterId: 'b' }, ['b', 'a'])).toBe(true);
+    // WorldLink always names it, even over its own chat.
+    expect(personaPopupNamesCharacter({ ...e, surface: 'worldlink' }, { kind: 'chat', characterId: 'a' }, [])).toBe(true);
+    // Another page.
+    expect(personaPopupNamesCharacter({ ...e, surface: 'chat' }, { kind: 'home' }, [])).toBe(true);
+    expect(personaPopupNamesCharacter({ ...e, surface: 'chat' }, { kind: 'chat', characterId: 'z' }, [])).toBe(true);
+  });
+
   it('shouldShowBlocked: open popup wins, 3 s quiet window per character', () => {
     const open = { mode: 'block' as const, surface: 'chat' as const, characterId: 'x', reason_code: null, reason: null };
     expect(shouldShowBlocked(open, { characterId: 'y' }, undefined, 0)).toBe(false);
@@ -84,6 +140,18 @@ describe('personaFlaggedLine', () => {
     );
     expect(personaFlaggedLine({ reason_code: null, reason: 'something else' }, t)).toBe(
       'Our system flagged this character as NSFW (something else). At the moment cloud will not be available.',
+    );
+  });
+
+  it('named (group call, WorldLink): the name replaces "this character"', () => {
+    expect(personaFlaggedLine({ reason_code: 'explicit', reason: null, name: 'Aria' }, t)).toBe(
+      'Our system flagged Aria as NSFW (explicit sexual content). At the moment cloud will not be available.',
+    );
+    expect(personaFlaggedLine({ reason_code: null, reason: null, name: 'Aria' }, t)).toBe(
+      'Our system flagged Aria as NSFW. At the moment cloud will not be available.',
+    );
+    expect(personaFlaggedLine({ reason_code: null, reason: null, name: null }, t)).toBe(
+      'Our system flagged this character as NSFW. At the moment cloud will not be available.',
     );
   });
 

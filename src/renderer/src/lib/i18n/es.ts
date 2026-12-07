@@ -2654,6 +2654,8 @@ export const ES: Record<string, string> = {
   // 261207 (T643a): persona moderation popup.
   "Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.": "Nuestro sistema marcó a este personaje como NSFW ({reason}). Por ahora, la nube no estará disponible.",
   "Our system flagged this character as NSFW. At the moment cloud will not be available.": "Nuestro sistema marcó a este personaje como NSFW. Por ahora, la nube no estará disponible.",
+  "Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.": "Nuestro sistema marcó a {name} como NSFW ({reason}). Por ahora, la nube no estará disponible.",
+  "Our system flagged {name} as NSFW. At the moment cloud will not be available.": "Nuestro sistema marcó a {name} como NSFW. Por ahora, la nube no estará disponible.",
   "Go back": "Volver",
   "I understand": "Entendido",
   "Switch to local mode": "Cambiar al modo local",

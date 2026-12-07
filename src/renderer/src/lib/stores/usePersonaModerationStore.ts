@@ -10,6 +10,11 @@
  *     local mode opens Playtime on the My keys tab, the same place the credit
  *     wall's own-key option goes.
  *
+ * 261207 follow-up: the quiet window after a close is per character AND
+ * surface (a Call pressed right after the chat popup still explains itself),
+ * and the popup names the character when it is raised away from that
+ * character's own screen (group call, WorldLink, another page).
+ *
  * Rendered by components/PersonaFlaggedModal.tsx at the App root. Shape-only
  * analytics: character_moderation_popup_shown {surface} and
  * character_moderation_switch_local_clicked {surface}.
@@ -17,7 +22,7 @@
 import { create } from 'zustand';
 import type { PersonaBlockedEvent, PersonaReasonCode, PersonaSurface } from '@shared/personaModeration';
 import { sei } from '../ipcClient';
-import { useUiStore } from './useUiStore';
+import { useUiStore, type View } from './useUiStore';
 
 export type PersonaChoice = 'back' | 'understand';
 
@@ -27,22 +32,37 @@ export interface PersonaPrompt {
   characterId: string | null;
   reason_code: PersonaReasonCode | null;
   reason: string | null;
+  /** The character's name when the popup is raised away from its own screen; null = "this character". */
+  name?: string | null;
 }
 
 interface State {
   prompt: PersonaPrompt | null;
   /** Save mode: show the popup and resolve with the player's choice. */
   ask: (verdict: { reason_code: PersonaReasonCode | null; reason: string | null }) => Promise<PersonaChoice>;
-  /** Block mode, off main's push. Repeats for the same character while open are dropped. */
-  showBlocked: (ev: PersonaBlockedEvent) => void;
+  /**
+   * Block mode, off main's push. Dropped while a popup is open, and for
+   * REPEAT_QUIET_MS after one for the same character and surface closed.
+   * `named`: say the character's name instead of "this character"
+   * (see personaPopupNamesCharacter).
+   */
+  showBlocked: (ev: PersonaBlockedEvent, opts?: { named?: boolean }) => void;
   /** The popup's buttons (and Esc = 'understand' in block mode, 'back' in save mode). */
   answer: (choice: PersonaChoice | 'switch_local') => void;
 }
 
 let pendingResolve: ((c: PersonaChoice) => void) | null = null;
-/** characterId -> when its block popup last closed (a burst of refusals from one action shows one popup). */
+/**
+ * `characterId|surface` -> when its block popup last closed. A burst of
+ * refusals from one action (the call start and its greeting, say) shows one
+ * popup; a different surface is a new action and always explains itself.
+ */
 const lastClosed = new Map<string, number>();
 const REPEAT_QUIET_MS = 3_000;
+
+function quietKey(ev: Pick<PersonaBlockedEvent, 'characterId' | 'surface'>): string {
+  return `${ev.characterId}|${ev.surface}`;
+}
 
 function track(event: string, props: Record<string, string | number | boolean | null>): void {
   try {
@@ -52,7 +72,10 @@ function track(event: string, props: Record<string, string | number | boolean | 
   }
 }
 
-/** Pure: should a block push open the popup now? Exported for the unit test. */
+/**
+ * Pure: should a block push open the popup now? `closedAt` is when the popup
+ * for this same character AND surface last closed. Exported for the unit test.
+ */
 export function shouldShowBlocked(
   current: PersonaPrompt | null,
   ev: Pick<PersonaBlockedEvent, 'characterId'>,
@@ -62,6 +85,28 @@ export function shouldShowBlocked(
   if (current) return false; // one popup at a time; the open one already says it
   if (closedAt !== undefined && now - closedAt < REPEAT_QUIET_MS) return false;
   return !!ev.characterId;
+}
+
+/**
+ * Pure: should the popup name the character ("Our system flagged Aria ...")
+ * rather than say "this character"? It names it unless the player is on that
+ * character's own screen (its chat, call, Draw! page or character page) with
+ * nobody else on the call. WorldLink lines come from the desktop room, so
+ * they always name it. `callParticipants` may or may not still hold the
+ * flagged character (the voice store drops it off the same push); any OTHER
+ * participant means it was a group call.
+ */
+export function personaPopupNamesCharacter(
+  ev: Pick<PersonaBlockedEvent, 'characterId' | 'surface'>,
+  view: View,
+  callParticipants: readonly string[],
+): boolean {
+  if (ev.surface === 'worldlink') return true;
+  if (callParticipants.some((id) => id !== ev.characterId)) return true;
+  const own =
+    ((view.kind === 'chat' || view.kind === 'voice-call' || view.kind === 'draw') && view.characterId === ev.characterId) ||
+    (view.kind === 'character' && view.id === ev.characterId);
+  return !own;
 }
 
 export const usePersonaModerationStore = create<State>((set, get) => ({
@@ -77,8 +122,8 @@ export const usePersonaModerationStore = create<State>((set, get) => ({
     });
   },
 
-  showBlocked: (ev) => {
-    if (!shouldShowBlocked(get().prompt, ev, lastClosed.get(ev.characterId), Date.now())) return;
+  showBlocked: (ev, opts) => {
+    if (!shouldShowBlocked(get().prompt, ev, lastClosed.get(quietKey(ev)), Date.now())) return;
     track('character_moderation_popup_shown', { surface: ev.surface });
     set({
       prompt: {
@@ -87,6 +132,7 @@ export const usePersonaModerationStore = create<State>((set, get) => ({
         characterId: ev.characterId,
         reason_code: ev.reason_code,
         reason: ev.reason,
+        name: opts?.named && ev.name.trim() ? ev.name.trim() : null,
       },
     });
   },
@@ -101,7 +147,7 @@ export const usePersonaModerationStore = create<State>((set, get) => ({
       resolve?.(choice === 'understand' ? 'understand' : 'back');
       return;
     }
-    if (p.characterId) lastClosed.set(p.characterId, Date.now());
+    if (p.characterId) lastClosed.set(quietKey({ characterId: p.characterId, surface: p.surface }), Date.now());
     if (choice === 'switch_local') {
       track('character_moderation_switch_local_clicked', { surface: p.surface });
       useUiStore.getState().navigate({ kind: 'credits', tab: 'mykeys' });

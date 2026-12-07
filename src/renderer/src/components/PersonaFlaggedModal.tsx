@@ -1,6 +1,7 @@
 /**
  * PersonaFlaggedModal (T643a, 261207): "Our system flagged this character as
- * NSFW (<reason>). At the moment cloud will not be available."
+ * NSFW (<reason>). At the moment cloud will not be available." Away from the
+ * character's own screen it says the name instead of "this character".
  *
  * Product call (261207), copy verbatim. Save mode (the editor's pre-save
  * check): Go back / I understand. Block mode (main refused a cloud
@@ -15,12 +16,25 @@ import { Button } from './Button';
 import { ModalFooter, ModalShell } from './ModalShell';
 import confirmStyles from './confirmModal.module.css';
 
-/** The popup's one line, translated. Exported for the unit test. */
+/**
+ * The popup's one line, translated. "this character" on that character's own
+ * screen; its name when the popup is raised elsewhere (a group call,
+ * WorldLink, another page). Exported for the unit test.
+ */
 export function personaFlaggedLine(
-  prompt: Pick<PersonaPrompt, 'reason_code' | 'reason'>,
+  prompt: Pick<PersonaPrompt, 'reason_code' | 'reason' | 'name'>,
   t: (key: string, vars?: Record<string, string | number>) => string,
 ): string {
   const reasonEn = prompt.reason_code ? PERSONA_REASON_TEXT[prompt.reason_code] : prompt.reason;
+  const name = prompt.name?.trim();
+  if (name) {
+    return reasonEn
+      ? t('Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.', {
+          name,
+          reason: t(reasonEn),
+        })
+      : t('Our system flagged {name} as NSFW. At the moment cloud will not be available.', { name });
+  }
   return reasonEn
     ? t('Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.', {
         reason: t(reasonEn),

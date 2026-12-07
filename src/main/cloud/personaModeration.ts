@@ -14,6 +14,8 @@
  *     keys), skips the bundled defaults, and on a flagged persona raises the
  *     blocked handler (renderer popup + end that character's sessions) and
  *     returns false.
+ *   - `personaKnownFlagged(characterId)` is the offline variant for the TTS
+ *     handlers: the stored verdict only, no proxy call, no popup.
  *   - `notePersonaFlaggedByProxy` records a 403 persona_flagged from the
  *     proxy's own gate (a check that failed open here, or a verdict that
  *     changed server-side) so the next attempt is refused locally.
@@ -341,6 +343,24 @@ export async function personaCloudAllowed(
   } catch (err) {
     console.warn(`[sei] persona gate failed open: ${(err as Error).message}`);
     return true;
+  }
+}
+
+/**
+ * Defense in depth for paths that only voice text from turns the gate already
+ * passed (voice:tts, voice:tts-stream). True when the backend is Sei cloud and
+ * the LOCAL verdict store already holds a flagged verdict for this
+ * character's current persona. Never asks the proxy (no network on the TTS
+ * path), never raises the popup (the turn's own gate did), and fails open.
+ */
+export async function personaKnownFlagged(characterId: string): Promise<boolean> {
+  try {
+    if ((await deps.backendKind()) !== 'cloud-proxy') return false;
+    const c = await deps.getCharacter(characterId);
+    if (!moderated(c)) return false;
+    return (await storedVerdict(personaModerationText(c)))?.flagged === true;
+  } catch {
+    return false;
   }
 }
 

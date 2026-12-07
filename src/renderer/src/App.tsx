@@ -122,7 +122,7 @@ import { AcceptToSModal } from './components/AcceptToSModal';
 import { OfflineRetryModal } from './components/OfflineRetryModal';
 import { HardStopModal } from './components/HardStopModal';
 import { PersonaFlaggedModal } from './components/PersonaFlaggedModal';
-import { usePersonaModerationStore } from './lib/stores/usePersonaModerationStore';
+import { personaPopupNamesCharacter, usePersonaModerationStore } from './lib/stores/usePersonaModerationStore';
 import { SetNewPasswordModal } from './components/SetNewPasswordModal';
 import { MigrateLocalCharsModal } from './components/MigrateLocalCharsModal';
 import { ImportLocalProfileModal, PARTY_FULL_LINE } from './components/ImportLocalProfileModal';
@@ -688,10 +688,17 @@ export function App(): React.ReactElement {
 
   // 261207 (T643a) persona moderation: main refused a cloud interaction with
   // a flagged character and ended its sessions. Show the popup and close the
-  // game panels main just ended (the voice store drops it from a call).
+  // game panels main just ended (the voice store drops it from a call, and
+  // leaves the call screen when that was a solo call). Away from that
+  // character's own screen (a group call, WorldLink) the popup names it.
   useEffect(() => {
     return sei.onPersonaBlocked?.((ev) => {
-      usePersonaModerationStore.getState().showBlocked(ev);
+      const named = personaPopupNamesCharacter(
+        ev,
+        useUiStore.getState().view,
+        useVoiceStore.getState().participants,
+      );
+      usePersonaModerationStore.getState().showBlocked(ev, { named });
       try {
         if (useChessStore.getState().games[ev.characterId]) void useChessStore.getState().end(ev.characterId);
       } catch { /* keep going */ }
