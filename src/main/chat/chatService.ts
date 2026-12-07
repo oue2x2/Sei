@@ -2562,7 +2562,16 @@ export const DESKTOP_LINE_NOTES = {
  * she has no room right now (a game surface), or when she stays silent.
  */
 /** Why a desktop line came back null (analytics, seilink_poke / idle counts). */
-export type DesktopLineSkip = 'busy' | 'no_room' | 'silence' | 'aborted' | 'error' | 'rate_limited' | 'depleted';
+export type DesktopLineSkip =
+  | 'busy'
+  | 'no_room'
+  | 'silence'
+  | 'aborted'
+  | 'error'
+  | 'rate_limited'
+  | 'depleted'
+  /** 261207 (T643a): her persona is flagged for Sei cloud (no cloud line). */
+  | 'persona_flagged';
 
 async function sendDesktopLineTurnImpl(
   characterId: string,
@@ -2583,6 +2592,13 @@ async function sendDesktopLineTurnImpl(
     return null;
   };
   if (inflight.has(characterId)) return skip('busy');
+  // 261207 (T643a): a flagged persona gets no cloud line. A poke is the
+  // player's, so it shows the popup; an idle or room-reaction line does not.
+  // Checked here (the verdict is stored, so this is a file-backed lookup)
+  // so the skip reads persona_flagged, not no_room.
+  if (!(await personaCloudAllowed(characterId, 'worldlink', { notify: kind === 'poke' }))) {
+    return skip('persona_flagged');
+  }
   const ctrl = new AbortController();
   inflight.set(characterId, ctrl);
   try {
@@ -2590,8 +2606,8 @@ async function sendDesktopLineTurnImpl(
       openWorldDetected: false,
       inGame: false,
       recentCap: VOICE_RECENT_CAP,
-      // A poke is the player's; an idle or room-reaction line is not.
-      persona: { surface: 'worldlink', notify: kind === 'poke' },
+      // Already checked above; the backstop stays quiet.
+      persona: { surface: 'worldlink', notify: false },
     });
     if (!prep || !prep.room) return skip('no_room');
     const { system, messages } = prep;

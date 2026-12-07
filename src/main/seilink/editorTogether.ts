@@ -201,6 +201,8 @@ export type LiveSkip =
   | 'cooldown'
   | 'budget'
   | 'silence'
+  /** 261207 (T643a): her persona is flagged for Sei cloud. */
+  | 'persona_flagged'
   | 'error';
 
 /** Why no live line now, or null when she may say one. `retryInMs`: try again then. Pure. */

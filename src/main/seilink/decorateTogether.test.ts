@@ -39,7 +39,7 @@ import {
   syncTogether,
   togetherByToken,
 } from './editorTogether';
-import { TogetherLive, type LiveLineReport, type TogetherLiveDeps } from './decorateTogether';
+import { TogetherLive, liveSkipFor, type LiveLineReport, type TogetherLiveDeps } from './decorateTogether';
 import { RoomReactions, type RoomReactionReport } from './roomReaction';
 import type { LineBudget, PokeOutcome } from './desktopLines';
 import type { RoomContext } from './types';
@@ -409,5 +409,11 @@ describe('call pictures', () => {
     openTogether(TOKEN, ID, ctx(room()), { now: 0, onCall: true });
     syncTogether(TOKEN, ctx(tint(room(), 'bed', 3)), 1);
     expect(callPictureDecision(ID, { now: 2, vision: 'no' })).toBe('none');
+  });
+});
+
+describe('liveSkipFor (261207, T643a)', () => {
+  it('a flagged persona is its own reason', () => {
+    expect(liveSkipFor('persona_flagged')).toBe('persona_flagged');
   });
 });

@@ -14,12 +14,14 @@ import path from 'node:path';
 import { _setUserDataOverride } from '../paths';
 import { drainScopedWrites } from '../profile/scopeBarrier';
 
-const { createSpy, streamSpy, getCharacterSpy, patchCharacterSpy } = vi.hoisted(() => ({
+const { createSpy, streamSpy, getCharacterSpy, patchCharacterSpy, personaAllowedSpy } = vi.hoisted(() => ({
   createSpy: vi.fn(),
   streamSpy: vi.fn(),
   getCharacterSpy: vi.fn(),
   patchCharacterSpy: vi.fn(),
+  personaAllowedSpy: vi.fn(),
 }));
+vi.mock('../cloud/personaModeration', () => ({ personaCloudAllowed: personaAllowedSpy }));
 vi.mock('../analytics', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../analytics')>()),
   capture: vi.fn(),
@@ -89,6 +91,8 @@ beforeEach(async () => {
   patchCharacterSpy.mockImplementation(async (_id: string, fn: (c: typeof character) => typeof character) => fn(structuredClone(character)));
   createSpy.mockReset();
   streamSpy.mockReset();
+  personaAllowedSpy.mockReset();
+  personaAllowedSpy.mockResolvedValue(true);
   setRoomSource(devRoomSource(FIXTURE));
 });
 afterEach(async () => {
@@ -260,6 +264,21 @@ describe('desktop lines (M4)', () => {
     createSpy.mockResolvedValueOnce({ content: [{ type: 'text', text: '(silence)' }] });
     expect(await sendDesktopLineTurn(CHAR, 'idle')).toBeNull();
     expect(await readRecent(CHAR, 5)).toEqual([]);
+  });
+
+  it('261207 (T643a): a flagged persona skips as persona_flagged, popup only for a poke, no model call', async () => {
+    personaAllowedSpy.mockResolvedValue(false);
+    const skips: string[] = [];
+    expect(await sendDesktopLineTurn(CHAR, 'poke', (w) => skips.push(w))).toBeNull();
+    expect(await sendDesktopLineTurn(CHAR, 'idle', (w) => skips.push(w))).toBeNull();
+    expect(await sendDesktopLineTurn(CHAR, 'react', (w) => skips.push(w), 'note')).toBeNull();
+    expect(skips).toEqual(['persona_flagged', 'persona_flagged', 'persona_flagged']);
+    expect(personaAllowedSpy.mock.calls.map((c) => [c[1], c[2]])).toEqual([
+      ['worldlink', { notify: true }],
+      ['worldlink', { notify: false }],
+      ['worldlink', { notify: false }],
+    ]);
+    expect(createSpy).not.toHaveBeenCalled();
   });
 
   it('no line (and no model call) while she has no room: a game surface, or none at all', async () => {
