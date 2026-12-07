@@ -455,6 +455,18 @@ export interface BotSupervisorOptions {
    */
   emitHardStop: (info: CreditsHardStopEvent, ctx?: CreditWallContext) => void;
   /**
+   * 261207 (T643a) persona moderation: may this character use Sei cloud?
+   * Consulted next to cloudOverLimit before forking a CLOUD bot; false =
+   * refused (the popup was already raised). Fails open. Wired to
+   * cloud/personaModeration.personaCloudAllowed; optional for tests.
+   */
+  personaAllowed?: (characterId: string) => Promise<boolean>;
+  /**
+   * 261207 (T643a): the proxy refused a live bot's persona (lifecycle error
+   * CLOUD_PERSONA_FLAGGED). Records the verdict and raises the popup.
+   */
+  onPersonaFlagged?: (characterId: string, reason: string | null) => void;
+  /**
    * Voice calls (260705): is a voice call currently open for this character?
    * Read on summon-ready so a bot that spawns MID-call (the launch()-from-a-
    * call handoff) immediately gets {type:'voice-call', active:true} — without
@@ -1147,6 +1159,13 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         opts.emitHardStop({ reason: 'depleted' }, { surface: 'game', trigger: 'summon_gate', game });
         sendStatus({ kind: 'idle', characterId });
         throw new Error('CLOUD_CREDITS_DEPLETED');
+      }
+      // 261207 (T643a): a character whose persona is flagged never plays on
+      // Sei cloud. personaAllowed raised the popup; nothing is forked.
+      if (opts.personaAllowed && !(await opts.personaAllowed(characterId))) {
+        logger.warn('[sei/sup] summon blocked: persona flagged on cloud, not forking the bot');
+        sendStatus({ kind: 'idle', characterId });
+        throw new Error('CLOUD_PERSONA_FLAGGED');
       }
     } else {
       // 260703 hard guard: local (BYOK) mode must NEVER fall back to the cloud
@@ -1902,6 +1921,16 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         // no-ops if the bot already exited (session gone). Fire-and-forget.
         void _stop(characterId, STOP_TIMEOUT_MS);
       }
+      // 261207 (T643a): the proxy refused this bot's persona. The bot latched
+      // and leaves on its own; record the verdict, raise the popup, and drive
+      // the same authoritative drain as the credits path.
+      if (data.type === 'error' && data.error === 'CLOUD_PERSONA_FLAGGED') {
+        logger.warn('[sei/sup] proxy refused the persona mid-session, stopping the bot');
+        try {
+          opts.onPersonaFlagged?.(characterId, typeof data.message === 'string' ? data.message : null);
+        } catch { /* best-effort */ }
+        void _stop(characterId, STOP_TIMEOUT_MS, 'persona_flagged');
+      }
       // A 429 arrived MID-SESSION and the bot latched, leaving the world quietly
       // (no in-game chat). 260724: the daily-dollar spend bucket is gone, so
       // this now only fires for the proxy's IP / abuse gates. Raise the popup;
@@ -2628,6 +2657,8 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
             'LAN_NOT_OPEN: refused before fork, no open LAN world was detected at summon time.',
           CLOUD_CREDITS_DEPLETED:
             'CLOUD_CREDITS_DEPLETED: refused before fork, the cloud credit balance is below the playable minimum.',
+          CLOUD_PERSONA_FLAGGED:
+            'CLOUD_PERSONA_FLAGGED: refused before fork, the character persona is flagged for Sei cloud.',
           DAILY_LIMIT_REACHED:
             'DAILY_LIMIT_REACHED: refused before fork, the daily play limit window is still active.',
           PREFERRED_NAME_MISSING:

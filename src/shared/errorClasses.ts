@@ -41,6 +41,9 @@ export type ErrorClass =
   | 'SKIN_SERVER_PORT_TAKEN'
   | 'WIZARD_PERMISSION_DENIED'
   | 'CLOUD_CREDITS_DEPLETED'
+  // 261207 (T643a): the character's persona was flagged by persona
+  // moderation, so Sei cloud is not available for it (shared/personaModeration.ts).
+  | 'CLOUD_PERSONA_FLAGGED'
   | 'DAILY_LIMIT_REACHED'
   // 260828: summon pre-gate refusal when onboarding never captured a name.
   // Previously mislabeled as BOT_CRASH in the BotStatus while the throw already
@@ -139,6 +142,7 @@ export const ALL_ERROR_CLASSES: readonly ErrorClass[] = Object.freeze([
   'SKIN_SERVER_PORT_TAKEN',
   'WIZARD_PERMISSION_DENIED',
   'CLOUD_CREDITS_DEPLETED',
+  'CLOUD_PERSONA_FLAGGED',
   'DAILY_LIMIT_REACHED',
   'PREFERRED_NAME_MISSING',
   'GAME_WORLD_NOT_OPEN',

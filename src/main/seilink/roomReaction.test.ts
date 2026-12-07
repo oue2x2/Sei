@@ -15,7 +15,7 @@ vi.mock('./roomStore', () => ({ getRoomPayload: vi.fn() }));
 import { defaultRoomState, type RoomPresetManifest, type RoomState } from '../../shared/seilinkRoom';
 import { parseRoomManifest, sanitizeRoomState } from '../../shared/seilinkValidate';
 import { __resetUnseenForTest, roomChangeTurnNote, roomChangedNote, roomReactionNote } from './roomChangeNote';
-import { REACT_COOLDOWN_MS, RoomReactions, reactionBlock, type RoomReactionDeps, type RoomReactionReport } from './roomReaction';
+import { REACT_COOLDOWN_MS, RoomReactions, reactionBlock, reactionSkipFor, type RoomReactionDeps, type RoomReactionReport } from './roomReaction';
 import type { LineBudget, PokeOutcome } from './desktopLines';
 import { roomChanges } from '../../shared/seilinkRoomDiff';
 
@@ -232,5 +232,12 @@ describe('room edit reaction (261105, T335)', () => {
       expect(s).not.toMatch(/[–—]/);
       expect(s.length).toBeLessThan(420);
     }
+  });
+});
+
+describe('reactionSkipFor (261207, T643a)', () => {
+  it('a flagged persona is its own reason, not an error or a missing room', () => {
+    expect(reactionSkipFor('persona_flagged')).toBe('persona_flagged');
+    expect(reactionSkipFor('no_room')).toBe('not_live');
   });
 });

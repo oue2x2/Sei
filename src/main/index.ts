@@ -1595,6 +1595,21 @@ async function bootstrap(): Promise<void> {
       }
     },
     emitHardStop: emitCreditsHardStop,
+    // 261207 (T643a) persona moderation: a flagged character never forks a
+    // cloud bot, and a proxy refusal mid-session raises the same popup.
+    personaAllowed: async (id) => {
+      try {
+        const { personaCloudAllowed } = await import('./cloud/personaModeration');
+        return await personaCloudAllowed(id, 'game');
+      } catch {
+        return true;
+      }
+    },
+    onPersonaFlagged: (id, reason) => {
+      void import('./cloud/personaModeration')
+        .then((m) => m.notePersonaFlaggedByProxy(id, { reason }, 'game'))
+        .catch(() => {});
+    },
     // Voice calls (260705): lets summon-ready re-apply an open call to a bot
     // that spawned mid-call (launch()-from-a-call handoff).
     isVoiceCallActive: isCallActive,
@@ -1922,6 +1937,9 @@ async function bootstrap(): Promise<void> {
     notifyLaunchFailed: (id, reason) => {
       // 260926: a stop cancelled the join. The player did that on purpose.
       if (reason.startsWith(SUMMON_CANCELLED)) return;
+      // 261207 (T643a): a flagged persona gets no cloud turn at all; the
+      // persona popup already explained it.
+      if (reason.startsWith('CLOUD_PERSONA_FLAGGED')) return;
       void (async () => {
         try {
           const { sendLaunchFailedTurn } = await import('./chat/chatService');

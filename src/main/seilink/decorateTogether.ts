@@ -72,7 +72,7 @@ export interface TogetherLiveDeps {
 /** A budget refusal or a failed turn as a live-line skip. */
 export function liveSkipFor(outcome: PokeOutcome): LiveSkip {
   const r = reactionSkipFor(outcome);
-  if (r === 'budget' || r === 'silence' || r === 'busy' || r === 'in_game') return r;
+  if (r === 'budget' || r === 'silence' || r === 'busy' || r === 'in_game' || r === 'persona_flagged') return r;
   if (r === 'not_live') return 'not_resident';
   return 'error';
 }
