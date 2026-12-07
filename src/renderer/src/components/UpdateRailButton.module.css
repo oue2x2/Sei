@@ -1,7 +1,14 @@
 /* UpdateRailButton: full-bleed "Update Sei" block at the foot of the rail
- * (261023). Colors come from theme tokens only: a --green to --accent-strong
- * sweep with --accent-text on top, so every theme gets its own pairing.
- * Sharp corners like every other control (D-28). */
+ * (261023). Colors come from theme tokens only, so every theme gets its own
+ * pairing. Sharp corners like every other control (D-28).
+ *
+ * 261207: silver into Sei blue (was --green into --accent-strong, which read
+ * as Telegram's update bar). A static gradient: a cool silver highlight in
+ * the top corner that has turned into the theme's accent by the icon (Sei
+ * blue in ice and midnight; acorn and mint keep their own accent), so the
+ * --accent-text label and icon always sit on the accent end. Silver is the
+ * theme's cool grey lifted toward its lightest foreground (no silver token
+ * exists); per-theme stops below. */
 
 .update {
   position: relative;
@@ -19,7 +26,10 @@
   gap: var(--space-xs);
   border: none;
   border-radius: var(--radius);
-  background: linear-gradient(160deg, var(--green), var(--accent-strong));
+  --update-silver: color-mix(in srgb, var(--muted-2) 45%, var(--art-fg));
+  --update-blue: var(--accent-strong);
+  --update-deep: color-mix(in srgb, var(--accent-strong) 80%, var(--text));
+  background: linear-gradient(160deg, var(--update-silver) 0%, var(--update-blue) 36%, var(--update-deep) 100%);
   color: var(--accent-text);
   font-family: var(--sans);
   cursor: pointer;
@@ -28,10 +38,27 @@
   transition: filter 0.2s ease;
 }
 
-/* Mint's rail is itself green, so the default sweep would sit green on green.
- * Deepen the far end toward the theme's own text color for separation. */
+/* Midnight: dark --accent-text on a light blue. Its --muted-2 is a dark warm
+ * grey, so the silver is the light text cooled with the accent, and the far
+ * end settles on --accent (the deeper of its two blues). */
+:root[data-theme='midnight'] .update {
+  --update-silver: color-mix(in srgb, var(--accent) 18%, var(--text));
+  --update-blue: var(--accent-strong);
+  --update-deep: var(--accent);
+}
+
+/* Acorn's --accent-strong is a lighter brown than ice's blue; a touch of its
+ * text color keeps the white label above 4.5:1 under the hover brighten. */
+:root[data-theme='acorn'] .update {
+  --update-blue: color-mix(in srgb, var(--accent-strong) 90%, var(--text));
+}
+
+/* Mint's rail is itself green, so the default would sit green on green.
+ * Deepen the blue end toward the theme's own text color for separation (and
+ * so the white label keeps its contrast on the lighter mint accent). */
 :root[data-theme='mint'] .update {
-  background: linear-gradient(160deg, var(--green), color-mix(in srgb, var(--accent-strong) 55%, var(--text)));
+  --update-blue: color-mix(in srgb, var(--accent-strong) 70%, var(--text));
+  --update-deep: color-mix(in srgb, var(--accent-strong) 55%, var(--text));
 }
 
 /* A slow sheen every few seconds: enough motion to be noticed at the edge of
