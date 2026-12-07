@@ -36,6 +36,15 @@ const OTHERS_ON_OWNER_RADIUS = 5
 // dozens, and two "closing" at once would wake her every few seconds to start
 // a fight nobody was in).
 const NO_THREAT_WATCH = NO_AUTO_ENGAGE
+// 261207 (quality pass 77): except a creeper walking at the player. It is the
+// one mob that kills them in one go, and it never hits first, so the defend
+// turn (which waits for a hit) never comes. In the 12-07 scorecard
+// combat_night-01 one crossed 20 blocks to the player while she fought
+// zombies, and blew up both of them; nothing told her it was coming. It is
+// watched from farther out, at any health, and during her own fight with
+// other mobs; the turn decides (attackEntity fights it hit-and-back, or she
+// warns them to back off).
+const CREEPER_THREAT_RADIUS = 16
 
 function resolveAttacker(bot, source) {
   // Trust an identified source first — including players. The previous
@@ -270,21 +279,25 @@ export function startCombat(bot, config) {
     if (!owner?.position || !me?.position) { lastOwnerDist.clear(); return }
     const seen = new Set()
     const closing = []
-    for (const { entity: e, distance: dOwner } of hostilesNear(owner, ownerThreatRadius)) {
-      if (NO_THREAT_WATCH.has(e.name)) continue
+    const creepers = []
+    for (const { entity: e, distance: dOwner } of hostilesNear(owner, Math.max(ownerThreatRadius, CREEPER_THREAT_RADIUS))) {
+      const creeper = e.name === 'creeper'
+      if (!creeper && (NO_THREAT_WATCH.has(e.name) || dOwner > ownerThreatRadius)) continue
       let dMe
       try { dMe = e.position.distanceTo(me.position) } catch { continue }
-      if (!Number.isFinite(dMe) || dMe > defendRadius + ownerThreatRadius) continue
+      if (!Number.isFinite(dMe) || dMe > defendRadius + Math.max(ownerThreatRadius, CREEPER_THREAT_RADIUS)) continue
       seen.add(e.id)
       const prev = lastOwnerDist.get(e.id)
       lastOwnerDist.set(e.id, dOwner)
-      if (prev != null && prev - dOwner >= THREAT_CLOSING_MIN) closing.push({ e, dOwner, dMe })
+      if (prev != null && prev - dOwner >= THREAT_CLOSING_MIN) (creeper ? creepers : closing).push({ e, dOwner, dMe })
     }
     for (const id of [...lastOwnerDist.keys()]) if (!seen.has(id)) lastOwnerDist.delete(id)
-    if (closing.length === 0) return
-    if (_target || bot._seiOffensiveTarget != null) return
+    if (closing.length === 0 && creepers.length === 0) return
     if (bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat) return
     let hp = null
+    if (creepers.length && announceCreeper(owner, creepers)) return
+    if (closing.length === 0) return
+    if (_target || bot._seiOffensiveTarget != null) return
     try { hp = ownerHealth(bot.registry, owner) } catch { hp = null }
     const hurt = hp != null && hp <= ownerThreatHp
     if (!hurt && closing.length < 2) return
@@ -309,6 +322,37 @@ export function startCombat(bot, config) {
       engaged: false,
     })
   }
+  // A creeper closing on the owner (see CREEPER_THREAT_RADIUS). True when the
+  // event went out. Not for the creeper her own attack is on (her hit turns
+  // cover it), once per creeper per THREAT_REPEAT_MS. A creeper she hit
+  // earlier counts again once that fight is over: hit-and-back leaves it
+  // alive, and it goes on to the player.
+  function announceCreeper(owner, creepers) {
+    const now = Date.now()
+    const mine = bot._seiOffensiveTarget ?? _target?.id ?? null
+    const live = creepers.filter((c) => c.e.id !== mine)
+    if (!live.length) return false
+    live.sort((a, b) => a.dOwner - b.dOwner)
+    const fresh = live.find((c) => now - (threatAnnouncedAt.get(c.e.id) ?? 0) >= THREAT_REPEAT_MS)
+    if (!fresh) return false
+    for (const c of live) threatAnnouncedAt.set(c.e.id, now)
+    let hp = null
+    try { hp = ownerHealth(bot.registry, owner) } catch { hp = null }
+    bot.emit('sei:owner_attacked', {
+      attacker: fresh.e,
+      attackerLabel: 'creeper',
+      attackerKind: 'defend',
+      threat: true,
+      ownerLabel: config?.player_display_name || owner?.username || 'the player',
+      distance: Math.round(fresh.dMe),
+      ownerDistance: Math.round(fresh.dOwner),
+      ownerHp: hp,
+      count: live.length,
+      engaged: false,
+    })
+    return true
+  }
+
   if (defendOwner && ownerThreatRadius > 0) {
     const threatTimer = setInterval(() => {
       try { watchOwnerThreats() } catch (_) {}
