@@ -37,6 +37,68 @@ export const REDIRECT_BOOT_GRACE_MS = 3 * 60 * 1000;
 /** Free disk the install needs beyond twice the Setup size (download + extracted app). */
 export const MIGRATION_DISK_MARGIN_BYTES = 1536 * 1024 * 1024;
 
+/*
+ * When the NSIS copy starts (261207). Until 0.7.2 it waited 2 minutes after
+ * the window, and installs whose sessions are shorter never migrated (field
+ * data: one install had 5 sessions of 6 to 41 s and never started). Now:
+ *
+ *   - the download (network only, streamed to %TEMP%, resumed across
+ *     launches) starts 25 s after the window is up. By then the window has
+ *     painted, the renderer has mounted, and the updater backend and its
+ *     startup check (renderer ready + 3 s, updaterDefer.ts) have run, so the
+ *     download does not compete with the launch itself;
+ *   - Setup (disk heavy: it unpacks the whole app, at below-normal CPU
+ *     priority) starts no earlier than 45 s after the window, so a Setup kept
+ *     from an earlier session does not land in the first minute either;
+ *   - the first launch of a fresh install keeps the old 2 minutes: onboarding
+ *     owns those, and a new user's bandwidth goes to it first.
+ */
+/** Download start after the window is up, normal launch. */
+export const MIGRATION_DOWNLOAD_DELAY_MS = 25 * 1000;
+/** Download start on the first launch of a fresh install. */
+export const MIGRATION_FIRST_LAUNCH_DELAY_MS = 2 * 60 * 1000;
+/** Setup never starts earlier than this after the window is up. */
+export const MIGRATION_SETUP_MIN_UPTIME_MS = 45 * 1000;
+
+export function migrationStartDelay(firstLaunch: boolean): number {
+  return firstLaunch ? MIGRATION_FIRST_LAUNCH_DELAY_MS : MIGRATION_DOWNLOAD_DELAY_MS;
+}
+
+/**
+ * Setups cut short by Sei's own quit that are not counted as attempts, per
+ * epoch. More than that and they count again, so an install whose Setup can
+ * never finish still stops after MAX_INSTALL_ATTEMPTS.
+ */
+export const MAX_REFUNDED_INTERRUPTS = 5;
+
+/**
+ * The state to write when Sei quits while its Setup runs (Windows ends the
+ * Setup with Sei: Node puts its children in a kill-on-close job). Not a
+ * failed install, so the attempt is given back (up to MAX_REFUNDED_INTERRUPTS
+ * per epoch); the next launch starts Setup again from the kept download.
+ */
+export function interruptedSetupState(s: MigrationState): MigrationState {
+  const interrupts = (s.interrupts ?? 0) + 1;
+  return {
+    ...s,
+    phase: 'failed',
+    pid: undefined,
+    interrupts,
+    attempts: interrupts <= MAX_REFUNDED_INTERRUPTS ? Math.max(0, s.attempts - 1) : s.attempts,
+    error: 'interrupted: Sei quit during Setup',
+  };
+}
+
+/** The download folder for one Setup (%TEMP%\sei-migration-<sha>), kept across launches until Setup ran. */
+export function migrationTempName(m: SetupManifest): string {
+  return `sei-migration-${m.sha256.slice(0, 16)}`;
+}
+
+/** A folder the migration made in %TEMP% (this naming, or the random hex one before 0.7.2). */
+export function isMigrationTempName(name: string): boolean {
+  return /^sei-migration-[0-9a-f]{8,64}$/.test(name);
+}
+
 export type MigrationPhase = 'installing' | 'installed' | 'failed' | 'done';
 
 export interface MigrationState {
@@ -51,6 +113,11 @@ export interface MigrationState {
   /** migration.<channel>.json epoch the attempts count against. */
   epoch?: number;
   attempts: number;
+  /**
+   * Setups this epoch that Sei's own quit cut short (interruptedSetupState).
+   * The first MAX_REFUNDED_INTERRUPTS of them do not count as attempts.
+   */
+  interrupts?: number;
   cleanupAttempts: number;
   /** When an NSIS launch last handed off to the Velopack copy. */
   redirectAt?: number;
@@ -81,6 +148,7 @@ export function parseMigrationState(json: unknown): MigrationState | null {
     pid: num(s.pid),
     epoch: num(s.epoch),
     attempts: num(s.attempts) ?? 0,
+    interrupts: num(s.interrupts),
     cleanupAttempts: num(s.cleanupAttempts) ?? 0,
     redirectAt: num(s.redirectAt),
     velopackSeenAt: num(s.velopackSeenAt),
@@ -336,6 +404,95 @@ export function installDecision(i: {
   const prior = s && s.epoch === i.rule.epoch ? s.attempts : 0;
   if (prior >= MAX_INSTALL_ATTEMPTS) return { ok: false, reason: 'gave-up' };
   return { ok: true, attempt: prior + 1, epoch: i.rule.epoch };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Why a migration did not start (velopack_migration phase skipped, 261207)   */
+/* -------------------------------------------------------------------------- */
+
+export type MigrationSkipReason =
+  /** migration.<channel>.json is missing (404): the migration is off for this channel. */
+  | 'no_rule'
+  /** The rule could not be read (network, 5xx, not a rule). */
+  | 'rule_unreadable'
+  /** The rule says percent 0. */
+  | 'disabled'
+  /** The rule's percent does not reach this install's bucket. */
+  | 'not_in_bucket'
+  /** setup.<channel>.json missing or not a manifest. */
+  | 'no_setup'
+  /** The Setup is older than the running NSIS build (it would be a downgrade). */
+  | 'setup_older_than_running'
+  /** An NSIS update is downloaded and applies on quit; the next launch migrates. */
+  | 'update_pending'
+  /** This NSIS copy's state says it already migrated. */
+  | 'already_migrated'
+  /** MAX_INSTALL_ATTEMPTS used this epoch (or the hand-off failed, or the NSIS copy is newer). */
+  | 'retries_exhausted'
+  /** Another live Sei process is running Setup. */
+  | 'in_progress'
+  /** Not enough free disk for the download and the install. */
+  | 'low_disk';
+
+export type InstallSkip = Extract<InstallDecision, { ok: false }>['reason'];
+
+/**
+ * The reported reason for an install decision that said no. `ruleStatus` is
+ * the HTTP status of migration.<channel>.json, 0 when the fetch failed.
+ */
+export function migrationSkipReason(reason: InstallSkip, ruleStatus: number, rule: MigrationRule | null): MigrationSkipReason {
+  switch (reason) {
+    case 'disabled':
+      if (ruleStatus === 404) return 'no_rule';
+      if (!rule) return 'rule_unreadable';
+      return 'disabled';
+    case 'held':
+      return 'not_in_bucket';
+    case 'no-setup':
+      return 'no_setup';
+    case 'setup-older':
+      return 'setup_older_than_running';
+    case 'update-pending':
+      return 'update_pending';
+    case 'already':
+      return 'already_migrated';
+    case 'gave-up':
+      return 'retries_exhausted';
+    case 'in-progress':
+      return 'in_progress';
+  }
+}
+
+/**
+ * A closed class for the last error in the state (velopack_migration skipped
+ * with reason retries_exhausted): why this install stopped trying. The text
+ * itself never leaves the machine.
+ */
+export function migrationErrorClass(error: string | undefined): string | undefined {
+  if (!error) return undefined;
+  if (/is newer than velopack/.test(error)) return 'nsis_newer';
+  if (/velopack copy did not start/.test(error)) return 'redirect_failed';
+  if (/^interrupted/.test(error)) return 'interrupted';
+  if (/^download/.test(error)) return 'download';
+  if (/^setup signature/.test(error)) return 'signature';
+  if (/^setup timed out/.test(error)) return 'setup_timeout';
+  if (/^setup exit/.test(error)) return 'setup_exit';
+  if (/^setup/.test(error)) return 'setup_start';
+  return 'other';
+}
+
+/**
+ * velopack_migration skipped is sent at most once per epoch and reason per
+ * install. `keys` is what was sent before (the report file), `key` this one;
+ * returns whether to send it and the keys to keep (the newest 32).
+ */
+export function claimSkipReport(keys: readonly string[], key: string): { send: boolean; keys: string[] } {
+  if (keys.includes(key)) return { send: false, keys: [...keys] };
+  return { send: true, keys: [...keys, key].slice(-32) };
+}
+
+export function skipReportKey(epoch: number | undefined, reason: MigrationSkipReason): string {
+  return `${epoch ?? 'none'}:${reason}`;
 }
 
 export type EarlyBootAction =

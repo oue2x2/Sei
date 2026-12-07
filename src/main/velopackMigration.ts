@@ -14,7 +14,7 @@
  * SEI_MIGRATION_FEED / SEI_MIGRATION_DELAY_MS / SEI_MIGRATION_CI_ACTION.
  */
 import { app, net, shell } from 'electron';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   copyFileSync,
@@ -26,7 +26,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ciMark, pidAlive, userDataInstallId, velopackInstalled, velopackLog } from './velopackBoot';
@@ -41,8 +41,17 @@ import { downloadSetup as download, freeBytes, setupUnchanged } from './velopack
 import { waitForExit } from './winPowerShell';
 import {
   MAX_INSTALL_ATTEMPTS,
+  MIGRATION_SETUP_MIN_UPTIME_MS,
   MIGRATION_STATE_FILE,
+  claimSkipReport,
   cleanupDecision,
+  interruptedSetupState,
+  isMigrationTempName,
+  migrationErrorClass,
+  migrationSkipReason,
+  migrationStartDelay,
+  migrationTempName,
+  skipReportKey,
   earlyBootAction,
   enoughDiskForMigration,
   installDecision,
@@ -62,6 +71,7 @@ import {
   velopackRedirectTarget,
   velopackRootFor,
   type MigrationRule,
+  type MigrationSkipReason,
   type MigrationState,
   type NsisInstall,
   type SetupManifest,
@@ -70,8 +80,8 @@ import {
 
 const DEFAULT_FEED = 'https://dl.sei.gg/velopack';
 const GITHUB_REPO = 'https://github.com/sei-studio/sei';
-/** The NSIS copy waits this long after launch before it looks at the feed. */
-const START_DELAY_MS = 2 * 60 * 1000;
+/** Which reasons for not migrating were reported (velopack_migration skipped), per epoch. */
+const SKIP_REPORT_FILE = 'velopack-migration-reports.json';
 /** The Velopack copy waits this long before it removes the NSIS copy. */
 const CLEANUP_DELAY_MS = 30 * 1000;
 const SETUP_TIMEOUT_MS = 10 * 60 * 1000;
@@ -391,6 +401,8 @@ async function fetchJson(url: string): Promise<{ status: number; json: unknown }
 export interface MigrationDeps {
   /** An electron-updater (NSIS) update is downloaded and waiting. */
   isUpdateReady: () => boolean;
+  /** The first launch of a fresh install (firstLaunch.ts 'fresh'): the migration waits longer. */
+  firstLaunch?: boolean;
   /** Stop electron-updater and make the restart button start the Velopack copy. */
   handOff: (restart: () => void, version: string) => void;
 }
@@ -410,7 +422,13 @@ function restartIntoVelopack(): void {
   app.quit();
 }
 
-async function readRules(): Promise<{ rule: MigrationRule | null; manifest: SetupManifest | null; channel: string }> {
+async function readRules(): Promise<{
+  rule: MigrationRule | null;
+  /** HTTP status of migration.<channel>.json, 0 when the fetch failed. */
+  ruleStatus: number;
+  manifest: SetupManifest | null;
+  channel: string;
+}> {
   let beta = false;
   try {
     const { loadConfig } = await import('./configStore');
@@ -420,11 +438,23 @@ async function readRules(): Promise<{ rule: MigrationRule | null; manifest: Setu
   }
   const channel = beta ? 'beta' : 'win';
   const base = feedBase();
-  const r = await fetchJson(`${base}/migration.${channel}.json`);
+  let r: { status: number; json: unknown };
+  try {
+    r = await fetchJson(`${base}/migration.${channel}.json`);
+  } catch (err) {
+    log(`rule unreadable: ${(err as Error).message}`);
+    r = { status: 0, json: null };
+  }
   const rule = r.status === 200 ? parseMigrationRule(r.json) : null;
-  if (!rule || rule.percent <= 0) return { rule, manifest: null, channel };
-  const s = await fetchJson(`${base}/setup.${channel}.json`);
-  return { rule, manifest: s.status === 200 ? parseSetupManifest(s.json) : null, channel };
+  if (!rule || rule.percent <= 0) return { rule, ruleStatus: r.status, manifest: null, channel };
+  let s: { status: number; json: unknown };
+  try {
+    s = await fetchJson(`${base}/setup.${channel}.json`);
+  } catch (err) {
+    log(`setup manifest unreadable: ${(err as Error).message}`);
+    s = { status: 0, json: null };
+  }
+  return { rule, ruleStatus: r.status, manifest: s.status === 200 ? parseSetupManifest(s.json) : null, channel };
 }
 
 /**
@@ -442,8 +472,99 @@ async function removeTemp(dir: string): Promise<void> {
   }
 }
 
+/* Reasons a migration did not start, sent once per epoch and reason (261207). */
+
+function readSkipKeys(): string[] {
+  try {
+    const keys = (JSON.parse(readFileSync(path.join(app.getPath('userData'), SKIP_REPORT_FILE), 'utf8')) as { keys?: unknown }).keys;
+    return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function reportSkip(
+  reason: MigrationSkipReason,
+  ctx: { channel: string; rule: MigrationRule | null; state: MigrationState | null },
+): void {
+  log(`not migrating: ${reason}`);
+  const epoch = ctx.rule?.epoch;
+  const claim = claimSkipReport(readSkipKeys(), skipReportKey(epoch, reason));
+  if (!claim.send) return;
+  try {
+    const file = path.join(app.getPath('userData'), SKIP_REPORT_FILE);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ keys: claim.keys }));
+  } catch (err) {
+    // Unwritten, the same reason may be sent again next launch: still bounded by launches.
+    log(`skip report write failed: ${(err as Error).message}`);
+  }
+  void capture('velopack_migration', {
+    phase: 'skipped',
+    reason,
+    channel: ctx.channel,
+    epoch,
+    percent: ctx.rule?.percent,
+    attempts: ctx.state?.attempts ?? 0,
+    last_error: reason === 'retries_exhausted' ? migrationErrorClass(ctx.state?.error) : undefined,
+  });
+}
+
+/**
+ * Removes the migration's %TEMP% folders except `keep`: downloads of an older
+ * Setup, and (before 0.7.2) the random-named folders of attempts that Sei's
+ * quit cut short, which nothing ever removed.
+ */
+async function sweepTemp(keep: string | null): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(app.getPath('temp'));
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    if (n === keep || !isMigrationTempName(n)) continue;
+    await removeTemp(path.join(app.getPath('temp'), n));
+  }
+}
+
+/** When Setup may start at the earliest (set by scheduleVelopackMigration; 0 = at once). */
+let setupNotBefore = 0;
+/** The Setup this process is running (or starting), for the quit hook. */
+let setupChild: ChildProcess | null = null;
+let inSetup = false;
+let quitHooked = false;
+
+/**
+ * Sei quitting while its Setup runs ends the Setup too (Node's kill-on-close
+ * job). Record that as an interruption, not a failed attempt, so short
+ * sessions do not use up the epoch's tries (interruptedSetupState). 'quit',
+ * not 'will-quit': Sei's before-quit chain ends in app.exit(0), which skips
+ * will-quit (velopackUpdater.ts).
+ */
+function hookQuit(): void {
+  if (quitHooked) return;
+  quitHooked = true;
+  app.on('quit', () => {
+    if (!inSetup) return;
+    const child = setupChild;
+    inSetup = false;
+    setupChild = null;
+    const s = readMigrationState();
+    if (!s || s.phase !== 'installing' || s.pid !== process.pid) return;
+    try {
+      if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    } catch {
+      /* gone */
+    }
+    writeState(interruptedSetupState(s));
+    log('Sei quit while Setup was running; the next launch runs it again');
+    ciMark('migration-interrupted', { attempts: s.attempts, interrupts: (s.interrupts ?? 0) + 1 });
+  });
+}
+
 async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<void> {
-  const { rule, manifest, channel } = await readRules();
+  const { rule, ruleStatus, manifest, channel } = await readRules();
   const prior = readMigrationState();
   const installId = userDataInstallId();
   const decision = installDecision({
@@ -456,8 +577,14 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     installingElsewhere: !!prior?.pid && prior.pid !== process.pid && pidAlive(prior.pid),
   });
   ciMark('migration-check', { decision, channel });
+  // A rule that could not be read says nothing: leave any download in place.
+  // So does a Setup that runs elsewhere or an NSIS update waiting to land.
+  if (ruleStatus === 404 || rule) {
+    const keepDownload = decision.ok || decision.reason === 'in-progress' || decision.reason === 'update-pending';
+    await sweepTemp(keepDownload && manifest ? migrationTempName(manifest) : null);
+  }
   if (!decision.ok) {
-    log(`not migrating: ${decision.reason}`);
+    reportSkip(migrationSkipReason(decision.reason, ruleStatus, rule), { channel, rule, state: prior });
     return;
   }
   const m = manifest!;
@@ -467,11 +594,13 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
   const t0 = Date.now();
   let stage: 'download' | 'signature' | 'setup' = 'download';
   let downloadMs: number | undefined;
-  const tmp = path.join(app.getPath('temp'), `sei-migration-${randomBytes(4).toString('hex')}`);
+  // One folder per Setup, kept across launches: a download cut short resumes,
+  // and a Setup downloaded in an earlier session is used as it is (261207).
+  const tmp = path.join(app.getPath('temp'), migrationTempName(m));
   mkdirSync(tmp, { recursive: true });
   if (!enoughDiskForMigration(freeBytes(tmp), m.size) || !enoughDiskForMigration(freeBytes(local), m.size)) {
-    log('not migrating: low disk');
     ciMark('migration-check', { decision: { ok: false, reason: 'low-disk' } });
+    reportSkip('low_disk', { channel, rule, state: prior });
     await removeTemp(tmp);
     return;
   }
@@ -484,6 +613,7 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     pid: process.pid,
     epoch: decision.epoch,
     attempts: decision.attempt,
+    interrupts: prior?.epoch === decision.epoch ? prior.interrupts : undefined,
     cleanupAttempts: 0,
     at: Date.now(),
   };
@@ -506,21 +636,34 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
   // The Setup's process name is what CI's kill test looks for.
   const setup = path.join(tmp, 'sei-velopack-setup.exe');
   let fetched = false;
-  for (const url of setupUrls(m, feedBase(), GITHUB_REPO)) {
-    try {
-      await download(url, setup, m);
-      fetched = true;
-      break;
-    } catch (err) {
-      log(`download from ${url} failed: ${(err as Error).message}`);
+  let resumedBytes = 0;
+  // A Setup an earlier session downloaded in full: same bytes, no download.
+  let cached = false;
+  if (existsSync(setup)) {
+    cached = (await setupUnchanged(setup, m)) === null;
+    if (!cached) rmSync(setup, { force: true });
+  }
+  if (cached) {
+    fetched = true;
+    log('using the Setup downloaded earlier');
+  } else {
+    for (const url of setupUrls(m, feedBase(), GITHUB_REPO)) {
+      try {
+        resumedBytes = (await download(url, setup, m, undefined, { resume: true })).resumedBytes;
+        fetched = true;
+        break;
+      } catch (err) {
+        log(`download from ${url} failed: ${(err as Error).message}`);
+      }
     }
   }
   if (!fetched) {
+    // The partial file stays: the next attempt continues it.
     fail('download failed');
-    await removeTemp(tmp);
     return;
   }
   downloadMs = Date.now() - t0;
+  ciMark('migration-downloaded', { cached, resumedBytes, ms: downloadMs });
   stage = 'signature';
   // The sha256 above comes from the same bucket as the Setup, so it only
   // proves the download matches the bucket. Windows has to vouch for the
@@ -534,7 +677,16 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
   }
   if ('skipped' in sig) log('signature check off: this build is unsigned');
 
+  // Setup is the heavy part (it unpacks the whole app): not in the first
+  // MIGRATION_SETUP_MIN_UPTIME_MS of the session.
+  const wait = setupNotBefore - Date.now();
+  if (wait > 0) {
+    log(`Setup waits ${Math.round(wait / 1000)} s`);
+    await new Promise((res) => setTimeout(res, wait));
+  }
+  hookQuit();
   writeState(base);
+  inSetup = true;
   stage = 'setup';
   const setupStart = Date.now();
   ciMark('migration-installing', { version: m.version, attempt: decision.attempt });
@@ -551,11 +703,13 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     },
   });
   if (!started.ok) {
+    inSetup = false;
     fail(`setup: ${started.error}`, started.retries);
     await removeTemp(tmp);
     return;
   }
   const child = started.value;
+  setupChild = child;
   const spawnRetries = started.retries;
   try {
     if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -563,6 +717,8 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     /* a normal priority install is fine */
   }
   const r = await waitForExit(child, SETUP_TIMEOUT_MS);
+  if (setupChild === child) setupChild = null;
+  inSetup = false;
   const setupMs = Date.now() - setupStart;
   if (r.code === 0) await new Promise((res) => setTimeout(res, SETUP_APP_START_GRACE_MS));
   await removeTemp(tmp);
@@ -591,6 +747,9 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     total_ms: Date.now() - t0,
     mb: Math.round(m.size / 1e5) / 10,
     spawn_retries: spawnRetries,
+    cached,
+    resumed_mb: resumedBytes > 0 ? Math.round(resumedBytes / 1e5) / 10 : undefined,
+    interrupts: base.interrupts,
   });
   deps.handOff(restartIntoVelopack, m.version);
   if (ci && process.env.SEI_MIGRATION_CI_ACTION === 'restart') restartIntoVelopack();
@@ -705,6 +864,9 @@ export function scheduleVelopackMigration(deps: MigrationDeps): void {
   }
   const nsis = nsisInstallFor(process.execPath, winEnv(), existsSync);
   if (!nsis) return;
+  const startDelay = delay(migrationStartDelay(deps.firstLaunch === true));
+  setupNotBefore = Date.now() + Math.max(startDelay, delay(MIGRATION_SETUP_MIN_UPTIME_MS));
+  log(`starts in ${Math.round(startDelay / 1000)} s`);
   setTimeout(() => {
     if (running) return;
     running = true;
@@ -716,8 +878,13 @@ export function scheduleVelopackMigration(deps: MigrationDeps): void {
       .finally(() => {
         running = false;
       });
-  }, delay(START_DELAY_MS)).unref?.();
+  }, startDelay).unref?.();
 }
 
 /** The NSIS-side install, for velopackMigration.test.ts: scheduleVelopackMigration runs it only in a packaged Windows build. */
 export const installVelopackForTest = installVelopack;
+
+/** velopackMigration.test.ts: when Setup may start (ms epoch). */
+export function setSetupNotBeforeForTest(at: number): void {
+  setupNotBefore = at;
+}

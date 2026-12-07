@@ -96,6 +96,15 @@ Follow the normal release steps in the workspace CLAUDE.md (bump, tag, watch
    `setup.<channel>.json` Setup, check its sha256 AND its signature, install
    it, and hand over. Three failed tries per epoch and an install stops
    trying; `-f epoch=<n+1>` gives them three more.
+   Timing (261207, `velopackMigrationPolicy.ts`): the download starts 25 s
+   after the window is up (2 min on a fresh install's first launch), into
+   `%TEMP%\sei-migration-<sha>`, and a download cut short by a quit resumes
+   (HTTP Range) on the next launch; a Setup downloaded in full is reused.
+   Setup starts no earlier than 45 s after the window, at below-normal
+   priority. Quitting Sei while Setup runs ends Setup with it; that counts as
+   an interruption, not one of the three tries (up to 5 per epoch).
+   Why an install did not migrate: `velopack_migration` phase `skipped`
+   (reason, once per epoch) in analytics.
 
 ## Staged rollout (electron-updater)
 

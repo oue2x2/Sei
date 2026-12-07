@@ -9,6 +9,8 @@
  *   update_downloaded {updater, to, level, download_ms, download_mb?, prepare_ms?}
  *   update_failed     {updater, stage, class}
  *   update_installed  {from, to, via, updater, install_s?, restart_ms?, progress_window?}
+ *   update_check      {updater, channel, result, trigger, version, check_s, check_ms,
+ *                      to?, level?, held_by?, class?}   (once per process, 261207)
  */
 
 /** Which update path a client is on. */
@@ -98,4 +100,77 @@ export function installOutcome(
   if (!(ms > 0) || ms > 30 * 60 * 1000) return null;
   if (timing.fromVersion === currentVersion) return { kind: 'no_effect' };
   return { kind: 'installed', ms: Math.round(ms) };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  update_check (261207): the first check of each process, whatever it found  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * none: up to date (or the feed entry has no installable build). found: a
+ * newer version is offered to this install. held: a newer version exists but
+ * this install does not take it now (Velopack: rollout bucket, unreadable
+ * rollout file, a self-repair holding the updater, a signature rejected
+ * earlier in this run). error: the check failed.
+ */
+export type UpdateCheckResult = 'none' | 'found' | 'held' | 'error';
+export type UpdateCheckTrigger = 'startup' | 'background' | 'manual';
+export type UpdateHeldBy = 'rollout' | 'rollout_unreadable' | 'repair' | 'signature';
+
+const HELD_BY: readonly UpdateHeldBy[] = ['rollout', 'rollout_unreadable', 'repair', 'signature'];
+
+/** The held reason an update-not-available event carries (Velopack adapter), or null. */
+export function heldByFrom(info: unknown): UpdateHeldBy | null {
+  const v = info && typeof info === 'object' ? (info as { heldBy?: unknown }).heldBy : undefined;
+  return HELD_BY.includes(v as UpdateHeldBy) ? (v as UpdateHeldBy) : null;
+}
+
+export interface UpdateCheckOutcome {
+  result: UpdateCheckResult;
+  /** found / held: the version on offer. */
+  to?: string;
+  /** found: optional | mandatory | none (updatePolicy.deriveLevel). */
+  level?: string;
+  heldBy?: UpdateHeldBy;
+  errorClass?: UpdateErrorClass;
+}
+
+/**
+ * Builds `update_check` for the first check of a process that comes to an
+ * end, and nothing after it: a session sends one, so an install that stops
+ * updating still shows what its checks see. A failed check followed by its
+ * mirror retry reports the failure (update_failed has the class too).
+ */
+export class UpdateCheckReporter {
+  private sent = false;
+  private started: { at: number; uptimeS: number; trigger: UpdateCheckTrigger } | null = null;
+
+  /** A check started. `uptimeS` = seconds since the process started. */
+  begin(trigger: UpdateCheckTrigger, now: number, uptimeS: number): void {
+    if (this.sent || this.started) return;
+    this.started = { at: now, uptimeS, trigger };
+  }
+
+  /** The check ended; the event's props, or null when one was already sent (or none began). */
+  finish(
+    outcome: UpdateCheckOutcome,
+    ctx: { updater: UpdaterKind; beta: boolean; version: string; now: number },
+  ): Record<string, unknown> | null {
+    if (this.sent || !this.started) return null;
+    this.sent = true;
+    const props: Record<string, unknown> = {
+      updater: ctx.updater,
+      channel: ctx.beta ? 'beta' : 'stable',
+      result: outcome.result,
+      trigger: this.started.trigger,
+      version: ctx.version,
+      check_s: Math.round(this.started.uptimeS * 10) / 10,
+      check_ms: durationMs(this.started.at, ctx.now),
+    };
+    if (outcome.to) props.to = outcome.to;
+    if (outcome.level) props.level = outcome.level;
+    if (outcome.heldBy) props.held_by = outcome.heldBy;
+    if (outcome.errorClass) props.class = outcome.errorClass;
+    return props;
+  }
 }
