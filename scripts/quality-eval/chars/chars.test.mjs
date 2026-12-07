@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import {
-  seeded, shuffled, temperamentOf, voiceSection, ledgerExclusions, shortlist, spreadPick,
+  seeded, shuffled, temperamentOf, voiceSection, ledgerExclusions, isExcluded, shortlist, spreadPick,
   assignUsernames, fixtureFromRow, writePrivate,
 } from './pick.mjs'
 import { ensureBrief, BRIEF_SYSTEM, briefUserMessage } from './brief.mjs'
@@ -43,6 +43,16 @@ describe('picker', () => {
     ]
     const ex = ledgerExclusions(lines, { freshDays: 14, now })
     expect([...ex].sort()).toEqual(['e1', 't1'])
+  })
+
+  it('a tune record of 8-char short ids excludes the full ids (pass77 reuse bug)', () => {
+    const full = '867a47c9-cc63-4ae2-b624-9a7d08149965'
+    const ex = ledgerExclusions([JSON.stringify({ ts: '2026-12-07T10:32:49Z', purpose: 'tune', ids: ['867a47c9'] })], { freshDays: -1 })
+    expect(isExcluded(ex, full)).toBe(true)
+    expect(isExcluded(ex, '0a42b3a5-08f3-41ad-beb0-b3f144fe733b')).toBe(false)
+    expect(isExcluded(new Set(['86']), full)).toBe(false)
+    const pool = [{ id: full, owner: 'o1', recent: true }, { id: 'ffff0000-1111', owner: 'o2', recent: true }]
+    expect(shortlist(pool, { size: 10, seed: 1, exclude: ex }).map((r) => r.id)).toEqual(['ffff0000-1111'])
   })
 
   it('shortlist skips excluded ids, keeps one per owner, puts recent first', () => {
