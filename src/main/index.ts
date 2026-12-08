@@ -1179,10 +1179,11 @@ async function bootstrap(): Promise<void> {
   // 261201 launch speed: everything from here to createMainWindow is
   // synchronous (no await), so the window is made, and the renderer starts
   // loading, before main's event loop runs anything else queued at ready.
-  // The big one is the system-proxy install (whenReady below): its undici
-  // package import is ~80 ms of synchronous CJS loading here and much more on
+  // The big one was the system-proxy install (whenReady below): its undici
+  // package import was ~80 ms of synchronous CJS loading here and much more on
   // a cold Windows start, and it used to land in the first await of this
-  // block, in front of the window. Keep this block free of awaits.
+  // block, in front of the window (261207, T652: the install no longer loads
+  // undici). Keep this block free of awaits.
   // 0-pre. Install marker (260926). MUST be the first thing bootstrap does:
   //        it tells a fresh install from an existing one by probing for Sei
   //        state under userData, which every later step starts creating. The
@@ -1595,6 +1596,21 @@ async function bootstrap(): Promise<void> {
       }
     },
     emitHardStop: emitCreditsHardStop,
+    // 261207 (T643a) persona moderation: a flagged character never forks a
+    // cloud bot, and a proxy refusal mid-session raises the same popup.
+    personaAllowed: async (id) => {
+      try {
+        const { personaCloudAllowed } = await import('./cloud/personaModeration');
+        return await personaCloudAllowed(id, 'game');
+      } catch {
+        return true;
+      }
+    },
+    onPersonaFlagged: (id, reason) => {
+      void import('./cloud/personaModeration')
+        .then((m) => m.notePersonaFlaggedByProxy(id, { reason }, 'game'))
+        .catch(() => {});
+    },
     // Voice calls (260705): lets summon-ready re-apply an open call to a bot
     // that spawned mid-call (launch()-from-a-call handoff).
     isVoiceCallActive: isCallActive,
@@ -1922,6 +1938,9 @@ async function bootstrap(): Promise<void> {
     notifyLaunchFailed: (id, reason) => {
       // 260926: a stop cancelled the join. The player did that on purpose.
       if (reason.startsWith(SUMMON_CANCELLED)) return;
+      // 261207 (T643a): a flagged persona gets no cloud turn at all; the
+      // persona popup already explained it.
+      if (reason.startsWith('CLOUD_PERSONA_FLAGGED')) return;
       void (async () => {
         try {
           const { sendLaunchFailedTurn } = await import('./chat/chatService');
@@ -2149,7 +2168,15 @@ async function bootstrap(): Promise<void> {
   initNotices({ getMainWindow: () => mainWindow });
   void refreshNotices('startup');
   // 261107: a login launch waits until Sei is opened (the hand-off restarts Sei into a window).
-  afterLoginReveal(() => scheduleVelopackMigration({ isUpdateReady: isUpdateReadyToInstall, handOff: handOffUpdatesToMigration }));
+  // 261207: it starts 25 s after this (2 min on a fresh install's first launch), see velopackMigrationPolicy.ts.
+  afterLoginReveal(() =>
+    scheduleVelopackMigration({
+      isUpdateReady: isUpdateReadyToInstall,
+      handOff: handOffUpdatesToMigration,
+      // Cached by bootstrap's first call: the same answer, no I/O.
+      firstLaunch: noteLaunch(bootPaths.userData(), app.getVersion()) === 'fresh',
+    }),
+  );
 
   // 5d. 261013 (T120): run the "next time" check for sessions the last quit
   //     ended, once auth and the token refresh have settled. Fire and forget;

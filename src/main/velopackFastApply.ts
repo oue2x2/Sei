@@ -356,3 +356,101 @@ export function compareVersions(a: string, b: string): number {
   }
   return 0;
 }
+
+/**
+ * The locator VelopackApp.run() would build for itself (create_config_from_root_dir in
+ * Velopack's locator.rs), as the velopack package's setLocator() takes it.
+ */
+export interface VelopackLocatorConfig {
+  RootAppDir: string;
+  UpdateExePath: string;
+  PackagesDir: string;
+  ManifestPath: string;
+  CurrentBinaryDir: string;
+  IsPortable: boolean;
+}
+
+/** id, version and channel from current\sq.version (the package's nuspec), or null when any is missing. */
+export function parseAppManifest(xml: string | null | undefined): { id: string; version: string; channel: string } | null {
+  if (!xml) return null;
+  const tag = (name: string): string | null => {
+    const all = [...xml.matchAll(new RegExp(`<${name}>([^<]*)</${name}>`, 'g'))];
+    // One of each, plain text: anything else (an entity, a second element) is not a manifest we can judge.
+    if (all.length !== 1) return null;
+    const v = all[0][1].trim();
+    return v && !v.includes('&') ? v : null;
+  };
+  const id = tag('id');
+  const version = tag('version');
+  if (!id || !version) return null;
+  const channel = /<channel>/.test(xml) ? tag('channel') : '';
+  if (channel === null) return null;
+  return { id, version, channel };
+}
+
+export interface QuietRunInput {
+  /** process.execPath. */
+  execPath: string;
+  /** process.argv. */
+  argv: readonly string[];
+  /** Text of <root>\current\sq.version, null when unreadable. */
+  manifestXml: string | null;
+  /** Names in <root>, null when unreadable. */
+  rootEntries: readonly string[] | null;
+  /** Names in <root>\packages, null when unreadable (missing, or a file). */
+  packagesEntries: readonly string[] | null;
+  /** <root>\current\Update.exe exists (Velopack would then take current\ as the root). */
+  currentHasUpdateExe: boolean;
+}
+
+/**
+ * 261206 launch speed (T639): a locator for VelopackApp.run() that leaves out
+ * its package scan when that scan cannot do anything, else null (run() then
+ * locates the install itself, exactly as before).
+ *
+ * On a normal launch run() locates the install, sets the process AUMID, then
+ * opens every *-full.nupkg in packages\ to read the manifest inside (a 200+ MB
+ * zip each; 1.2 s and 3.2 s on field launches, synchronous, before anything
+ * else) only to (a) auto-apply a newer one, which Sei turns off, and (b)
+ * delete full packages that are neither the running version nor a newer
+ * pending one. Hooks (--veloapp-*) run and exit before that, and the
+ * first-run / restarted callbacks only read environment variables.
+ *
+ * When every *-full.nupkg in packages\ is named for the running version
+ * (Setup.exe writes `<id>-<version>-full.nupkg`, a download keeps the feed's
+ * `<id>-<version>-<channel>-full.nupkg`), the scan would find only that package
+ * and delete nothing. Then run() gets the same locator it builds for itself
+ * (create_config_from_root_dir) except that PackagesDir is the install root,
+ * which holds no *-full.nupkg (checked), so the scan finds nothing and costs
+ * nothing. A custom PackagesDir that is not writable makes Velopack fall back
+ * to its own default, so the worst case is the old behaviour.
+ *
+ * Anything unexpected (a hook launch, an unreadable folder or manifest, any
+ * other full package, a layout Velopack would locate differently) returns
+ * null: the full run() as before.
+ */
+export function quietRunLocator(i: QuietRunInput, p: typeof path = path.win32): VelopackLocatorConfig | null {
+  if (i.argv.slice(1).some((a) => a.toLowerCase().startsWith('--veloapp-'))) return null;
+  const paths = velopackPathsFor(i.execPath, p);
+  if (!paths || i.currentHasUpdateExe) return null;
+  const m = parseAppManifest(i.manifestXml);
+  if (!m || !i.rootEntries || !i.packagesEntries) return null;
+  const lower = (s: string): string => s.toLowerCase();
+  const rootNames = i.rootEntries.map(lower);
+  if (!rootNames.includes('update.exe') || !rootNames.includes('current')) return null;
+  const isFull = (n: string): boolean => n.endsWith('-full.nupkg');
+  if (rootNames.some(isFull)) return null;
+  const own = [`${m.id}-${m.version}-full.nupkg`];
+  if (m.channel) own.push(`${m.id}-${m.version}-${m.channel}-full.nupkg`);
+  const ownNames = own.map(lower);
+  if (!i.packagesEntries.map(lower).filter(isFull).every((n) => ownNames.includes(n))) return null;
+  const current = p.join(paths.root, 'current');
+  return {
+    RootAppDir: paths.root,
+    UpdateExePath: paths.updateExe,
+    PackagesDir: paths.root,
+    ManifestPath: p.join(current, 'sq.version'),
+    CurrentBinaryDir: current,
+    IsPortable: rootNames.includes('.portable'),
+  };
+}

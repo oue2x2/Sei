@@ -214,9 +214,27 @@ nothing. `updater` is `nsis` | `velopack` | `squirrel_mac` | `appimage`.
   (NSIS in `windowsUpdateInstall.ts`, Velopack and macOS in
   `restartIntoUpdate`); `restart_ms` = click to the new process starting.
   Only NSIS samples feed the NSIS progress window's estimate.
+- `update_check {updater, channel: stable|beta, result: none|found|held|error,
+  trigger: startup|background|manual, version, check_s, check_ms, to?, level?,
+  held_by?, class?}` (261207): the first check of each process that ends,
+  whatever it saw, so an install that stops updating is visible. `check_s` =
+  seconds from process start to the check. `held` (Velopack only) = a newer
+  version exists but this install does not take it now: `held_by` rollout
+  (bucket), rollout_unreadable (rollout file unreachable or not a rule),
+  repair (a self-repair holds the updater), signature (rejected earlier this
+  run). `found` + `level` optional means a popup the user may ignore; `found`
+  with no `update_downloaded` or `update_failed` later in the session means
+  the download or Velopack stage was still running when Sei quit.
 - `velopack_migration {phase: installed|failed|cleaned, attempt, version,
   download_ms, setup_ms, total_ms, mb, stage (failed: download|signature|
-  setup), error (short, failed only), spawn_retries}` and `velopack_repair
+  setup), error (short, failed only), spawn_retries, cached, resumed_mb,
+  interrupts}`; `phase: skipped {reason, channel, epoch, percent, attempts,
+  last_error}` (261207) once per epoch and reason per install, reason one of
+  no_rule, rule_unreadable, disabled, not_in_bucket, no_setup,
+  setup_older_than_running, update_pending, already_migrated,
+  retries_exhausted (with `last_error`: download, signature, setup_exit,
+  setup_timeout, setup_start, interrupted, nsis_newer, redirect_failed,
+  other), in_progress, low_disk. `velopack_repair
   {phase: triggered|repaired|failed|gave_up|held, ...recover_ms}` cover the
   migration and the self-repair.
 Read them with the `packaged = true` filter; dev launches report too.

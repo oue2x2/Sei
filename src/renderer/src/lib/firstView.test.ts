@@ -87,6 +87,16 @@ describe('renderer boot phases (T627)', () => {
     expect(rendererMarkProps()).toHaveProperty('renderer_ipc_ready_ms');
   });
 
+  it('reads the phases the preload stamps, at their own start times (T651)', () => {
+    performance.mark(rendererMarkName('node_init'), { startTime: 48.4 });
+    performance.mark(rendererMarkName('node_env'), { startTime: 206.6 });
+    performance.mark(rendererMarkName('preload_start'));
+    performance.mark(rendererMarkName('preload_done'));
+    const props = rendererMarkProps();
+    expect(props).toMatchObject({ renderer_node_init_ms: 48, renderer_node_env_ms: 207 });
+    expect(props.renderer_preload_start_ms).toBeLessThanOrEqual(props.renderer_preload_done_ms);
+  });
+
   it('names every phase with a renderer_ prefix that main does not use', () => {
     const keys = RENDERER_PHASES.map(rendererPhaseKey);
     expect(new Set(keys).size).toBe(keys.length);
@@ -95,12 +105,18 @@ describe('renderer boot phases (T627)', () => {
 
   it('reads the HTML and first-paint phases from the browser timing', () => {
     const spy = vi.spyOn(performance, 'getEntriesByType').mockImplementation(((type: string) => {
-      if (type === 'navigation') return [{ responseEnd: 180.4, domInteractive: 441.2 }];
+      if (type === 'navigation') return [{ fetchStart: 9.6, responseStart: 10.2, responseEnd: 180.4, domInteractive: 441.2 }];
       if (type === 'paint') return [{ name: 'first-contentful-paint', startTime: 500 }, { name: 'first-paint', startTime: 496.3 }];
       return [];
     }) as unknown as typeof performance.getEntriesByType);
     try {
-      expect(rendererMarkProps()).toMatchObject({ renderer_html_loaded_ms: 180, renderer_html_parsed_ms: 441, renderer_first_paint_ms: 496 });
+      expect(rendererMarkProps()).toMatchObject({
+        renderer_fetch_start_ms: 10,
+        renderer_response_start_ms: 10,
+        renderer_html_loaded_ms: 180,
+        renderer_html_parsed_ms: 441,
+        renderer_first_paint_ms: 496,
+      });
     } finally {
       spy.mockRestore();
     }

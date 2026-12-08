@@ -2621,4 +2621,17 @@ export const ES: Record<string, string> = {
   "Couldn't finish signing in. Check your connection and try again.": "No se pudo terminar el inicio de sesión. Revisa tu conexión e inténtalo de nuevo.",
   "This sign-in timed out. Enter your email again.": "Este inicio de sesión caducó. Escribe tu correo otra vez.",
   "Sorry, Sei accounts require you to be at least 13 years old. (COPPA compliance.)": "Lo sentimos, las cuentas de Sei requieren tener al menos 13 años. (Cumplimiento de COPPA.)",
+  // 261207 (T643a): persona moderation popup.
+  "Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.": "Nuestro sistema marcó a este personaje como NSFW ({reason}). Por ahora, la nube no estará disponible.",
+  "Our system flagged this character as NSFW. At the moment cloud will not be available.": "Nuestro sistema marcó a este personaje como NSFW. Por ahora, la nube no estará disponible.",
+  "Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.": "Nuestro sistema marcó a {name} como NSFW ({reason}). Por ahora, la nube no estará disponible.",
+  "Our system flagged {name} as NSFW. At the moment cloud will not be available.": "Nuestro sistema marcó a {name} como NSFW. Por ahora, la nube no estará disponible.",
+  "Go back": "Volver",
+  "I understand": "Entendido",
+  "Switch to local mode": "Cambiar al modo local",
+  "sexual content involving minors": "contenido sexual con menores",
+  "non-consensual sexual content": "contenido sexual no consentido",
+  "sexual content involving family members": "contenido sexual con familiares",
+  "explicit sexual content": "contenido sexual explícito",
+  "Cloud is not available for this character.": "La nube no está disponible para este personaje.",
 };

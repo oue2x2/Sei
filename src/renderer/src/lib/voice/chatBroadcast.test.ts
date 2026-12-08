@@ -9,6 +9,7 @@ import {
   createChatBroadcast,
   notifyChatUserSend,
   offerChatLine,
+  readAloudActive,
   registerChatBroadcast,
   ttsErrorClass,
   type BroadcastLine,
@@ -147,7 +148,7 @@ describe('createChatBroadcast', () => {
     b.setEnabled(true);
     b.offer('sui', reply('m1'));
     b.stop('call');
-    spoken[0].done({ ok: false, error: 'VOICE_RATE_LIMITED', provider: 'sei' });
+    spoken[0].done({ ok: false, error: 'VOICE_RATE_LIMITED', provider: 'sei_cloud' });
     expect(onNotice).not.toHaveBeenCalled();
     expect(track).not.toHaveBeenCalled();
   });
@@ -158,10 +159,10 @@ describe('createChatBroadcast', () => {
     b.setEnabled(true);
     b.offer('sui', reply('m1', 'private words'));
     b.offer('sui', reply('m2'));
-    spoken[0].done({ ok: true, provider: 'kokoro' });
+    spoken[0].done({ ok: true, provider: 'local' });
     spoken[1].done({ ok: false, cancelled: true });
     expect(track).toHaveBeenCalledTimes(1);
-    expect(track).toHaveBeenCalledWith('chat_broadcast_spoken', { provider: 'kokoro', ok: true, error_class: null });
+    expect(track).toHaveBeenCalledWith('chat_broadcast_spoken', { provider: 'local', ok: true, error_class: null });
     expect(JSON.stringify(track.mock.calls)).not.toContain('private words');
   });
 
@@ -171,17 +172,38 @@ describe('createChatBroadcast', () => {
     b.setEnabled(true);
     b.offer('sui', reply('m1'));
     b.offer('sui', reply('m2'));
-    spoken[0].done({ ok: false, error: 'VOICE_NO_CREDITS: out', provider: 'sei' });
-    spoken[1].done({ ok: false, error: 'VOICE_NO_CREDITS: out', provider: 'sei' });
+    spoken[0].done({ ok: false, error: 'VOICE_NO_CREDITS: out', provider: 'sei_cloud' });
+    spoken[1].done({ ok: false, error: 'VOICE_NO_CREDITS: out', provider: 'sei_cloud' });
     expect(onNotice).toHaveBeenCalledTimes(1);
-    expect(onNotice).toHaveBeenCalledWith('no_credits', 'VOICE_NO_CREDITS: out', 'sei');
-    expect(track).toHaveBeenCalledWith('chat_broadcast_spoken', { provider: 'sei', ok: false, error_class: 'no_credits' });
+    expect(onNotice).toHaveBeenCalledWith('no_credits', 'VOICE_NO_CREDITS: out', 'sei_cloud');
+    expect(track).toHaveBeenCalledWith('chat_broadcast_spoken', { provider: 'sei_cloud', ok: false, error_class: 'no_credits' });
     // Turning it off and on again earns one more notice.
     b.setEnabled(false);
     b.setEnabled(true);
     b.offer('sui', reply('m3'));
-    spoken[2].done({ ok: false, error: 'boom', provider: 'elevenlabs' });
+    spoken[2].done({ ok: false, error: 'boom', provider: 'elevenlabs_key' });
     expect(onNotice).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('never Sei cloud voices (261207)', () => {
+  it('a cloud refusal from main is tracked with main\'s provider and shows no notice', () => {
+    const { b, spoken, onNotice, track } = fixture();
+    b.setTarget('sui');
+    b.setEnabled(true);
+    b.offer('sui', reply('m1'));
+    spoken[0].done({ ok: false, error: 'VOICE_CLOUD_BLOCKED: read-aloud does not use Sei cloud voices', provider: 'sei_cloud' });
+    expect(track).toHaveBeenCalledWith('chat_broadcast_spoken', { provider: 'sei_cloud', ok: false, error_class: 'cloud_blocked' });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('runs only when saved on AND main allows the route; unknown counts as no', () => {
+    expect(readAloudActive(true, { allowed: true })).toBe(true);
+    // A stale saved "on" from a beta on a cloud account stays inert.
+    expect(readAloudActive(true, { allowed: false })).toBe(false);
+    expect(readAloudActive(true, null)).toBe(false);
+    expect(readAloudActive(true, undefined)).toBe(false);
+    expect(readAloudActive(false, { allowed: true })).toBe(false);
   });
 });
 
@@ -216,6 +238,7 @@ describe('ttsErrorClass', () => {
     expect(ttsErrorClass('VOICE_PACK_MISSING:tts-en')).toBe('pack_missing');
     expect(ttsErrorClass('SPEECH_RUNTIME_FAILED: os_blocked')).toBe('runtime');
     expect(ttsErrorClass('VOICE_NO_SESSION: sign in')).toBe('no_session');
+    expect(ttsErrorClass('VOICE_CLOUD_BLOCKED: read-aloud does not use Sei cloud voices')).toBe('cloud_blocked');
     expect(ttsErrorClass('PLAYBACK')).toBe('playback');
     expect(ttsErrorClass('fetch failed')).toBe('failed');
   });
@@ -223,30 +246,30 @@ describe('ttsErrorClass', () => {
 
 describe('broadcastRoute (mirrors a call setup, never picks a provider)', () => {
   it('cloud speaks with Sei voices, or Fish when chosen there', () => {
-    expect(broadcastRoute({ ai_backend_kind: 'cloud-proxy' }, false).provider).toBe('sei');
-    expect(broadcastRoute(null, false).provider).toBe('sei');
-    expect(broadcastRoute({ ai_backend_kind: 'cloud-proxy', cloud_tts_provider: 'fish' }, false).provider).toBe('fish');
+    expect(broadcastRoute({ ai_backend_kind: 'cloud-proxy' }, false).voice).toBe('sei');
+    expect(broadcastRoute(null, false).voice).toBe('sei');
+    expect(broadcastRoute({ ai_backend_kind: 'cloud-proxy', cloud_tts_provider: 'fish' }, false).voice).toBe('fish');
   });
 
   it('own key: ElevenLabs with a key, on-device without one', () => {
-    expect(broadcastRoute({ ai_backend_kind: 'local', tts_engine: 'elevenlabs' }, true).provider).toBe('elevenlabs');
-    expect(broadcastRoute({ ai_backend_kind: 'local', tts_engine: 'elevenlabs' }, false).provider).toBe('local');
+    expect(broadcastRoute({ ai_backend_kind: 'local', tts_engine: 'elevenlabs' }, true).voice).toBe('elevenlabs');
+    expect(broadcastRoute({ ai_backend_kind: 'local', tts_engine: 'elevenlabs' }, false).voice).toBe('local');
   });
 
   it('on-device voices: Kokoro goes sentence by sentence, Fish keeps its override ids', () => {
     const k = broadcastRoute({ ai_backend_kind: 'local', tts_engine: 'local', local_tts_model: 'kokoro' }, false);
-    expect(k).toMatchObject({ provider: 'kokoro', sentences: true });
+    expect(k).toMatchObject({ voice: 'kokoro', sentences: true });
     const f = broadcastRoute(
       { ai_backend_kind: 'local', tts_engine: 'local', local_tts_model: 'fish', fish_voice_overrides: { sui: { id: 'x', name: 'X' } } },
       false,
     );
-    expect(f.provider).toBe('fish');
+    expect(f.voice).toBe('fish');
     expect(f.sentences).toBe(false);
     expect(f.fishOverrides.has('sui')).toBe(true);
   });
 
   it('a saved "Sei voices" choice on ChatGPT stays off while the flag is off', () => {
     const r = broadcastRoute({ ai_backend_kind: 'local', provider: 'chatgpt', tts_engine: 'sei' }, false);
-    expect(r.provider).not.toBe('sei');
+    expect(r.voice).not.toBe('sei');
   });
 });

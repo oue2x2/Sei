@@ -25,7 +25,16 @@ export type StartupPhase =
    * native addon. From entry_graph_loaded is that load.
    */
   | 'velopack_loaded'
-  /** 261204 (T623), packaged Windows only: VelopackApp.run() returned (hooks, locator). */
+  /**
+   * 261206 (T639), packaged Windows only: VelopackApp.run() was left its
+   * package scan (it opens every *-full.nupkg in packages\, 1-3 s on slow
+   * launches), stamped just before run(). Absent when every full package there
+   * is the running version's, so the scan could do nothing and is pointed at
+   * an empty folder (the usual launch). From velopack_loaded is the cheap
+   * folder check that decides.
+   */
+  | 'velopack_run_scan'
+  /** 261204 (T623), packaged Windows only: VelopackApp.run() returned (hooks, locator, package scan). */
   | 'velopack_run'
   /** 261204 (T623), packaged Windows only: velopackBoot.ts finished (UpdateManager probe, apply check). */
   | 'velopack_boot_done'
@@ -74,8 +83,11 @@ export type StartupPhase =
   | 'window_created'
   /**
    * 261201: main's system-proxy dispatcher is installed (systemProxy.ts). Its
-   * undici import blocks the main thread wherever it lands, so this tells the
-   * field which phase paid for it.
+   * undici import blocked the main thread wherever it landed (0.8-2 s after
+   * window_created on slow Windows launches, holding up the window's first
+   * page). 261207 (T652): the install no longer loads the undici package
+   * (only on the first proxied request), so this lands a few ms after
+   * window_created.
    */
   | 'system_proxy'
   /** One-shot migrations and the other pre-window setup finished. */

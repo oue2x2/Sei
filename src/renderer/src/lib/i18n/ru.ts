@@ -2621,4 +2621,17 @@ export const RU: Record<string, string> = {
   "Couldn't finish signing in. Check your connection and try again.": "Не удалось завершить вход. Проверьте подключение и попробуйте ещё раз.",
   "This sign-in timed out. Enter your email again.": "Время входа истекло. Введите email ещё раз.",
   "Sorry, Sei accounts require you to be at least 13 years old. (COPPA compliance.)": "Извините, для аккаунта Sei нужно быть не младше 13 лет. (Требование COPPA.)",
+  // 261207 (T643a): persona moderation popup.
+  "Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.": "Наша система отметила этого персонажа как NSFW ({reason}). Сейчас облако для него недоступно.",
+  "Our system flagged this character as NSFW. At the moment cloud will not be available.": "Наша система отметила этого персонажа как NSFW. Сейчас облако для него недоступно.",
+  "Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.": "Наша система отметила персонажа {name} как NSFW ({reason}). Сейчас облако для него недоступно.",
+  "Our system flagged {name} as NSFW. At the moment cloud will not be available.": "Наша система отметила персонажа {name} как NSFW. Сейчас облако для него недоступно.",
+  "Go back": "Назад",
+  "I understand": "Понятно",
+  "Switch to local mode": "Перейти в локальный режим",
+  "sexual content involving minors": "сексуальный контент с участием несовершеннолетних",
+  "non-consensual sexual content": "сексуальный контент без согласия",
+  "sexual content involving family members": "сексуальный контент с участием членов семьи",
+  "explicit sexual content": "откровенный сексуальный контент",
+  "Cloud is not available for this character.": "Облако недоступно для этого персонажа.",
 };

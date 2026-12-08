@@ -7,6 +7,10 @@
  * — a renderer-local AbortController can't reach the child process running
  * fabric-installer.
  */
+// 261207 (T651): first, so the preload_start launch phase is stamped before
+// the rest of the preload evaluates (preloadStart.ts).
+import './preloadStart';
+import { markPreloadDone } from './launchMarks';
 import { contextBridge, ipcRenderer as rawIpcRenderer } from 'electron';
 import type { FaceCue } from '../shared/facepack';
 import {
@@ -45,6 +49,7 @@ import type { SeilinkAvailability, SeilinkHostStatus, SeilinkOpenEditor } from '
 import type { SeilinkEditorEvent } from '../shared/seilinkTogether';
 import type { AnimaStatus } from '../shared/anima';
 import type { AvatarLibraryView } from '../shared/avatarLibrary';
+import type { PersonaBlockedEvent } from '../shared/personaModeration';
 import { unwrapIpcRejection } from '../shared/ipcError';
 import { createGatedIpc } from './mainReadyGate';
 import { rendererMarkName } from '../shared/firstViewMarks';
@@ -327,6 +332,8 @@ const api: RendererApi = {
 
   // Voice calls (260705)
   voiceTts: (args) => ipcRenderer.invoke(IpcChannel.voice.tts, args),
+  voiceChatTts: (args) => ipcRenderer.invoke(IpcChannel.voice.chatTts, args),
+  voiceChatReadAloudRoute: (args) => ipcRenderer.invoke(IpcChannel.voice.chatReadAloudRoute, args),
   voiceTtsStream: (args) => ipcRenderer.invoke(IpcChannel.voice.ttsStream, args),
   onVoiceTtsChunk(cb) {
     const handler = (_e: Electron.IpcRendererEvent, push: Parameters<typeof cb>[0]) => cb(push);
@@ -686,6 +693,12 @@ const api: RendererApi = {
     ipcRenderer.on(IpcChannel.credits.hardStop, handler);
     return () => ipcRenderer.off(IpcChannel.credits.hardStop, handler);
   },
+  checkPersonaDraft: (draft) => ipcRenderer.invoke(IpcChannel.moderation.checkPersona, draft),
+  onPersonaBlocked(cb: (ev: PersonaBlockedEvent) => void) {
+    const handler = (_e: Electron.IpcRendererEvent, ev: PersonaBlockedEvent): void => cb(ev);
+    ipcRenderer.on(IpcChannel.moderation.personaBlocked, handler);
+    return () => ipcRenderer.off(IpcChannel.moderation.personaBlocked, handler);
+  },
   creditsHardStopPending: () => ipcRenderer.invoke(IpcChannel.credits.hardStopPending),
   creditsHardStopAck: () => ipcRenderer.invoke(IpcChannel.credits.hardStopAck),
   onAiBackendKindChanged(cb: (ev: { kind: CreditsStatus['ai_backend_kind'] }) => void) {
@@ -898,3 +911,5 @@ function withCleanRejections<T extends object>(target: T): T {
 }
 
 contextBridge.exposeInMainWorld('sei', withCleanRejections(api));
+// 261207 (T651): launch timing, the bridge is exposed (launchMarks.ts).
+markPreloadDone();

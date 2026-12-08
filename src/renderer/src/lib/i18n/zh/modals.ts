@@ -640,4 +640,17 @@ export const ZH_MODALS: Record<string, string> = {
     '你的免费游玩已经恢复了，伙伴们随时等你回来。',
   'Your weekly allowance is back. Your companions are ready when you are.':
     '你的每周额度已经恢复了，伙伴们随时等你回来。',
+  // 261207 (T643a): persona moderation popup.
+  'Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.': '我们的系统将这个角色标记为 NSFW（{reason}）。目前无法使用云端。',
+  'Our system flagged this character as NSFW. At the moment cloud will not be available.': '我们的系统将这个角色标记为 NSFW。目前无法使用云端。',
+  'Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.': '我们的系统将{name}标记为 NSFW（{reason}）。目前无法使用云端。',
+  'Our system flagged {name} as NSFW. At the moment cloud will not be available.': '我们的系统将{name}标记为 NSFW。目前无法使用云端。',
+  'Go back': '返回',
+  'I understand': '我知道了',
+  'Switch to local mode': '切换到本地模式',
+  'sexual content involving minors': '涉及未成年人的性内容',
+  'non-consensual sexual content': '非自愿的性内容',
+  'sexual content involving family members': '涉及家庭成员的性内容',
+  'explicit sexual content': '露骨的性内容',
+  'Cloud is not available for this character.': '这个角色无法使用云端。',
 };

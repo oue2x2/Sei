@@ -45,7 +45,9 @@ import type { PopupAction } from './popupActions';
 import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason, CaptureFailDetail } from './callEndReasons';
 import type { CallInterruptCounts } from './callInterrupts';
 import type { CallConnectTiming } from './callConnect';
+import type { PersonaBlockedEvent, PersonaCheckResult } from './personaModeration';
 import type { FishAudioResult, FishFailureReason, FishOverrideResult } from './fishVoices';
+import type { TtsProvider } from './ttsEngine';
 export type { ErrorClass } from './errorClasses';
 import type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
 export type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
@@ -159,13 +161,18 @@ export type SessionEndReason =
   | 'disconnected'
   | 'credits_depleted'
   | 'rate_limited'
+  // 261207 (T643a): persona moderation flagged the character on cloud.
+  | 'persona_flagged'
   | 'crash'
   | 'error'
   | 'bot_exit'
   | 'unknown';
 
 /** The subset of end reasons a caller can pass to `supervisor.stop()`. */
-export type StopReason = Extract<SessionEndReason, 'user_stop' | 'companion_quit' | 'app_quit' | 'account_switch'>;
+export type StopReason = Extract<
+  SessionEndReason,
+  'user_stop' | 'companion_quit' | 'app_quit' | 'account_switch' | 'persona_flagged'
+>;
 
 export type BotStatus = BotStatusBase & {
   /**
@@ -675,6 +682,12 @@ export interface ChatSendResult {
    * bookkeeping. Absent/false → the classic blocking path (renderer speaks them).
    */
   streamed?: boolean;
+  /**
+   * 261207 (T643a): the send was refused because this character's persona is
+   * flagged and the player is on Sei cloud. Nothing was sent or stored; main
+   * already pushed `moderation:persona-blocked` (the popup).
+   */
+  blocked?: 'persona_flagged';
 }
 
 /** One curated-pool voice, renderer-safe (creation-flow voice picker, 260705). */
@@ -2900,6 +2913,25 @@ export interface RendererApi {
    */
   voiceTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<ArrayBuffer>;
   /**
+   * Text-chat "Read replies aloud" (T630): one line, synthesized like voiceTts
+   * but never with Sei's cloud voices (main refuses that route with
+   * VOICE_CLOUD_BLOCKED until the proxy meters TTS). Resolves, never rejects,
+   * with the provider main actually used.
+   */
+  voiceChatTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<
+    { ok: true; audio: ArrayBuffer; provider: TtsProvider } | { ok: false; error: string; provider: TtsProvider }
+  >;
+  /**
+   * Can read-aloud speak for this companion without Sei's cloud voices?
+   * `wanted`: the toggle is on, so a refusal is reported once per run
+   * (chat_read_aloud_suppressed).
+   */
+  voiceChatReadAloudRoute(args: { characterId: string; wanted?: boolean }): Promise<{
+    allowed: boolean;
+    provider: TtsProvider;
+    reason: 'cloud_tts' | null;
+  }>;
+  /**
    * Streaming variant (260705): main starts the same synthesis but resolves
    * as soon as the upstream responds, with a stream id; the audio then
    * arrives as ordered onVoiceTtsChunk pushes ({chunk}* then {done:true}, or
@@ -3548,6 +3580,19 @@ export interface RendererApi {
    * Returns the unsubscribe fn.
    */
   onCreditsHardStop: (cb: (info: CreditsHardStopEvent) => void) => Unsubscribe;
+  /**
+   * 261207 (T643a) persona moderation: check a character draft before it is
+   * saved. Never throws; `flagged: false` when not on cloud or the check could
+   * not run (fail open). The draft's text goes only to the Sei proxy.
+   */
+  checkPersonaDraft?: (draft: {
+    id: string;
+    name: string;
+    description?: string | null;
+    persona: { source: string; expanded: string };
+  }) => Promise<PersonaCheckResult>;
+  /** 261207 (T643a): an interaction with a flagged character was refused on cloud. */
+  onPersonaBlocked?: (cb: (ev: PersonaBlockedEvent) => void) => Unsubscribe;
   /**
    * 261120: a depleted-credit wall main still holds because the modal was not
    * closed yet (it may have hit while no window was open). null when none.
@@ -4347,6 +4392,10 @@ export const IpcChannel = {
   voice: {
     /** Invoke: synthesize a spoken line ({characterId, text} → ArrayBuffer of audio/mpeg). */
     tts: 'voice:tts',
+    /** Invoke: one read-aloud line, never Sei's cloud voices ({characterId, text} → {ok, audio?, provider}). */
+    chatTts: 'voice:chat-tts',
+    /** Invoke: may read-aloud speak for this companion ({characterId, wanted?} → {allowed, provider, reason}). */
+    chatReadAloudRoute: 'voice:chat-read-aloud-route',
     /** Invoke: streaming synthesis ({characterId, text} → {streamId}); audio follows on ttsChunk. */
     ttsStream: 'voice:tts-stream',
     /** Push (main → renderer): VoiceTtsChunkPush — ordered audio chunks for a ttsStream. */
@@ -4743,6 +4792,11 @@ export const IpcChannel = {
     // renderer that guessed 'local' while main ran cloud-proxy billed the
     // user under a BYOK-looking UI (recurring incident, last on 260725).
     kindChanged: 'proxy:kind-changed',
+  },
+  // 261207 (T643a): character persona moderation (main/cloud/personaModeration.ts).
+  moderation: {
+    checkPersona: 'moderation:check-persona',
+    personaBlocked: 'moderation:persona-blocked',
   },
   credits: {
     get: 'credits:get',

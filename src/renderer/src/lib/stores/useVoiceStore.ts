@@ -509,6 +509,7 @@ let offTtsChunk: (() => void) | null = null;
 let offTtsNotice: (() => void) | null = null;
 let offCallEnded: (() => void) | null = null;
 let offCreditsHardStop: (() => void) | null = null;
+let offPersonaBlocked: (() => void) | null = null;
 
 // ── PFC steer: turn-taking director state ────────────────────────────────────
 // The decision policy (who speaks, whether to chain, junk rejection) lives in
@@ -2109,6 +2110,29 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   } catch {
     /* preload without onCreditsHardStop — the popup alone covers it */
   }
+  // 261207 (T643a) persona moderation: main refused a cloud interaction with
+  // a flagged companion. Product call: end the call with it. On a group call
+  // only that companion leaves (the others' personas are fine and the call
+  // keeps going); a solo call ends (removeParticipant hangs up on the last).
+  // 261207 follow-up: a solo call that ends this way also leaves the call
+  // screen for that character's chat, so the popup is not left over a dead
+  // call (status idle, timer at 00:00). endCall already stopped capture, the
+  // ring and the TTS queue; a dial still booting its dictation sees the
+  // session change and stops the mic it just opened.
+  try {
+    offPersonaBlocked =
+      sei.onPersonaBlocked?.((ev) => {
+        const st = useVoiceStore.getState();
+        if (!st.participants.includes(ev.characterId)) return;
+        const solo = st.participants.length === 1;
+        st.removeParticipant(ev.characterId, 'persona_flagged');
+        if (!solo) return;
+        const ui = useUiStore.getState();
+        if (ui.view.kind === 'voice-call') ui.navigate({ kind: 'chat', characterId: ev.characterId });
+      }) ?? null;
+  } catch {
+    /* preload without onPersonaBlocked: the popup alone covers it */
+  }
 
   return {
     participants: [],
@@ -2913,5 +2937,6 @@ if (import.meta.hot) {
     offTtsNotice?.();
     offCallEnded?.();
     offCreditsHardStop?.();
+    offPersonaBlocked?.();
   });
 }

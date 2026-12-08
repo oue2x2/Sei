@@ -196,6 +196,7 @@ The detailed notes for each area live in `docs/agents/`. This file stays short s
 | [`docs/agents/in-app-fullscreen.md`](docs/agents/in-app-fullscreen.md) | In-app fullscreen for game surfaces |
 | [`docs/agents/party-slots.md`](docs/agents/party-slots.md) | Party cap (4 slots), the Free a slot hint on every party-full surface, its analytics |
 | [`docs/agents/playtime.md`](docs/agents/playtime.md) | Playtime page: Sei / ChatGPT / My keys tabs, switching, usage ledger and spend alert, Sei voices on the ChatGPT plan, analytics |
+| [`docs/agents/persona-moderation.md`](docs/agents/persona-moderation.md) | Persona moderation for Sei cloud: the gate every cloud surface calls, the flagged popup, verdict store, analytics |
 | [`docs/agents/build-release.md`](docs/agents/build-release.md) | Build and release: CI, signing, notarization, feeds, rollout |
 | [`scripts/quality-eval/README.md`](scripts/quality-eval/README.md) | Companion quality evals: scorecard, rotating user characters (verify fixes on characters they were not tuned on), judges |
 
@@ -412,7 +413,11 @@ range (`A–Z`), never as prose punctuation.
   `app_first_view` carry them as `<phase>_ms` props; `app_first_view` also
   splits its `renderer_ms` into the renderer's own phases
   (`renderer_<phase>_ms`, same clock, `shared/firstViewMarks.ts`; 261205).
-  A new await on the boot path gets a phase there. The window's first
+  A new await on the boot path gets a phase there. The renderer's navigation
+  commits through main's UI thread, so a long synchronous stretch in main
+  after `loadFile` delays `renderer_html_loaded` by about as much (261207,
+  T651); the preload runs after it (`renderer_preload_*`, node_env to
+  preload_start = the renderer's Node bootstrap). The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.

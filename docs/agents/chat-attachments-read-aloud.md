@@ -17,15 +17,27 @@ and game paths.
   while a call is active, a companion whose chat is not open, an id already read.
 - Stops: toggle off, the player sending, switching companion, leaving the chat,
   a call starting (ChatScreen effects).
-- Speech is `sei.voiceTts`, the call TTS IPC: main's `voiceTts` picks the route
-  (proxy `/tts/speech` with the session on cloud, own ElevenLabs key, Fish,
-  on-device packs), with the same metering, rate gates and plan gates as a call.
-  The renderer only reads config to choose how to play (Kokoro per sentence,
-  like a call) and for analytics/notice wording. `SEI_VOICES_FOR_CHATGPT_ENABLED`
-  is honored by main as on a call.
+- Speech is `sei.voiceChatTts` (`voice:chat-tts`, main `chatReadAloudTts`):
+  the call clip path (`voiceTtsClip`) with `noCloud` set. **Read-aloud never
+  uses Sei's cloud voices (261207) until the proxy meters TTS.** Any route to
+  `/tts/speech` on Sei's key (cloud pool voice, Voice Library voice, the
+  own-voice stand-in, the Fish-on-cloud fallback, "Sei voices") is refused
+  with `VOICE_CLOUD_BLOCKED`; `synthesize()` refuses a proxy route as the last
+  stop. What still speaks: on-device packs (Fast, Kokoro), the user's own
+  ElevenLabs key (BYOK, or an own voice on cloud with a key), Fish with the
+  user's key (BYOK, or picked in Playtime > Sei > Advanced). Calls unchanged.
+- The composer asks main `voice:chat-read-aloud-route` (`chatReadAloudRoute`,
+  same steps as `voiceTtsClip`) on companion / voice change and window focus.
+  Not allowed (or not answered yet): the toggle is hidden and a saved
+  `chat_read_aloud: true` stays inert (`readAloudActive`). The saved flag is
+  kept, so it resumes if the user moves to an own key.
+  The renderer reads config only to choose how to PLAY (Kokoro per sentence).
 - A failed line: chat is untouched; at most one quiet notice per toggle-on
   (`useUiStore.chatReadAloudNotice`, same strings as the call notices).
-- Analytics: `chat_broadcast_toggled {on}`, `chat_broadcast_spoken {provider, ok, error_class}`.
+- Analytics: `chat_broadcast_toggled {on}`, `chat_broadcast_spoken {provider, ok, error_class}`
+  (`provider` is what main used: `TtsProvider` in `shared/ttsEngine.ts`; a cloud refusal
+  is `error_class: 'cloud_blocked'`, no notice), `chat_read_aloud_suppressed {reason: 'cloud_tts',
+  stage: 'toggle'|'speak', provider}` once per run (main).
 
 ## Attachments
 

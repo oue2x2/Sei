@@ -378,9 +378,12 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
       (languageDirective ? `${languageDirective}\n\n` : '') +
       (isGame
         ? ''
-        : 'Player messages are prefixed with the time they were sent, like "[3 Jul 10:34]". ' +
-          'Use it to notice gaps — a new day or a long silence deserves acknowledgment, not mid-conversation continuity. ' +
-          'Never copy the format: your own replies must not contain timestamps.\n\n' +
+        : // sei#62 (261207): described in words. The quoted example ("[3 Jul
+          // 10:34]") was copied into replies by small local models, once as
+          // the whole reply, like the lookup note CHAT_BASELINE used to quote.
+          'Each player message starts with the date and time it was sent. ' +
+          'Use it to notice gaps: a new day or a long silence deserves acknowledgment, not mid-conversation continuity. ' +
+          'Your replies never include timestamps.\n\n' +
           // What the two of you can play (260730). Static text, injected the
           // same way the launch tool's description is: nothing per-character,
           // nothing generated. It lives HERE, in the existing static block,

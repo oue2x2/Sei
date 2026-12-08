@@ -2621,4 +2621,17 @@ export const JA: Record<string, string> = {
   "Couldn't finish signing in. Check your connection and try again.": "サインインを完了できませんでした。接続を確認して、もう一度お試しください。",
   "This sign-in timed out. Enter your email again.": "サインインの時間切れです。メールアドレスをもう一度入力してください。",
   "Sorry, Sei accounts require you to be at least 13 years old. (COPPA compliance.)": "申し訳ありませんが、Sei のアカウントは13歳以上の方のみご利用いただけます。（COPPA 準拠）",
+  // 261207 (T643a): persona moderation popup.
+  "Our system flagged this character as NSFW ({reason}). At the moment cloud will not be available.": "このキャラクターはシステムによってNSFWと判定されました（{reason}）。現在、クラウドは利用できません。",
+  "Our system flagged this character as NSFW. At the moment cloud will not be available.": "このキャラクターはシステムによってNSFWと判定されました。現在、クラウドは利用できません。",
+  "Our system flagged {name} as NSFW ({reason}). At the moment cloud will not be available.": "{name}はシステムによってNSFWと判定されました（{reason}）。現在、クラウドは利用できません。",
+  "Our system flagged {name} as NSFW. At the moment cloud will not be available.": "{name}はシステムによってNSFWと判定されました。現在、クラウドは利用できません。",
+  "Go back": "戻る",
+  "I understand": "了解しました",
+  "Switch to local mode": "ローカルモードに切り替える",
+  "sexual content involving minors": "未成年者が関わる性的な内容",
+  "non-consensual sexual content": "同意のない性的な内容",
+  "sexual content involving family members": "家族が関わる性的な内容",
+  "explicit sexual content": "露骨な性的内容",
+  "Cloud is not available for this character.": "このキャラクターではクラウドを利用できません。",
 };
