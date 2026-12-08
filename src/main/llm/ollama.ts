@@ -101,6 +101,15 @@ function ollamaUnreachableError(baseUrl: string, cause: unknown): Error {
   });
 }
 
+/**
+ * sei#62: tool names for the diagnostics line, comma separated. A called name
+ * comes from the model, so anything that is not a plain identifier is logged
+ * as `?` and never as the text the model wrote. Exported for tests.
+ */
+export function toolNamesForLog(names: readonly string[]): string {
+  return names.map((n) => (/^[A-Za-z0-9_.-]{1,64}$/.test(n) ? n : '?')).join(',');
+}
+
 export function createOllamaProvider(opts: {
   model: string;
   baseUrl?: string;
@@ -267,10 +276,14 @@ export function createOllamaProvider(opts: {
       }
     }
     // Stage and outcome only (sei#62): never the prompt, reply or tool input.
+    // Tool NAMES are listed so offered vs called is visible in a user's log
+    // (sei#62 follow-up, 261209); arguments never are.
+    const offeredNames = (p.tools ?? []).map((t) => t.name);
     console.log(
       `[sei] ollama call model=${model} tools_offered=${tools?.length ?? 0} tools_sent=${sentTools} ` +
         `tool_calls=${msg.tool_calls.length} text_tool_calls=${textToolCalls} chunks=${data.chunks} ` +
-        `done_reason=${data.done_reason ?? '?'} reply=${text.trim() ? 'text' : 'empty'}`,
+        `done_reason=${data.done_reason ?? '?'} reply=${text.trim() ? 'text' : 'empty'} ` +
+        `offered=[${toolNamesForLog(sentTools ? offeredNames : [])}] called=[${toolNamesForLog(toolUses.map((u) => u.name))}]`,
     );
     const trimmed = text.trim();
     if (p.onTextDelta && trimmed) await p.onTextDelta(trimmed);

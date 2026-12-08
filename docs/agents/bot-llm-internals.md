@@ -840,9 +840,13 @@ built for the loop itself.
   block left in `content` (Hermes JSON or Qwen XML form, offered tools only,
   markup removed). A model in `NO_TOOLS_MODELS` gets `NO_TOOLS_PROMPT_NOTE`
   so it does not claim lookups. Each call logs
-  `[sei] ollama call ... tools_sent= tool_calls= text_tool_calls=` and the
+  `[sei] ollama call ... tools_sent= tool_calls= text_tool_calls= ...
+  offered=[launch,quit_game,remember,search,visit] called=[search]` (tool
+  NAMES since 261209, so offered vs called is visible; a called name that is
+  not a plain identifier logs as `?`) and the
   hop loop logs `tools= tool_uses=`, `web tools ok= failed=` and
-  `continuation hop=N`: counts only, never prompt, reply or page text.
+  `continuation hop=N`: counts and names only, never prompt, reply, tool
+  arguments or page text.
 - **"Let me check" then nothing (sei#62, ChatGPT plan, 0.7.1):** the typed
   chat path pushes the lead line over `chat:message` and keeps running the
   lookup and the answer's model call. The renderer used to drop the typing
@@ -856,6 +860,25 @@ built for the loop itself.
   asks for the lead line and the search() in the same reply. Sei never adds
   a continuation of its own (that would double-talk). Pinned by
   `chatService.chatgptLookup.test.ts`.
+- **qwen3.5 on Ollama skips tool calls (sei#62 follow-up, 261209):** the
+  request is well formed. Ollama renders qwen3.5 with its built-in
+  `qwen3.5` renderer/parser (tools supported, the tool list goes at the top
+  of the system turn in Qwen's own XML-call format, our system prompt after
+  it, `think:false` adds the empty think block exactly as Qwen's template
+  does; Ollama has no tool_choice). Replays of captured Sei requests on
+  qwen3.5:4b, CPU (scripts/search-qa/ollama-lookup.qa.ts with
+  `PROBE_DUMP`): "remember that I prefer short answers..." called
+  remember() 0 of 8 times, and still 0 of 8 with a one-line system prompt,
+  so the skip is the model, not our prompt. Search on the release question
+  ran in 6 of 8, end_call 8 of 8. Five prompt rewordings (a generic "a tool
+  runs only when you call it" note, call-first and reply-then-call memory
+  wording, a shorter remember() description, no lead line), Qwen's
+  non-thinking sampling (temp 0.7, top_p 0.8) and presence_penalty 0 moved
+  nothing. Only thinking did: remember 7 of 14, search 6 of 6, at 4-6x the
+  CPU latency, and on qwen3.5:2b it did not help (remember 2/6 -> 1/6).
+  On 4b every remember() call opened the reply; after chat text it never
+  followed (search() often did). `think:false` stays (see the
+  260915 note above); revisit only with a measured reason.
 - **Settings:** the "Web search" tab of the "Games & search" group
   (`SearchSettingsSection`, an `extraTabs` entry of `GamesSettingsGroup`;
   its own group above About until 261023) is the only UI: provider `Seg` (Auto (free) / Brave / Tavily / Serper) plus a
