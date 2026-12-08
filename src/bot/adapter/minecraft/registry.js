@@ -637,6 +637,9 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
       const notes = []
       if (skipped) notes.push(`skipped ${skipped} you could not reach recently`)
       if (near) notes.push(`This one is only ${Math.max(1, Math.round(near.d))} blocks from one you could not reach, so the way to it is probably blocked the same way`)
+      // 261207 (quality pass 77): dry blocks come first, so this is only set
+      // when every one within maxDistance is under water.
+      if (pick.wet) notes.push(`Every ${args.name} within ${args.maxDistance}m is under water, this one too. Mining it means swimming down and running out of air, and the drops float off in the water. dig and gather by name leave it; look for ${args.name} on dry land farther off`)
       if (notes.length) out.note = notes.join('. ')
       return out
     }

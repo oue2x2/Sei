@@ -13,6 +13,7 @@ import { companionMovements } from './pathfind.js'
 import { followMovements } from './follow.js'
 import { noteCombat } from './autoEat.js'
 import { deepWaterAt, inDeepWater, swimToShore } from './swimOut.js'
+import { facesToward } from '../observers/aggro.js'
 
 const { goals } = pkg
 
@@ -1080,6 +1081,24 @@ const CREEPER_SAFE_M = 7.5         // a lit fuse goes out once its target is pas
 const CREEPER_RUN_MS = 3000
 const OWNER_CLEAR_M = 6
 
+/**
+ * 261207 (quality pass 77): the creeper is going for the player: they are
+ * within its fuse-keeping range (7) and either nearer to it than she is or
+ * the one it faces (observers/aggro.js; with her standing between them it
+ * faces both, and its target is still the player). A creeper's fuse follows its
+ * target, so stepping back from this one keeps only her safe.
+ */
+export function creeperOnOwner(bot, creeper) {
+  const owner = ownerEntityOf(bot)
+  const me = bot.entity?.position
+  if (!owner?.position || !me || !creeper?.position) return false
+  let dOwner, dMe
+  try { dOwner = creeper.position.distanceTo(owner.position); dMe = creeper.position.distanceTo(me) } catch { return false }
+  if (!Number.isFinite(dOwner) || dOwner > CREEPER_SAFE_M) return false
+  if (dOwner <= dMe) return true
+  try { return facesToward(creeper, owner.position) } catch { return false }
+}
+
 /** The creeper's fuse is lit (swelling, or ignited). Same metadata as reflex.js. */
 export function creeperFusing(e) {
   const md = e?.metadata
@@ -1133,6 +1152,8 @@ async function fightCreeper(entity, ctx) {
   let hits = 0
   let hisses = 0
   let lastSwing = 0
+  // Hits landed while it was going for the player (no step back after them).
+  let heldHits = 0
   const of = () => hits + Math.max(0, ctx.budget - ctx.used)
   const died = () => deadIds.has(entityId)
   const done = (text) => ({ text, hits, died: died() })
@@ -1218,8 +1239,21 @@ async function fightCreeper(entity, ctx) {
 
     // In reach. Swing only when the swing is ready; until then keep her
     // back (the creeper walks at her, and standing still lets it in).
+    // 261207 (quality pass 77): unless it is going for the player. Its fuse
+    // follows its target, so the step back only gave it free seconds on them
+    // (12-07 scorecard combat_night-02: 3 hits in 5 s, then it blew up 3
+    // blocks from the player). She stays in reach and swings as fast as the
+    // swing allows; a lit fuse still sends her out (above).
+    const onOwner = creeperOnOwner(bot, live)
     const wait = lastSwing + SWING_DELAY_MS - Date.now()
     if (wait > 0) {
+      if (onOwner) {
+        if (!goalOwnedElsewhere(bot) && bot.pathfinder?.goal instanceof GoalClearOf) {
+          try { bot.pathfinder.setGoal(null) } catch (_) {}
+        }
+        if (await sleepOrAbort(Math.min(wait, CREEPER_POLL_MS), signal) === 'aborted') return aborted()
+        continue
+      }
       const r = await stepBack(CREEPER_BACKOFF_M, wait, () => false)
       if (r === 'aborted') return aborted()
       continue
@@ -1244,14 +1278,21 @@ async function fightCreeper(entity, ctx) {
         ? `${hits}/${of()} hits then attack failed (${name}): ${r ?? 'unknown'}`
         : (r ? `attack failed (${name}): ${r}` : `attack failed (${name})`))
     }
-    // Back out of its fuse range after every hit, the last one too.
+    // Back out of its fuse range after every hit, the last one too, unless it
+    // is going for the player (see above).
+    if (onOwner) { heldHits++; continue }
     const r = await stepBack(CREEPER_BACKOFF_M, CREEPER_BACKOFF_MS, (l) => creeperFusing(l) || distTo(l) >= CREEPER_BACKOFF_M)
     if (r === 'aborted') return aborted()
   }
 
   const owner = ownerLabelOf(bot)
   const hissed = hisses ? `; it started to hiss ${hisses === 1 ? 'once' : `${hisses} times`} and you ran out of its blast range` : ''
-  return done(`hit the ${name} ${hits}× and stepped back out of its reach after each hit (it is still alive)${hissed}. A creeper lights its fuse when someone is within about 3 blocks of it and explodes a second and a half later, so keep it off you${owner ? ` and ${owner}` : ''}${weakWeaponNote(bot)}`)
+  const how = heldHits === hits && hits > 0
+    ? `stayed on it, since it was going for ${owner ?? 'the player'}`
+    : heldHits > 0
+      ? `stepped back out of its reach after some hits and stayed on it while it was going for ${owner ?? 'the player'}`
+      : 'stepped back out of its reach after each hit'
+  return done(`hit the ${name} ${hits}× and ${how} (it is still alive)${hissed}. A creeper lights its fuse when someone is within about 3 blocks of it and explodes a second and a half later, so keep it off you${owner ? ` and ${owner}` : ''}${weakWeaponNote(bot)}`)
 }
 
 /**
