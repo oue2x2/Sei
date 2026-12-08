@@ -38,6 +38,12 @@
   inset: 0;
   overflow: hidden;
   user-select: none;
+}
+
+/* The scene's type and grain, also carried by the in-app login card
+   (.loginCardInApp, 261207), which renders outside .card. */
+.card,
+.loginCardInApp {
   font-family: var(--sans, 'Rajdhani', 'Noto Sans', sans-serif);
   /* WHITE speckle (260729), verified live in Chromium. Three load-bearing
      pieces, learned the hard way: (1) color-interpolation-filters='sRGB' —
@@ -654,35 +660,50 @@
   text-shadow: 0 1px 6px rgba(35, 40, 58, 0.35);
 }
 
-/* 260804 — email-code cells. CodeInput's own styling is built from the app's
-   dark tokens, which are invisible on this frosted light panel, so the scene
-   restyles the cells through CodeInput's className seam. Shape and behaviour
-   stay in the component; only the paint is local. Matches .field. */
+/* 260804 / 261206 — email-code cells. CodeInput's own styling is built from
+   the app's dark tokens, which are invisible on this light blue card, so the
+   card restyles the cells through CodeInput's className seam. Shape and
+   behaviour stay in the component; only the paint is local.
+
+   A plain underline under each digit, no boxes: no fill, no border, no radius
+   (product call 261206). The digits take the card's white text and shadow. The
+   underline is an inset shadow rather than a border so the active cell can
+   thicken it without the row shifting by a pixel. */
 .codeRow {
-  gap: 8px;
+  gap: 10px;
 }
 
 /* Doubled class deliberately: these rules live in a DIFFERENT stylesheet from
    the ones they override, so equal specificity would be settled by bundler
    injection order. Two classes beat CodeInput's single-class base outright.
    `border: none` also neutralizes its `.invalid .cell` accent, which would
-   otherwise paint a red underline the frosted panel has no vocabulary for; the
-   error text carries that state here. */
+   otherwise paint a red underline the card has no vocabulary for; the error
+   text carries that state here. */
 .codeCell.codeCell {
-  width: 42px;
-  height: 50px;
-  flex: 0 1 42px;
+  width: 38px;
+  height: 48px;
+  flex: 0 1 38px;
   border: none;
-  border-radius: 8px;
-  background-color: rgba(255, 255, 255, 0.38);
-  color: #23283a;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 -2px 0 rgba(255, 255, 255, 0.65);
+  color: #ffffff;
+  caret-color: #ffffff;
+  text-shadow: 0 1px 6px rgba(35, 40, 58, 0.35);
   font-family: inherit;
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 600;
+  transition: box-shadow 140ms ease;
 }
 
 .codeCell.codeCell:focus {
-  background-color: rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 -3px 0 #ffffff;
+}
+
+/* The selection highlight is how a filled cell shows it will be replaced; the
+   default blue vanishes on this card. */
+.codeCell.codeCell::selection {
+  background-color: rgba(35, 40, 58, 0.25);
 }
 
 .panelLink {
@@ -801,6 +822,75 @@
 
 .tosRow input {
   margin-top: 3px;
+}
+
+/* ── Login card (LoginCard.tsx, 261207) ───────────────────────────────── */
+
+/* Buttons on the login card carry no border line (product call 261207);
+   the fill alone separates them. */
+.loginCard .pill {
+  border-color: transparent;
+}
+
+/* The code step's one line, with the masked address in it. auto-phrase keeps
+   Japanese from wrapping mid-word (it reads <html lang>, which i18n sets);
+   engines without it ignore the value. */
+.codeTo {
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+}
+
+/* In the app (SignInModal) the card sits in ModalShell's scrim instead of
+   floating on the scene's sky: laid out in flow, with the sky painted under
+   its own translucent white so it reads exactly as it does in onboarding. */
+.loginCardInApp {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: none;
+  animation: none;
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+  backdrop-filter: none;
+  background-color: #9cc3fc;
+  background-image: linear-gradient(rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.22)), var(--grain);
+  user-select: text;
+}
+
+/* ModalShell's panel around the in-app card: no surface, padding or shadow
+   of its own (the card is the surface). Doubled class to beat ModalShell's
+   single-class .panel regardless of stylesheet order. */
+.loginCardHost.loginCardHost {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  border-radius: 22px;
+  overflow: visible;
+}
+
+.loginClose {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 4px;
+  margin: 0;
+  line-height: 0;
+  color: #23283a;
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.loginClose:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.loginClose:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 /* ── Setup state (boxless, 260729) ─────────────────────────────────────── */

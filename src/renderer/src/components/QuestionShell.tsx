@@ -1,6 +1,5 @@
 /**
- * QuestionShell — the central column used by OnboardingScreen and
- * AddCharacterScreen for each step.
+ * QuestionShell — the central column AddCharacterScreen uses for each step.
  *
  * Layout: 520px max-width column with a title / optional hint, the
  * field children, and a footer row of (Back | StepDots | Next).

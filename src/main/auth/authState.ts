@@ -2,7 +2,7 @@
  * Auth state machine + Supabase auth-event subscription.
  *
  * Two-state model per CONTEXT D-06: `local` and `signed_in`. No third state
- * — AuthChoice gates the app before MainApp renders, so the resting state when
+ * — the onboarding sign-in card gates the app, so the resting state when
  * no session is loaded is `local`.
  *
  * Source of truth: Supabase's auth-event stream. We never set state by hand
@@ -72,6 +72,23 @@ let userSignOutRequested = false;
  */
 export function noteUserSignOut(): void {
   userSignOutRequested = true;
+}
+
+/**
+ * 261206: how the next real sign-in was started ('email_code', 'google'), sent
+ * as `method` on `signed_in`. Noted just before the session is handed over and
+ * only trusted for a few minutes, so an abandoned attempt never labels a later
+ * sign-in made some other way.
+ */
+let signInMethod: { method: string; at: number } | null = null;
+const SIGN_IN_METHOD_TTL_MS = 10 * 60_000;
+export function noteSignInMethod(method: string): void {
+  signInMethod = { method, at: Date.now() };
+}
+function takeSignInMethod(): string | null {
+  const m = signInMethod;
+  signInMethod = null;
+  return m && Date.now() - m.at < SIGN_IN_METHOD_TTL_MS ? m.method : null;
 }
 
 /** Resolves once initAuthState has loaded the persisted session (or failed to). */
@@ -401,7 +418,9 @@ async function afterScopeSwitch(target: string | null, opts: { restored: boolean
     try {
       const { identifyUser, capture } = await import('../analytics');
       identifyUser(target);
-      capture('signed_in');
+      const method = takeSignInMethod();
+      if (method) capture('signed_in', { method });
+      else capture('signed_in');
     } catch { /* best-effort */ }
     // Roster mirror (260801): reconcile the whole Home roster, not just
     // the deltas the four library IPC handlers report. This is the pass

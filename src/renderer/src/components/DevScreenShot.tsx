@@ -19,7 +19,9 @@
  *     &lib=rejected|removed  (tab=voice) a pasted library voice is refused /
  *                   her stored library voice is gone (261120)
  *     modal  = delete | feedback | report | signout | apikey | creationlimit |
- *              topup | factoryreset | deleteaccount | movein   (over the Home screen)
+ *              topup | factoryreset | deleteaccount | movein | signin   (over the Home screen)
+ *     signin (261207): SignInModal, the light blue login card; &framing=<label>
+ *              adds its upgrade line. Email-login stubs as ?dashshot=signinmodal.
  *     &seilink=on|unsupported       SeiLink availability (261104; no setting since 261105)
  *     movein: &pack=<url of a pack dir> (its thumbnail), &swap=1 (Lyra lives there now)
  *     display (261206): the WorldLink display picker, &displays=2|3 (DEV_FAKE_DISPLAYS),
@@ -68,7 +70,7 @@
  * (DevWorldShot, 261110).
  *
  * Other surfaces already have harnesses: ?dashshot=creditwall&part=modal|credits,
- * ?dashshot=signinmodal, ?dashshot=authchoice, ?dashshot=onboard.
+ * ?dashshot=signinmodal, ?dashshot=onboard.
  */
 import React from 'react';
 import { useDataStore } from '../lib/stores/useDataStore';
@@ -91,6 +93,7 @@ import { CreationLimitModal } from './CreationLimitModal';
 import { TopUpModal } from './TopUpModal';
 import { FactoryResetConfirmModal } from './FactoryResetConfirmModal';
 import { DeleteAccountModal } from './DeleteAccountModal';
+import { SignInModal } from './SignInModal';
 import { MoveInSheetView } from './seilink/MoveInSheet';
 import { DisplayPickerView } from './seilink/DisplayPicker';
 import { DEV_FAKE_DISPLAYS, PRIMARY_PREF, displayChoices, type RoomDisplayPref } from '@shared/seilinkDisplay';
@@ -540,6 +543,9 @@ function Modal(): React.ReactElement | null {
       return <MoveInShot />;
     case 'display':
       return <DisplayShot />;
+    case 'signin':
+      // 261207: the light blue login card over the app (&framing=<label>).
+      return <SignInModal framingLabel={params.get('framing')} onClose={noop} />;
     default:
       return null;
   }

@@ -29,20 +29,12 @@ export const ZH_SCREENS_A: Record<string, string> = {
 
   // ── AuthChoiceScreen ──
   "That doesn't look like a valid email address.": '这看起来不是有效的电子邮箱地址。',
-  'Enter your email above, then tap "Forgot your password?"':
-    '请先在上方输入邮箱，再点击“忘记密码？”',
-  'Signing in…': '正在登录…',
-  'Creating account…': '正在创建账户…',
   'Sign In': '登录',
-  'Create Account': '创建账户',
-  'New here? Create an account': '新用户？创建账户',
-  'Already have an account? Sign in': '已有账户？登录',
   // 260804 — the emailed link became a 6-digit code, so ONE panel now serves
   // signup, unconfirmed sign-in and password reset. The old two-panel copy is
   // gone rather than translated: keeping it would leave zh users a wording that
   // says which kind of email an address received, which is the account-existence
   // signal the single panel exists to hide.
-  'Enter your code': '输入验证码',
   'We sent a 6-digit code to {email}. Check spam if it is not there.':
     '我们已向 {email} 发送了 6 位验证码。如果收件箱里没有，请查看垃圾邮件。',
   'Verification code': '验证码',
@@ -50,11 +42,7 @@ export const ZH_SCREENS_A: Record<string, string> = {
   'Checking…': '验证中…',
   'Send a new code': '重新发送验证码',
   'Back': '返回',
-  'Continue locally →': '以本地模式继续 →',
-  'Sign in to {label}': '登录以{label}',
   'Email': '邮箱',
-  'Password': '密码',
-  'At least 8 characters': '至少 8 个字符',
   'Date of birth': '出生日期',
   'Month of birth': '出生月份',
   'Month': '月',
@@ -63,16 +51,11 @@ export const ZH_SCREENS_A: Record<string, string> = {
   'Year of birth': '出生年份',
   'Year': '年',
   'I agree to the Terms of Service and Privacy Policy': '我同意服务条款和隐私政策',
-  'I agree to the': '我同意',
   'Terms of Service': '《服务条款》',
   'and': '和',
   'Privacy Policy': '《隐私政策》',
   'Forgot your password?': '忘记密码？',
-  'Signed up with Google or ChatGPT? Use that button, or reset your password.':
-    '用 Google 或 ChatGPT 注册的？请用对应的按钮登录，或重置密码。',
   'or': '或',
-  'Sign up with Google': '使用 Google 注册',
-  'Sign in with Google': '使用 Google 登录',
   // Upgrade-framing phrases (stored in English by their set sites, translated
   // at the display site via t(framingLabel)).
   'share this companion': '分享这个伙伴',

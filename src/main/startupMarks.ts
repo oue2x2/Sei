@@ -169,8 +169,6 @@ const FIRST_VIEW_KINDS = new Set([
   'skin-setup',
   'sui-meet',
   'awaken',
-  'auth-choice',
-  'onboarding',
   'mc-setup',
   'games-picker',
 ]);

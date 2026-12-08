@@ -162,14 +162,9 @@ export const ZH_ONBOARD: Record<string, string> = {
 
   /* ── Sign-in / sign-up panel ──────────────────────────────────────── */
   Email: '邮箱',
-  Password: '密码',
-  'Forgot password?': '忘记密码？',
-  'Enter your email above first.': '请先在上面填写你的邮箱。',
   // 260804 — code panel. Both the signup and the forgot-password path land
   // here, and the copy names neither (see screens-a.ts).
   "Couldn't send the code. Try again in a moment.": '验证码发送失败，请稍后再试。',
-  'Enter the 6-digit code we emailed you. Check spam if it is not there.':
-    '请输入我们发送到你邮箱的 6 位验证码。如果收件箱里没有，请查看垃圾邮件。',
   'Verification code': '验证码',
   'Verify': '验证',
   'Checking...': '验证中……',
@@ -180,23 +175,14 @@ export const ZH_ONBOARD: Record<string, string> = {
   "Couldn't check that code. Try again.": '无法验证该验证码，请重试。',
   'Creating account...': '正在创建账号……',
   'Create account': '创建账号',
-  'Signing in...': '正在登录……',
   'Sign in': '登录',
   'Continue with Google': '使用 Google 继续',
-  'I already have an account': '我已经有账号了',
-  'New here? Create an account': '新来的？创建一个账号',
   "I'm new here": '我是新来的',
   'Use my own API key': '使用自己的 API 密钥继续',
   'I agree': '我同意',
   'One more thing: the {terms} and {privacy}.': '还有一件事：请阅读{terms}和{privacy}。',
   'Terms of Service': '服务条款',
   'Privacy Policy': '隐私政策',
-  'I agree to the {terms} and {privacy}': '我同意{terms}和{privacy}',
-  Terms: '服务条款',
-  Birthday: '生日',
-  'Birth month': '出生月份',
-  'Birth day': '出生日期',
-  'Birth year': '出生年份',
   Month: '月份',
   Day: '日期',
   Year: '年份',

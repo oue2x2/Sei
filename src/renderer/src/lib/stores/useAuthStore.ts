@@ -55,8 +55,8 @@ export type PendingShareIntent = { characterId: string; createdAt: number } | nu
 export const PENDING_SHARE_INTENT_TTL_MS = 5 * 60 * 1000;
 
 /**
- * D-10 framing micro-copy. Null when SignInModal is opened directly from
- * AuthChoiceScreen; set to one of the three feature labels when opened via
+ * D-10 framing micro-copy. Null when SignInModal is opened without an
+ * upgrade context; set to one of the three feature labels when opened via
  * the inline-upgrade flow (plan 07+).
  */
 export type UpgradeFraming =

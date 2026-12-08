@@ -45,7 +45,6 @@ import { beginSeilinkTour } from './lib/seilink/seilinkTour';
 import { useDataStore, subscribeIpc } from './lib/stores/useDataStore';
 import { MacosWindow } from './components/MacosWindow';
 import { IconRail } from './components/IconRail';
-import { OnboardingScreen } from './screens/OnboardingScreen';
 import { OnboardApp, type OnboardResult } from './onboard/OnboardApp';
 import { SuiPrefsScene } from './onboard/SuiPrefsScene';
 import { TutorialOverlay } from './components/tutorial/TutorialOverlay';
@@ -117,7 +116,6 @@ import { resolveBootRoute } from './lib/bootRoute';
 import { reportFirstView, timeAuthWait } from './lib/firstView';
 import { markRenderer } from './lib/rendererMarks';
 import { BootSplash } from './components/BootSplash';
-import { AuthChoiceScreen } from './screens/AuthChoiceScreen';
 import { AcceptToSModal } from './components/AcceptToSModal';
 import { OfflineRetryModal } from './components/OfflineRetryModal';
 import { HardStopModal } from './components/HardStopModal';
@@ -1071,8 +1069,8 @@ export function App(): React.ReactElement {
 
       // ── Pitfall A8 routing (Phase 10) ─────────────────────────────────
       //   session.bin OK            → kind:'home' (signed-in path)
-      //   no session, api_key.bin OK → AuthChoice; Continue Locally → home
-      //   no session, no api_key.bin → AuthChoice; Continue Locally → onboarding
+      //   no session                 → the onboarding scene (its sign-in
+      //                                card when the profile is set up)
       //
       // The auth state comes from main's snapshot below (261029). The store's
       // mirror alone was not enough: it defaults to `local` and main's first
@@ -1137,7 +1135,7 @@ export function App(): React.ReactElement {
   // ── Auth-state transitions driven by the Supabase auth-event push
   //    (initAuthState → onAuthState). We don't await any IPC ourselves.
   //
-  //    Upward (local → signed_in): land on home from auth-choice/loading.
+  //    Upward (local → signed_in): the sign-in surfaces route themselves.
   //    Downward (signed_in → local): BL-04 fix — sign-out from Settings or a
   //    successful delete-account flips authState to 'local' but the user was
   //    parked on the Settings view, whose Account panel is now hidden,
@@ -1161,12 +1159,9 @@ export function App(): React.ReactElement {
     if (authState.kind === 'signed_in' && prev !== null && prev !== 'signed_in') {
       setHomeTab('home');
     }
-    // 261029 review: not from 'loading'. The boot routing picks the first
-    // view (it waits for main's state), and jumping home from here raced it:
-    // a signed-in account with no profile yet belongs in onboarding.
-    if (authState.kind === 'signed_in' && view.kind === 'auth-choice') {
-      navigate({ kind: 'home' });
-    } else if (
+    // Signed-in landings are routed by the boot routing and the sign-in
+    // surfaces (261029: jumping home from here raced the boot routing).
+    if (
       authState.kind === 'local' &&
       view.kind === 'settings' &&
       prev === 'signed_in'
@@ -1295,8 +1290,6 @@ export function App(): React.ReactElement {
   // hairline can span the full width (including under the macOS traffic lights)
   // when there's no rail to read as continuous chrome on the left.
   const railHidden =
-    view.kind === 'onboarding' ||
-    view.kind === 'auth-choice' ||
     view.kind === 'skin-setup' ||
     // 260703 procgen — the unique-companion flow is a full-page ritual surface
     // (like onboarding), so the rail is hidden.
@@ -1429,32 +1422,6 @@ export function App(): React.ReactElement {
                 a custom background is active, like the rest of the chrome. */}
             <div style={elbowStyle}>
               <main style={mainStyle}>
-                {view.kind === 'auth-choice' && (
-                  <AuthChoiceScreen
-                    onChooseLocal={() => {
-                      // Pitfall A8: api_key.bin OK → home (already onboarded);
-                      // else onboarding step 0. An onboarded local user with
-                      // skin setup still pending resumes the dedicated step.
-                      void (async () => {
-                        try {
-                          const hasKey = await sei.hasApiKey();
-                          if (!hasKey) { navigate({ kind: 'onboarding', isReonboard: false }); return; }
-                          const cfg = await sei.getConfig();
-                          if (cfg.skin_setup_pending) { navigate({ kind: 'skin-setup' }); return; }
-                          navigate({ kind: 'home' });
-                        } catch {
-                          navigate({ kind: 'onboarding', isReonboard: false });
-                        }
-                      })();
-                    }}
-                  />
-                )}
-                {view.kind === 'onboarding' && (
-                  <OnboardingScreen
-                    isReonboard={view.isReonboard}
-                    signedIn={authState.kind === 'signed_in'}
-                  />
-                )}
                 {view.kind === 'skin-setup' && <SkinSetupScreen />}
                 {view.kind === 'home' && <CharactersScreen />}
                 {view.kind === 'awaken' && <AwakenScreen />}
@@ -1489,13 +1456,11 @@ export function App(): React.ReactElement {
               <MiniTile />
               {/*
                 LogsBar — quick task 260508-mun item 5. Hidden during
-                onboarding and auth-choice (pre-app surfaces).
+                skin setup (a pre-app surface).
                 ui-A7: ALSO hidden unless the user has explicitly flipped
                 the Settings → Show developer console toggle.
               */}
               {devConsoleVisible &&
-              view.kind !== 'onboarding' &&
-              view.kind !== 'auth-choice' &&
               view.kind !== 'skin-setup' ? (
                 <LogsBar />
               ) : null}
