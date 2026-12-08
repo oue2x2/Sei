@@ -126,13 +126,29 @@ describe('gatherAction with low air', () => {
     expect(dug).toEqual([10])
   })
 
-  it('stops after swimming up MAX_AIR_BREAKS times and says why', async () => {
+  // 261207 (quality pass 77): by name, stone that is only under water is
+  // left up front (blockPick.js isWetBlock).
+  it('by name, says the only stone in range is under water and digs nothing', async () => {
+    const { blocks, water } = stoneBed()
+    blocks.pop() // no dry stone
+    const { bot, solid } = makeBot({ blocks, water })
+    finder(bot, solid)
+    const digAction = vi.fn(async () => 'dug stone')
+    const goTo = vi.fn(async () => 'reached')
+    const r = await gatherAction({ name: 'stone', count: 4 }, bot, {}, { goTo, digAction })
+    expect(digAction).not.toHaveBeenCalled()
+    expect(goTo).not.toHaveBeenCalled()
+    expect(r).toMatch(/^gathered 0\/4 stone: the only stone within 32m is under water \(the nearest at \d+,59,0\)/)
+    expect(r).toMatch(/on dry land/)
+  })
+
+  it('stops after swimming up MAX_AIR_BREAKS times and says why (an x,y,z vein under water)', async () => {
     const { blocks, water } = stoneBed()
     blocks.pop() // no dry stone
     const { bot, solid } = makeBot({ blocks, water })
     finder(bot, solid)
     const digAction = vi.fn(async () => `${AIR_STOP_PREFIX}: you were running out of air`)
-    const r = await gatherAction({ name: 'stone', count: 4 }, bot, {}, { goTo: vi.fn(async () => 'reached'), digAction })
+    const r = await gatherAction({ x: 1, y: 59, z: 0, count: 4 }, bot, {}, { goTo: vi.fn(async () => 'reached'), digAction })
     expect(digAction).toHaveBeenCalledTimes(MAX_AIR_BREAKS)
     expect(r).toMatch(/ran low on air under water 2 times and swam up each time/)
   })

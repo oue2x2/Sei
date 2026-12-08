@@ -23,11 +23,12 @@ import { goTo as realGoTo, dropWalkOpts, VERTICAL_HINT_RE } from './pathfind.js'
 import { noteUnreachable, isUnreachableResult, unreachableDetail, knownUnreachableLine } from './unreachable.js'
 import { whereFromYou } from '../observers/whereFromYou.js'
 import { inventoryCounts, stepToDrop as realStepToDrop } from './pickup.js'
-import { dropItemsFor } from './mineVein.js'
+import { dropItemsFor, underWaterText } from './mineVein.js'
 import { droppedItemName } from '../observers/entities.js'
 import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
 import { resolveTerm } from '../loose-terms.js'
 import { pickBlock } from './blockPick.js'
+import { isWaterBlock } from './air.js'
 
 // An out-of-range dig only says something about the block when she ended up
 // within this distance of it (the rule registry.js and unreachable.js keep).
@@ -42,6 +43,11 @@ const VERTICAL_HINT = VERTICAL_HINT_RE
 const DROP_WAIT_MS = 1000
 const DROP_POLL_MS = 100
 const DROP_LOOK_M = 6
+// 261207 (quality pass 77): a drop in water floats up and drifts with the
+// current (12-07 scorecard gather_craft-01: the one stone dug under water
+// never reached the bag and was not found 6m from the bed), so a dug cell
+// that filled with water is searched wider.
+const DROP_LOOK_WET_M = 12
 const DROP_WALK_MS = 3000
 
 function isItemEntity(e) {
@@ -114,6 +120,11 @@ function findNamedBlock(bot, name, maxDistance) {
     return { reason: `every ${name} nearby (${pick.skipped}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one` }
   }
   const p = pick.pos
+  // 261207 (quality pass 77): every one in range is under water (blockPick.js
+  // isWetBlock). In the 12-07 scorecard both gather_craft runs dug stone off a
+  // lake bed by name, ran out of air, swam up and lost the drops. Said here
+  // so the brain can look on dry land; an explicit x,y,z still digs it.
+  if (pick.wet) return { reason: underWaterText(name, maxDistance, p) }
   const block = bot.blockAt?.(new Vec3(p.x, p.y, p.z))
   return block ? { block } : { reason: `no ${name} within ${maxDistance}m` }
 }
@@ -154,14 +165,14 @@ async function resolveTarget(args, bot) {
  * already lying there before the dig (`before`, a set of entity ids) are not
  * ours, even when their name has not decoded.
  */
-function dropsOnGround(bot, items, around, before) {
+function dropsOnGround(bot, items, around, before, lookM = DROP_LOOK_M) {
   const out = []
   if (!around) return out
   for (const e of Object.values(bot.entities ?? {})) {
     if (!isItemEntity(e) || e.isValid === false || !e.position) continue
     if (before?.has(e.id)) continue
     const d = Math.hypot(e.position.x - around.x, e.position.y - around.y, e.position.z - around.z)
-    if (d > DROP_LOOK_M) continue
+    if (d > lookM) continue
     const it = droppedItemName(e)
     // An item whose name has not decoded yet may be ours.
     if (it && !items.includes(it.name)) continue
@@ -284,7 +295,13 @@ export async function digToolAction(args, bot, config, _deps) {
   if (signal?.aborted) return 'aborted'
   // Still not in the bag: one short walk onto the drop where it actually lies
   // (it can bounce or roll off the spot the dig walked to).
-  let lying = got === 0 ? dropsOnGround(bot, items, pos, itemsBefore) : []
+  let wetDig = false
+  try {
+    wetDig = isWaterBlock(bot.blockAt?.(pos)) ||
+      isWaterBlock(bot.blockAt?.(new Vec3(pos.x, pos.y + 1, pos.z)))
+  } catch {}
+  const lookM = wetDig ? DROP_LOOK_WET_M : DROP_LOOK_M
+  let lying = got === 0 ? dropsOnGround(bot, items, pos, itemsBefore, lookM) : []
   if (got === 0 && lying.length && !signal?.aborted) {
     const ep = lying[0].position
     await goTo(bot, Math.floor(ep.x), Math.floor(ep.y), Math.floor(ep.z), 1, DROP_WALK_MS, signal, dropWalkOpts(name))
@@ -301,7 +318,7 @@ export async function digToolAction(args, bot, config, _deps) {
       got = gainOf(before, bot, items)
     }
     if (signal?.aborted) return 'aborted'
-    lying = got === 0 ? dropsOnGround(bot, items, pos, itemsBefore) : []
+    lying = got === 0 ? dropsOnGround(bot, items, pos, itemsBefore, lookM) : []
   }
 
   const base = r.replace(' (pickup walk did not reach)', '')

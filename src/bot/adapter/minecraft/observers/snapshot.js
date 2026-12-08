@@ -113,6 +113,26 @@ export function resolveOwner(bot, pinUsername, companions) {
 // "(NaN blocks away)". Compute the straight-line distance from the raw coords
 // with a hard Number.isFinite gate on every component and return null (→ omit
 // the parenthetical) when any is non-finite. Pure + exported for unit testing.
+/**
+ * 261207 (quality pass 77): the aggro tally (observers/aggro.js) with the ids
+ * of the mobs it counts, or null when the player is not near enough for it
+ * (AGGRO_PAIR_RANGE, the same rule as the aggro line).
+ */
+function ownerAggroTally(bot, ownerEnt) {
+  const me = bot?.entity
+  if (!ownerEnt?.position || !me?.position) return null
+  try {
+    const dist = ownerDistanceBlocks(ownerEnt.position, me.position)
+    if (dist == null || dist > AGGRO_PAIR_RANGE) return null
+    return tallyAggro({
+      mobs: Object.values(bot.entities ?? {}).filter((m) => !isDeadEntity(bot, m)),
+      selfPos: me.position,
+      ownerPos: ownerEnt.position,
+      withIds: true,
+    })
+  } catch { return null }
+}
+
 export function ownerDistanceBlocks(ownerPos, selfPos) {
   if (!ownerPos || !selfPos) return null
   const ax = Number(ownerPos.x), ay = Number(ownerPos.y), az = Number(ownerPos.z)
@@ -322,7 +342,15 @@ export function composeSnapshot(bot, opts = {}) {
   if (inFlight?.name === 'attackEntity') {
     try { fight = attackRunState(bot) } catch { fight = null }
   }
-  const ents = nearbyEntities(bot, { radius: ENTITY_RADIUS, count: MAX_ENTITIES, pin: ownerPinName, pins: companions, pinIds: fight?.targetId != null ? [fight.targetId] : [], requireLineOfSight: true })
+  // 261207 (quality pass 77): the hostiles the aggro line below puts on the
+  // player or on her are listed too, out of sight or not. In the 12-07
+  // scorecard combat_night-02 the aggro line said "creeper 1x on Alex" while
+  // `nearby entities` left it out (behind the shelter wall from where she
+  // stood), so the line had no position or distance to go with it until the
+  // creeper was 3 blocks from the player.
+  const aggroTally = ownerAggroTally(bot, owner?.player?.entity)
+  const pinIds = [...(fight?.targetId != null ? [fight.targetId] : []), ...(aggroTally?.ids ?? [])]
+  const ents = nearbyEntities(bot, { radius: ENTITY_RADIUS, count: MAX_ENTITIES, pin: ownerPinName, pins: companions, pinIds, requireLineOfSight: true })
 
   const lines = []
   // Which world this is (multi-world memory). Surfaced first so the bot anchors
@@ -631,7 +659,7 @@ export function composeSnapshot(bot, opts = {}) {
       // silently omits it reads as "nothing is happening". Best-effort.
       if (dist != null && dist <= AGGRO_PAIR_RANGE) {
         try {
-          const tally = tallyAggro({
+          const tally = aggroTally ?? tallyAggro({
             mobs: Object.values(bot.entities ?? {}).filter((m) => !isDeadEntity(bot, m)),
             selfPos: me.position,
             ownerPos: ownerEnt.position,

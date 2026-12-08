@@ -52,6 +52,16 @@ function facingDot(mob, targetPos) {
   return (dx * -Math.sin(yaw) + dz * -Math.cos(yaw)) / len
 }
 
+/**
+ * 261207 (quality pass 77): the mob faces `pos` within the aggro cone (the
+ * same inference as tallyAggro, for one mob and one target).
+ */
+export function facesToward(mob, pos) {
+  if (!mob?.position || !finitePos(pos)) return false
+  const dot = facingDot(mob, pos)
+  return dot != null && dot >= COS_HALF_CONE
+}
+
 function dist2d(a, b) {
   const d = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
   return Number.isFinite(d) ? d : Infinity
@@ -68,13 +78,21 @@ function finitePos(p) {
  *
  * Pure — takes plain positions so it is testable without a bot.
  *
- * @param {{ mobs: Array<object>, selfPos: {x:number,y:number,z:number}, ownerPos: {x:number,y:number,z:number}, radius?: number }} args
- * @returns {{ onSelf: Record<string,number>, onOwner: Record<string,number>, unclear: number, total: number }}
+ * `withIds` (261207, quality pass 77) adds `ids`: the entity ids of the mobs
+ * counted on either of us, so the snapshot can list them (see snapshot.js).
+ *
+ * @param {{ mobs: Array<object>, selfPos: {x:number,y:number,z:number}, ownerPos: {x:number,y:number,z:number}, radius?: number, withIds?: boolean }} args
+ * @returns {{ onSelf: Record<string,number>, onOwner: Record<string,number>, unclear: number, total: number, ids?: number[] }}
  */
-export function tallyAggro({ mobs, selfPos, ownerPos, radius = AGGRO_RADIUS }) {
+export function tallyAggro({ mobs, selfPos, ownerPos, radius = AGGRO_RADIUS, withIds = false }) {
   const out = { onSelf: {}, onOwner: {}, unclear: 0, total: 0 }
+  if (withIds) out.ids = []
   if (!finitePos(selfPos) || !finitePos(ownerPos) || !Array.isArray(mobs)) return out
-  const bump = (side, name) => { side[name] = (side[name] ?? 0) + 1 }
+  let current = null
+  const bump = (side, name) => {
+    side[name] = (side[name] ?? 0) + 1
+    if (out.ids && current?.id != null) out.ids.push(current.id)
+  }
 
   for (const m of mobs) {
     if (!m || !HOSTILE_MOBS.has(m.name)) continue
@@ -84,6 +102,7 @@ export function tallyAggro({ mobs, selfPos, ownerPos, radius = AGGRO_RADIUS }) {
     if (dSelf > radius && dOwner > radius) continue
 
     out.total += 1
+    current = m
     // A mob can only be chasing someone it is near enough to chase.
     const selfDot = dSelf <= radius ? facingDot(m, selfPos) : null
     const ownerDot = dOwner <= radius ? facingDot(m, ownerPos) : null
