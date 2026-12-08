@@ -9,10 +9,18 @@
 // exchange from main never completed, ChatGPT's token exchange went to
 // auth.openai.com from a China IP, and BYOK OpenAI calls were refused.
 //
-// The dispatcher half; systemProxy.js installs it. Importing this module
-// loads the undici package, which claims undici's global dispatcher slot
-// with its own Agent when the slot is empty, so only systemProxy.js may
-// import it, and only after Node's built-in fetch has made its Agent.
+// The dispatcher half; systemProxy.js installs it. Only systemProxy.js may
+// import it, and only after Node's built-in fetch has made its Agent: the
+// undici package claims undici's global dispatcher slot with its own Agent
+// when it loads into an empty slot.
+//
+// 261207 (T652, launch speed): importing this module no longer loads the
+// undici package. It takes only undici's Dispatcher base class (3 small
+// files); the package itself (110 files, ~1 MB, many hundreds of ms of
+// synchronous loading on a cold Windows start, in front of the window's
+// first page) loads on the first request that a proxy serves. A DIRECT-only
+// user never loads it, and the dispatcher goes into the slot sooner than
+// before, so no request can pass it by.
 //
 // One undici global dispatcher asks a resolver
 // (main: Chromium's session.resolveProxy; bot: a snapshot main took at fork)
@@ -41,8 +49,37 @@
 // bypasses loopback on its own, and LAN targets (an Ollama box, a Stardew
 // client) worked direct before this change, so they keep doing that.
 
-import { Dispatcher, ProxyAgent, Socks5ProxyAgent, getGlobalDispatcher } from 'undici'
+// The same class as the package's `Dispatcher` export (the package index
+// re-exports this file, and both resolve to one cached module), without the
+// rest of the package. undici has no `exports` map, so the path is public.
+import DispatcherBase from 'undici/lib/dispatcher/dispatcher.js'
 import { hasSocks4Entry, isLocalHost, originOf, proxyChainFromPac } from './proxyPac.js'
+
+const Dispatcher = /** @type {typeof import('undici').Dispatcher} */ (DispatcherBase)
+
+/** undici's global dispatcher slot, shared with Node's built-in fetch. */
+const GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1')
+
+/** What undici's getGlobalDispatcher returns, without loading the package. */
+function getGlobalDispatcher() {
+  return /** @type {any} */ (globalThis)[GLOBAL_DISPATCHER]
+}
+
+/** @type {Promise<typeof import('undici')> | null} */
+let undiciLoading = null
+/** @type {typeof import('undici') | null} */
+let undiciLoaded = null
+
+/**
+ * The undici package, for its proxy agents. Loaded once, on the first request
+ * a proxy serves. The slot is filled by then, so loading it leaves the slot
+ * alone.
+ * @returns {Promise<typeof import('undici')>}
+ */
+export function loadUndici() {
+  undiciLoading ??= import('undici').then((m) => (undiciLoaded = m))
+  return undiciLoading
+}
 
 export { proxyChainFromPac, proxyUriFromPac, hasSocks4Entry, isLocalHost, snapshotResolver } from './proxyPac.js'
 
@@ -187,13 +224,13 @@ function failHandler(handler, err) {
  * @typedef {object} SystemProxyOptions
  * @property {(url: string) => Promise<string> | string} resolve
  *   Chromium-style answer for a URL ("PROXY h:p; DIRECT", "DIRECT", ...).
- * @property {Dispatcher} [direct]  Dispatcher for DIRECT (default: the current global one).
+ * @property {import('undici').Dispatcher} [direct]  Dispatcher for DIRECT (default: the current global one).
  * @property {number} [ttlMs]
  * @property {number} [failedTtlMs]
  * @property {number} [deadMs]
  * @property {number} [resolveTimeoutMs]
  * @property {() => number} [now]
- * @property {(uri: string) => Dispatcher} [makeAgent]  Test seam.
+ * @property {(uri: string) => import('undici').Dispatcher} [makeAgent]  Test seam.
  * @property {(line: string) => void} [log]
  */
 
@@ -216,7 +253,7 @@ export class SystemProxyDispatcher extends Dispatcher {
     this.cache = new Map()
     /** @type {Map<string, Promise<Array<string | null>>>} */
     this.inflight = new Map()
-    /** @type {Map<string, Dispatcher>} */
+    /** @type {Map<string, import('undici').Dispatcher>} */
     this.agents = new Map()
     /** @type {Map<string, number>} proxy URI -> dead until (epoch ms) */
     this.deadUntil = new Map()
@@ -225,6 +262,7 @@ export class SystemProxyDispatcher extends Dispatcher {
     this.loggedSocks4 = false
     /** proxy|code pairs already logged as a one-request fall-through. */
     this.loggedNext = new Set()
+    this.loggedLoadFailure = false
   }
 
   /** @param {string} origin @param {Array<string | null>} chain @param {boolean} failed */
@@ -371,6 +409,24 @@ export class SystemProxyDispatcher extends Dispatcher {
     }
     const proxy = chain[i]
     if (proxy === null) return this.direct.dispatch(opts, handler)
+    if (!undiciLoaded && this.makeAgent === defaultMakeAgent && !this.agents.has(proxy)) {
+      // First proxied request: load the proxy agents, then carry on from here.
+      // Nothing was sent yet. If undici cannot load, nothing can be proxied;
+      // go DIRECT, as a failed install used to leave every request.
+      loadUndici()
+        .then(
+          () => this.dispatchVia(chain, origin, opts, handler, i, lastErr, ignoreDead),
+          (err) => {
+            if (!this.loggedLoadFailure) {
+              this.loggedLoadFailure = true
+              this.log(`[net] proxy agents not loaded, going direct: ${err?.message ?? err}`)
+            }
+            return this.direct.dispatch(opts, handler)
+          },
+        )
+        .catch((err) => failHandler(handler, /** @type {Error} */ (err)))
+      return true
+    }
     const wrapped = failoverHandler(handler, (err, kind) => {
       if (kind === 'dead') this.markDead(proxy, err, origin)
       else this.noteFallthrough(proxy, err, origin)
@@ -425,6 +481,8 @@ function errorCode(err) {
 
 /** @param {string} uri */
 function defaultMakeAgent(uri) {
+  // dispatchVia loads undici before the first call.
+  const { ProxyAgent, Socks5ProxyAgent } = /** @type {typeof import('undici')} */ (undiciLoaded)
   if (uri.startsWith('socks5://')) return new Socks5ProxyAgent(uri)
   return new ProxyAgent({ uri })
 }
