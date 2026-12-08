@@ -75,6 +75,10 @@ describe('chat.js death routing', () => {
     // Wakes a turn, but is not the player speaking, so it cannot preempt.
     expect(e.suppressInterrupt).toBe(false)
     expect(e.playerSpoke).toBe(false)
+    // 261208 (pass 78): nobody said it, so the brain records it as a game
+    // event with this fact, not as a player line.
+    expect(e.notSaid).toBe(true)
+    expect(e.eventFact).toBe('Ouen died (Alex was blown up by Creeper)')
   })
 
   it("drops the bot's OWN death line (connect.js emits sei:death for it)", () => {

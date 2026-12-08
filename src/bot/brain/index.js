@@ -316,7 +316,11 @@ export async function start({ config, adapter, logger = console, onTerminalError
       // 260921: EXCEPT a game event (evt.gameEvent: a new day, 10 PM). Nobody
       // said it, so it has no place in the conversation transcript, where it
       // read as a speaker and reset "has the player spoken since my last line".
-      if (!evt.gameEvent) {
+      // 261208 (pass 78): nor a notice that rides the chat channel for its
+      // wake but that nobody said (evt.notSaid: the player's death). It goes
+      // in as a "game:" line too, with its fact; the turn it wakes is framed
+      // as before.
+      if (!evt.gameEvent && !(evt.notSaid === true && evt.playerSpoke !== true)) {
         try { orchestrator.recordIncomingChat?.(evt.username, evt.text, { companion: evt.fromCompanion === true }) } catch {}
       } else {
         // 261014: it still happened, so it is a "game:" line in the transcript.

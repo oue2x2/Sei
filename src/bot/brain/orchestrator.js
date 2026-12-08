@@ -56,9 +56,9 @@ import {
 } from './prompts.js'
 import { normalizeNextStep, nextStepMemoryLine, normalizePlayerLine, parsePlanGameField, PLAN_GAMES } from './nextStep.js'
 import { buildAnthropicTools } from './schemaBridge.js'
-import { createInflightTracker, describeArgs } from './inflight.js'
+import { createInflightTracker, describeArgs, progressClause } from './inflight.js'
 import { createConvoMemory, playerLabel } from './convoMemory.js'
-import { answersOwnLine, lineLeftUnanswered, ownRepeatsNote, recentOwnTurns, repeatedAskTurn } from './ownRepeats.js'
+import { answersOwnLine, fightLinesNote, lineLeftUnanswered, ownRepeatsNote, recentOwnTurns, repeatedAskTurn } from './ownRepeats.js'
 import { createLookupLog, extractServerLookup } from './lookups.js'
 import {
   describeActionEvent, describeAttackEvent, describeDeathEvent, actionEventKey,
@@ -328,6 +328,19 @@ export const IDLE_SAY_GAP_MS = 0
  */
 export function isStartedTrigger(triggerEvent) {
   return triggerEvent === 'sei:idle' || triggerEvent === 'idle' || triggerEvent === 'sei:loop_end'
+}
+
+/**
+ * 261208 (quality pass 78): a fight turn, so a line said on it is a fight
+ * line (ownRepeats fightTurns): a hit or heads-up (sei:attacked, which also
+ * carries the player being hit), or the result of her own fight action.
+ * @param {string|null|undefined} trigger  the turn's iteration trigger
+ * @param {string|null|undefined} completedAction  the action whose result the turn reads
+ * @param {Set<string>} fightActions  the adapter's fight actions
+ */
+export function isFightLineTurn(trigger, completedAction, fightActions) {
+  if (trigger === 'sei:attacked') return true
+  return trigger === 'sei:action_complete' && !!completedAction && !!fightActions?.has?.(completedAction)
 }
 
 export function shouldSuppressIdleSay({ triggerEvent, lastSelf, lastPlayer, now = Date.now(), gapMs = IDLE_SAY_GAP_MS }) {
@@ -1793,7 +1806,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   // line. Note: with a lead delay, a suspending world action dispatched right
   // after emitSayCalls may begin before the words land — acceptable (and arguably
   // realistic) for this opt-in mode; quit() is the one teardown that waits.
-  function emitChatMessages(line, leadMs = 0, { started = false } = {}) {
+  function emitChatMessages(line, leadMs = 0, { started = false, fight = false } = {}) {
     const msgs = splitChatMessages(line, config.persona?.punctuation)
     if (msgs.length) _lastChatSendDeadline = Date.now() + leadMs + (msgs.length - 1) * 550
     msgs.forEach((msgRaw, i) => {
@@ -1811,7 +1824,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       // greeting still in the queue, and re-answered a question whose answer
       // was still being "typed" (with a different answer).
       const at = leadMs + i * 550
-      convoMemory.recentChat.pushSelf(config.persona.name, msg, { sentAt: Date.now() + Math.max(0, at), started })
+      convoMemory.recentChat.pushSelf(config.persona.name, msg, { sentAt: Date.now() + Math.max(0, at), started, fight })
       const send = () => {
         logChatOut(msg)
         try { adapter.chat(msg) } catch {}
@@ -1911,6 +1924,8 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     // 261206 (pass 76): a line said on a quiet turn of her own is recorded
     // as one she started (ownRepeats startedTurns).
     const startedLine = isStartedTrigger(loop._currentIterationTrigger ?? loop._triggerEvent)
+    // 261208 (pass 78): a line said on a fight turn (ownRepeats fightTurns).
+    const fightLine = isFightLineTurn(loop._currentIterationTrigger ?? loop._triggerEvent, loop._completedAction, caps.fightActions)
     if ((loop._currentIterationTrigger ?? loop._triggerEvent) === 'sei:attacked') {
       _lastFightLineAt = Date.now()
       _lastFightMobId = loop._fightMobId ?? null
@@ -1951,7 +1966,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       for (const msg of msgs) {
         try { logChatOut(msg) } catch {}
         try { onSeiChatReply(msg) } catch (err) { logger.warn?.(`[sei/orch] onSeiChatReply failed: ${err?.message ?? err}`) }
-        try { convoMemory.recentChat.pushSelf(config.persona.name, msg, { started: startedLine }) } catch {}
+        try { convoMemory.recentChat.pushSelf(config.persona.name, msg, { started: startedLine, fight: fightLine }) } catch {}
       }
 
       lastActionResult = 'said (sei chat)'
@@ -1966,7 +1981,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     const leadMs = config.realistic_typing
       ? readingDelayMs(loop?._triggerData?.text) + typingDelayMs(line)
       : 0
-    emitChatMessages(line, leadMs, { started: startedLine })
+    emitChatMessages(line, leadMs, { started: startedLine, fight: fightLine })
     lastActionResult = 'said'
     return { emitted: true, content: 'said' + repeatNote }
   }
@@ -2165,7 +2180,18 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   // line a joke) from 6/6 to 0-3/6 spoken, because she counted "they can see
   // me fighting" as told (scripts/quality-eval/pass17-probe.mjs).
   const RECENT_LINE_TOLD_MS = 15_000
+  // 261208 (pass 78): the lines she said in earlier fights (ownRepeats
+  // fightLinesNote), on every fight turn. Never throws.
+  function earlierFightLines(now = Date.now()) {
+    try {
+      const t = fightLinesNote(convoMemory?.recentChat?._internal?.selfLines, { now })
+      return t ? ` ${t}` : ''
+    } catch { return '' }
+  }
   function fightToldSuffix(data = null) {
+    return fightToldText(data) + earlierFightLines()
+  }
+  function fightToldText(data = null) {
     const now = Date.now()
     const ago = now - _lastFightLineAt
     // 261111 (pass 51): "this fight" was any hit within 30s, so a second
@@ -3052,10 +3078,25 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       fromTeammate: teammate === true,
       ownAction,
       replyOptional,
+      progress: humanLine && action ? actionProgressNow() : null,
     })) + crossedTail + (humanLine ? heartbeatNowTail() + ownRepeatsTail(crossed ? 'greeted' : 'reply') : '') +
       (repeatAsk ? `\n\n${repeatAsk.note}` : '') +
       // 261112: their line cut her off mid-line (see cutInOf).
       (humanLine && cutIn && !unanswered ? `\n\n${NUDGES.cutOff(cutIn.line)}` : '')
+  }
+
+  // 261208 (pass 78): how far the running action has got, for the head of a
+  // mid-action reply turn (NUDGES.actionTurn progress). A gather is counted
+  // off what she carries now, the same way the snapshot's in_flight line is.
+  function actionProgressNow() {
+    const cur = inflight.current()
+    if (!cur) return null
+    const items = cur.progress?.items
+    let inventory = null
+    if (Array.isArray(items) && items.length && typeof caps.carriedCounts === 'function') {
+      try { inventory = caps.carriedCounts(items) ?? null } catch { inventory = null }
+    }
+    return progressClause(cur, { inventory }) || null
   }
 
   // 261023 (pass 25): NUDGES.goodbyeNotStarted for a player line that opens a
@@ -5094,6 +5135,7 @@ function maybeWarnByteCap(loop, warned) {
       // R1-R4 gating does not apply (text-only terminates the loop as
       // before).
       loop._currentIterationTrigger = 'sei:action_complete'
+      loop._completedAction = data?.name ?? null
     }
 
     // 260514-gam D3: drain the batched queue. The model emitted N tool_uses
@@ -5185,7 +5227,9 @@ function maybeWarnByteCap(loop, warned) {
     // 261020 (pass 20): her fresh line, when this is the result of her own
     // action (a player line folded in already carries the reply form).
     // 261031 (pass 32): plus the open asks when a walk reached the player.
-    const resultEventText = extraEventText ?? ([arrivalAskText(data), resultRepeatsTail(loop).trim()].filter(Boolean).join('\n\n') || null)
+    // 261208 (pass 78): after her fight action, the lines from earlier fights.
+    const fightTail = caps.fightActions.has(data?.name) ? earlierFightLines().trim() : ''
+    const resultEventText = extraEventText ?? ([arrivalAskText(data), resultRepeatsTail(loop).trim(), fightTail].filter(Boolean).join('\n\n') || null)
     try {
       loop.appendToolResults(pendingResults, {
         snapshot: snapshotText(),
@@ -5342,6 +5386,7 @@ function maybeWarnByteCap(loop, warned) {
       const resultStr = visualizeText ?? String(data?.result ?? 'done')
       eventText = `previous action completed: ${data?.name ?? 'action'} -> ${resultStr}`
       loop._currentIterationTrigger = 'sei:action_complete'
+      loop._completedAction = data?.name ?? null
       // 261016 (pass 9c): she answered a player line while this ran without
       // starting anything ("on it, after this stone batch"); bring that line
       // back now, so a new order is not lost behind her own next step.
@@ -5356,7 +5401,12 @@ function maybeWarnByteCap(loop, warned) {
       else if (!deferredCarry?.viaWalk) deferredCarry = null
       if (replyDeferred?.length) eventText = `${eventText}\n\n${NUDGES.deferredReplies(replyDeferred)}`
       // 261020 (pass 20): her fresh line, so the result turn does not say it again.
-      else if (!pendingInterrupt) eventText += resultRepeatsTail(loop)
+      else if (!pendingInterrupt) {
+        eventText += resultRepeatsTail(loop)
+        // 261208 (pass 78): after her fight action, the lines from earlier fights.
+        const fightTail = caps.fightActions.has(data?.name) ? earlierFightLines().trim() : ''
+        if (fightTail) eventText += `\n\n${fightTail}`
+      }
       // 261015: a player line that landed while the loop waited for this
       // completion (no action running, so it could not ride an action tick)
       // is answered in the same turn as the result.

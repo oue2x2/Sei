@@ -301,7 +301,7 @@ describe('items she gave the player', () => {
     toss.commit(6, 0)
     let text = ''
     try { text = composeSnapshot(bot, {}) } catch (e) { text = 'ERR ' + e.stack }
-    expect(text).toContain('item(oak_log x6, you gave this to Steve)')
+    expect(text).toContain('item(oak_log x6, you tossed this to Steve and it is still on the ground)')
     expect(text).not.toMatch(/item\(oak_log, you gave/)
   })
 })

@@ -1491,7 +1491,7 @@ export const NUDGES = {
   //   playerLine — the player's words (interrupt) or null (silent monitor)
   //   who       — speaker username, for the interrupt variant
   //   elapsedSec — seconds the action has run, shown only on the silent monitor
-  actionTurn: ({ action, stopTool, playerLine = null, who = null, elapsedSec = null, visionOff = false, proactiveness = 1, voice = false, peers = [], fromTeammate = false, sessionEndClause = SESSION_END_CLAUSE, stuckNudges = null, ownAction = false, waitingAsk = null, replyOptional = false }) => {
+  actionTurn: ({ action, stopTool, playerLine = null, who = null, elapsedSec = null, visionOff = false, proactiveness = 1, voice = false, peers = [], fromTeammate = false, sessionEndClause = SESSION_END_CLAUSE, stuckNudges = null, ownAction = false, waitingAsk = null, replyOptional = false, progress = null }) => {
     // Game-adapters M0 (260908): the session-end clause and the stuck hint
     // are adapter-declared (contract v2 sessionEndClause() / stuckNudges());
     // the defaults are the Minecraft text so every existing caller renders
@@ -1540,7 +1540,13 @@ export const NUDGES = {
       }
       return `${speaker}${saidLabel}: "${playerLine}". The player is talking TO you and you are NOT in the middle of anything — so REPLY with one short say(). That say() is required; taking an action never replaces it. A greeting, a question, a command, or a tease deserves an answer; only stay silent if it genuinely calls for none. If they asked you to DO something, call that action in the SAME turn as your say(). If they told you to stop, call ${stopTool} and still call say() with one short line. ${SESSION_END} ${MEMORY_GOAL_CUE} ${WAIT_FOR_THEM} Keep your reply short and in character.${MEMORY_GOAL_TAIL}`
     }
-    const head = `You're currently: ${label}${elapsed}.`
+    // 261208 (pass 78): on a player line, where the action stands right now
+    // (inflight.progressClause). The label alone carries the target count,
+    // and she answered "how's it going" off that as if it were done.
+    const where = (playerLine != null && hasAction && typeof progress === 'string' && progress.trim())
+      ? ` Where it stands right now: ${progress.trim()}.`
+      : ''
+    const head = `You're currently: ${label}${elapsed}.${where}`
     const agenticFollowBody = ` CHECK-IN while you follow ${who || 'the player'}. If you are currently following the player, you should consider doing something else you find interesting instead, unless the player explicitly asked you to follow them. To break off, call ${stopTool} and start that other thing THIS tick (record it with setGoal if you want it to stick across loops). You MAY also call ONE short in-character say() if it genuinely fits you right now — the kind of remark your character makes about what they notice — but only one, never progress counts or coordinates, and silence is still fine. If the follow is STUCK / not moving / unreachable, that is all the more reason to switch action or ${stopTool} this tick: ${stuckHint}.`
     const groupVoiceMidAction =
       ` ${speaker}${saidLabel}: "${playerLine}". Your current action is still running.${yieldGuidance} If the line is for you, decide whether it changes what you should be doing. ${midActionChoice(stopTool)} If you agree to do something now that they proposed, call the matching action in this same turn; saying "on it" while your old action keeps running reads as ignoring them. ${SESSION_END} ${MEMORY_GOAL_CUE} ${WAIT_FOR_THEM}`

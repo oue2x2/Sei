@@ -16,6 +16,7 @@
 // source for the snapshot composer to read.
 
 import { droppedItemName, trackEntityDeaths } from './entities.js'
+import { givenDropFor } from './givenDrops.js'
 
 /** Drops spawn on the death tick; the packets can arrive a little apart. */
 export const DROP_SPAWN_MS = 2500
@@ -187,14 +188,19 @@ export function trackItemSources(bot) {
     bot.on('playerCollect', (collector, collected) => {
       try {
         if (collector?.id == null || collector.id !== bot.entity?.id || collected?.id == null) return
-        const rec = tags.get(collected.id)
-        if (!rec) return
-        tags.delete(collected.id)
-        const src = resolveSource(bot, breaks, rec)
-        if (!src) return
-        const item = droppedItemName(collected)?.name
-        if (!item) return
         const now = Date.now()
+        // 261208 (quality pass 78): her own toss, picked back up before the
+        // player took it. Untagged it hit the inventory banner while the
+        // hand-over record still said she gave it, and she told the player
+        // the bread was already with them.
+        const given = givenDropFor(bot, collected, now)
+        const rec = tags.get(collected.id)
+        if (!rec && !given) return
+        tags.delete(collected.id)
+        const src = given ? { kind: 'returned', name: given.to ?? '' } : resolveSource(bot, breaks, rec)
+        if (!src) return
+        const item = droppedItemName(collected)?.name ?? (given ? given.item : null)
+        if (!item) return
         pickups.push({ item, kind: src.kind, name: src.name, at: now })
         while (pickups.length > PICKUP_MAX || (pickups.length && now - pickups[0].at > PICKUP_KEEP_MS)) pickups.shift()
       } catch { /* ignore */ }
@@ -206,7 +212,7 @@ export function trackItemSources(bot) {
  * The source of each item she picked up since `sinceMs`, by item name. An
  * item picked up from two different sources in the window has no single
  * source and is left out.
- * @returns {Map<string, { kind: 'mob'|'player'|'ground', name: string }>}
+ * @returns {Map<string, { kind: 'mob'|'player'|'ground'|'returned', name: string }>}
  */
 export function pickupSourcesSince(bot, sinceMs) {
   const out = new Map()

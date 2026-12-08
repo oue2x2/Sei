@@ -108,6 +108,24 @@ describe('brain/index.js records game events', () => {
     await brain.stop?.()
   })
 
+  // 261208 (pass 78): the player's death rides the chat channel for its wake,
+  // but it is a game event in the transcript, not a line they said.
+  it("the player's death notice is recorded as a game event, not as their chat", async () => {
+    const { adapter, handlers } = makeAdapter()
+    const brain = await start({ config: makeConfig(), adapter, logger: quiet })
+    handlers().onChat({
+      username: 'Ouen', text: 'Ouen just DIED in-game: Alex was slain by Spider', playerSpoke: false,
+      suppressInterrupt: false, notSaid: true, eventFact: 'Ouen died (Alex was slain by Spider)',
+    })
+    expect(orch.recordIncomingChat).not.toHaveBeenCalled()
+    const games = orch.recordGameEvent.mock.calls.filter((c) => c[0] === 'game').map((c) => c[1])
+    expect(games).toEqual([{ text: 'Ouen just DIED in-game: Alex was slain by Spider', fact: 'Ouen died (Alex was slain by Spider)' }])
+    // a real line the player types is still their chat
+    handlers().onChat({ username: 'Ouen', text: 'wait what', playerSpoke: true })
+    expect(orch.recordIncomingChat).toHaveBeenCalledWith('Ouen', 'wait what', { companion: false })
+    await brain.stop?.()
+  })
+
   it('a Stardew new-day notice is recorded as a fact, not as chat or instructions', async () => {
     vi.useFakeTimers()
     try {

@@ -126,31 +126,8 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
   if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string') return ''
   const elapsed = Math.max(0, (now - (entry.startedAt ?? now)) / 1000).toFixed(1)
   const argblurb = describeArgs(entry.name, entry.args)
-  let suffix = ''
-  const p = entry.progress
-  const gatherLine = p ? heldGatherSuffix(p, opts?.inventory, entry, now) : null
-  if (gatherLine) {
-    suffix = gatherLine
-  } else if (p && typeof p.text === 'string' && p.text) {
-    // 261128 (pass 67): an action that says where it is in its own words
-    // (shelter: digging for blocks, digging the pit, walls, roof, doorway).
-    suffix = ` — ${p.text}`
-  } else if (p && typeof p.total === 'number') {
-    const completed = (typeof p.placed === 'number') ? p.placed
-                    : (typeof p.dug === 'number') ? p.dug
-                    : null
-    if (completed != null) {
-      const yPart = (typeof p.currentY === 'number') ? `, y=${p.currentY}` : ''
-      // 261012: a dug count is blocks broken, not items held. Drops can still
-      // be on the ground, and in the scripted-convo eval she told the player
-      // "6 logs done" off a 5/6 here while her inventory held 4.
-      // 261012 (pass 4a): "1/6 dug" was read as "the 6th log" in a later
-      // line, so the progress is spelled out.
-      suffix = (typeof p.placed !== 'number' && typeof p.dug === 'number')
-        ? ` — broke ${completed} of the ${p.total} blocks asked for so far (what you hold is on your inventory line)${yPart}`
-        : ` — placed ${completed} of ${p.total} so far${yPart}`
-    }
-  }
+  const prog = progressClause(entry, { inventory: opts?.inventory, now, withY: true, trackStall: true })
+  let suffix = prog ? ` — ${prog}` : ''
   // 261018 (pass 17): a hand-over still running. work_session-05 (pass 15
   // eval) composed a turn 1.8s into give(oak_log), read oak_log x6 in her
   // inventory and the crafting table recipe on the next: line, and called
@@ -181,6 +158,42 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
   // here was a bare "follow()" that never said she is the one behind.
   if (!suffix && entry.name === 'follow') suffix = `, ${followingClause(followWho(entry.args))}`
   return `in_flight: ${entry.name}(${argblurb}) started=${elapsed}s ago${suffix}`
+}
+
+/**
+ * 261208 (quality pass 78): how far the running action has got, as a plain
+ * clause ('' when it has not reported anything). Shared by the in_flight
+ * snapshot line and the head of a mid-action reply turn, which used to read
+ * only "You're currently: gather 8 oak_log" or "shelter". The 8 there is the
+ * target, and in the 12-07 scorecard she answered the player with "eight logs
+ * in" at 0 picked up and "almost done" on a shelter with nothing built.
+ *
+ * @param {any} entry inflight tracker entry ({ name, progress, startedAt })
+ * @param {{ inventory?: Record<string, number>|null, now?: number, withY?: boolean, trackStall?: boolean }} [opts]
+ * @returns {string}
+ */
+export function progressClause(entry, { inventory = null, now = Date.now(), withY = false, trackStall = false } = {}) {
+  const p = entry?.progress
+  if (!p || typeof p !== 'object') return ''
+  const gatherLine = heldGatherSuffix(p, inventory, trackStall ? entry : null, now)
+  if (gatherLine) return gatherLine
+  // 261128 (pass 67): an action that says where it is in its own words
+  // (shelter: digging for blocks, digging the pit, walls, roof, doorway).
+  if (typeof p.text === 'string' && p.text) return p.text
+  if (typeof p.total !== 'number') return ''
+  const completed = (typeof p.placed === 'number') ? p.placed
+                  : (typeof p.dug === 'number') ? p.dug
+                  : null
+  if (completed == null) return ''
+  const yPart = (withY && typeof p.currentY === 'number') ? `, y=${p.currentY}` : ''
+  // 261012: a dug count is blocks broken, not items held. Drops can still
+  // be on the ground, and in the scripted-convo eval she told the player
+  // "6 logs done" off a 5/6 here while her inventory held 4.
+  // 261012 (pass 4a): "1/6 dug" was read as "the 6th log" in a later
+  // line, so the progress is spelled out.
+  return (typeof p.placed !== 'number' && typeof p.dug === 'number')
+    ? `broke ${completed} of the ${p.total} blocks asked for so far (what you hold is on your inventory line)${yPart}`
+    : `placed ${completed} of ${p.total} so far${yPart}`
 }
 
 function followWho(args) {
@@ -236,7 +249,7 @@ function heldGatherSuffix(p, inventory, entry = null, now = Date.now()) {
       stall = `. No new ${label} has come in for ${Math.round(since / 1000)}s`
     }
   }
-  return ` — picked up ${picked} of the ${p.total} ${label} asked for so far, ${left} to go; you hold ${held} ${label} right now${before}${stall}`
+  return `picked up ${picked} of the ${p.total} ${label} asked for so far, ${left} to go; you hold ${held} ${label} right now${before}${stall}`
 }
 
 // Actions too brief or too passive to be "what she was doing". A look or an

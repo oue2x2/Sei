@@ -150,6 +150,26 @@ them" ledger wording did not move it either). Echoing a tease back ("lol ur
 kinda slow yourself") was 5/8 in the probe and is left alone (pass 11 is
 the last change there).
 
+**Fight repeats and stale state (261208, pass 78).** From the 12-07
+scorecard. (1) Fight call-outs went round a whole night (the same "<mob> on
+me, stay behind me" in five fights): hit turns take the idle own_repeats form
+(no quote), `fightToldSuffix` covers only the current fight and 15 s, and the
+phrase finder skips mob names and answer words. Lines said on a fight turn
+(`isFightLineTurn`: a hit, or the result of a `fightActions` action) are
+tagged `fight` in convoMemory, and the next fight turn and fight result quote
+up to three from 30 s to 10 min back (`ownRepeats.fightLinesNote`). (2) The
+player's death notice was recorded as a line they said, so their "i got slain
+by a spider" right after looked like a third repeat and `repeatedAskTurn`
+fired; chat.js now marks it `notSaid` with an `eventFact` and index.js records
+it as a game: line. (3) The mid-action reply head was "You're currently:
+gather 8 oak_log" with no progress (the 8 is the target): it now adds "Where
+it stands right now: ..." from `inflight.progressClause`, the same text as the
+in_flight line, on player-line turns only. (4) `REPITCH_ASK` says a status
+asked for again is read off the snapshot now (she repeated "15 hp" at 20).
+(5) Her own toss picked back up is pickup kind `returned`: a quiet snapshot
+line, and the hand-over ledger takes it off what she gave; a toss still lying
+there reads "you tossed this to X and it is still on the ground".
+
 **The errands pit chain (261129, pass 69).** errands-03 on the 11-29
 scorecard (4 of 11 lines off) was a skill gap the brain then talked around.
 (1) find and dig({block}) picked different blocks: find scores candidates

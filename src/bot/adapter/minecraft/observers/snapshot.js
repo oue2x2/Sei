@@ -528,8 +528,10 @@ export function composeSnapshot(bot, opts = {}) {
           label = `item(${it.name}${it.count > 1 ? ` x${it.count}` : ''})`
           // 261017 (pass 14): her own toss to the player is theirs, not loot.
           // Only a stack that decodes is labelled.
+          // 261208 (pass 78): and while it lies here, they do not have it yet.
+          // A tossed furnace still on the ground was "in your hands" to her.
           const given = givenDropFor(bot, e)
-          if (given) label = `${label.slice(0, -1)}, you gave this to ${given.to ?? 'the player'})`
+          if (given) label = `${label.slice(0, -1)}, you tossed this to ${given.to ?? 'the player'} and it is still on the ground)`
         }
       }
       // 260618: mark fellow AI companions so the model treats them as teammates
@@ -766,22 +768,25 @@ export function splitOwnInventoryChanges(deltas, actions, sinceMs, nowMs, opts =
  * 261113 (pass 54): the gains her pickups explain. Gains she picked up off a
  * mob that died go to `drops` (with `from`); gains a player tossed stay in
  * `other` with `from` set; 261128 (pass 68): gains she picked up with no
- * sign of either go to `ground`; the rest are unchanged.
+ * sign of either go to `ground`; 261208 (pass 78): her own toss picked back
+ * up goes to `returned`; the rest are unchanged.
  * @param {Array<{item:string, n:number}>} changes  unexplained deltas
  * @param {Map<string, {kind:string, name:string}>} sources  pickupSourcesSince
  */
 export function attributePickups(changes, sources) {
   const drops = []
   const ground = []
+  const returned = []
   const other = []
   for (const d of Array.isArray(changes) ? changes : []) {
     const from = d.n > 0 ? sources?.get?.(d.item) : null
     if (from?.kind === 'mob') drops.push({ ...d, from })
     else if (from?.kind === 'ground') ground.push({ ...d, from })
+    else if (from?.kind === 'returned') returned.push({ ...d, from })
     else if (from?.kind === 'player') other.push({ ...d, from })
     else other.push(d)
   }
-  return { drops, ground, other }
+  return { drops, ground, returned, other }
 }
 
 function joinAnd(list) {
@@ -893,7 +898,7 @@ export function createSnapshotComposer({ bot }) {
     // a gift ("thanks for the rotten flesh lol" after her own zombie kill,
     // combat_night 11-12). It leaves the banner for a quiet line naming the
     // mob; a gain the player tossed carries their name. See itemSources.js.
-    const { drops, ground, other: unexplained } = attributePickups(split.other, pickupSourcesSince(bot, prevTickAt == null ? null : prevTickAt - OWN_ACTION_SLACK_MS))
+    const { drops, ground, returned, other: unexplained } = attributePickups(split.other, pickupSourcesSince(bot, prevTickAt == null ? null : prevTickAt - OWN_ACTION_SLACK_MS))
     const cap = 6
     let wornNow = new Set()
     try { wornNow = new Set(wornArmor(bot).map((w) => w.item.name)) } catch { wornNow = new Set() }
@@ -906,6 +911,8 @@ export function createSnapshotComposer({ bot }) {
     const ownCapped = capList(own)
     const dropsCapped = capList(drops)
     const groundCapped = capList(ground)
+    const returnedCapped = capList(returned)
+    const returnedTo = [...new Set(returned.map((d) => d.from.name || 'the player'))]
     const dropMobs = [...new Set(drops.map((d) => d.from.name))]
 
     const other = []
@@ -921,7 +928,7 @@ export function createSnapshotComposer({ bot }) {
       other.push(`hp -${prevHp - currHp}`)
     }
 
-    return { inv: invCapped, own: ownCapped, ownNames, other, unexplained, drops, dropsCapped, dropMobs, ground, groundCapped }
+    return { inv: invCapped, own: ownCapped, ownNames, other, unexplained, drops, dropsCapped, dropMobs, ground, groundCapped, returned, returnedCapped, returnedTo }
   }
 
   return {
@@ -936,7 +943,7 @@ export function createSnapshotComposer({ bot }) {
       for (const [k, n] of Object.entries(worn)) currInv[k] = (currInv[k] ?? 0) + n
       const currHp = Math.round(bot.health ?? 0)
       const now = Date.now()
-      const { inv, own, ownNames, other, unexplained, drops, dropsCapped, dropMobs, ground, groundCapped } = computeEvents(currInv, currHp, opts.recentActions, now)
+      const { inv, own, ownNames, other, unexplained, drops, dropsCapped, dropMobs, ground, groundCapped, returned, returnedCapped, returnedTo } = computeEvents(currInv, currHp, opts.recentActions, now)
       // 261018 (pass 16): items that came in without an action of hers (a
       // gift, a pickup) go to the caller too, so the brain can write them into
       // the conversation record. The banner below is shown on this one
@@ -946,7 +953,10 @@ export function createSnapshotComposer({ bot }) {
       // knocks loose (dirt, cobblestone) also count as unexplained and filled
       // the 12 event lines that recall answers rely on (pass 16 review).
       if (typeof opts.onUnexplainedGains === 'function') {
+        // 261208 (pass 78): her own toss picked back up always goes, so the
+        // hand-over record takes it off what she gave.
         const gains = [...unexplained, ...drops, ...ground].filter((d) => d.n > 0 && isGearOrFood(d.item, isFood))
+          .concat(returned.filter((d) => d.n > 0))
         if (gains.length > 0) { try { opts.onUnexplainedGains(gains) } catch { /* never break a snapshot */ } }
       }
 
@@ -957,7 +967,7 @@ export function createSnapshotComposer({ bot }) {
       diedSinceTick = false
       deaths = new Map()   // drain the death buffer for the next window
 
-      if (inv.length === 0 && own.length === 0 && other.length === 0 && dropsCapped.length === 0 && groundCapped.length === 0) return base
+      if (inv.length === 0 && own.length === 0 && other.length === 0 && dropsCapped.length === 0 && groundCapped.length === 0 && returnedCapped.length === 0) return base
       const lines = base.split('\n')
       const invIdx = () => lines.findIndex(l => l.startsWith('inventory ('))
 
@@ -989,13 +999,22 @@ export function createSnapshotComposer({ bot }) {
         else lines.unshift(groundLine)
       }
 
+      // 261208 (pass 78): what she had tossed to someone and picked back up
+      // before they took it. It is hers again, not with them.
+      if (returnedCapped.length > 0) {
+        const backLine = `since last tick you picked back up what you had tossed to ${joinAnd(returnedTo)} before they took it: ${returnedCapped.join(', ')}. It is with you again, not with them (already counted on the inventory line above)`
+        const i = invIdx()
+        if (i >= 0) lines.splice(i + 1 + (own.length > 0 ? 1 : 0) + (dropsCapped.length > 0 ? 1 : 0) + (groundCapped.length > 0 ? 1 : 0), 0, backLine)
+        else lines.unshift(backLine)
+      }
+
       // Inventory changes get a LOUD, dedicated section right under the
       // inventory line — the bot reads inventory there, so a handoff / pickup /
       // drop is impossible to miss, and it knows to act on what just arrived.
       if (inv.length > 0) {
         const invLine = `*** INVENTORY JUST CHANGED ***: ${inv.join(', ')}  <- items entered or left your inventory since last tick (the player handed you something, you picked it up, or you used/dropped it). React to it: equip a new tool, eat new food, build with new blocks. If you were waiting on something you asked for, this is it arriving.`
         const i = invIdx()
-        if (i >= 0) lines.splice(i + 1 + (own.length > 0 ? 1 : 0) + (dropsCapped.length > 0 ? 1 : 0) + (groundCapped.length > 0 ? 1 : 0), 0, invLine)
+        if (i >= 0) lines.splice(i + 1 + (own.length > 0 ? 1 : 0) + (dropsCapped.length > 0 ? 1 : 0) + (groundCapped.length > 0 ? 1 : 0) + (returnedCapped.length > 0 ? 1 : 0), 0, invLine)
         else lines.unshift(invLine)
       }
 

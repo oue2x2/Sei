@@ -156,6 +156,8 @@ export function createConvoMemory({ onLine = null, trackHandOvers = false } = {}
     // tick, loop end), not in answer to anything (ownRepeats startedTurns).
     const entry = { at, sentAt, who: String(who), text: line.slice(0, RECENT_CHAT_LINE_TRUNC) }
     if (opts?.started === true) entry.started = true
+    // 261208 (pass 78): `fight` = said on a fight turn (ownRepeats fightTurns).
+    if (opts?.fight === true) entry.fight = true
     pushRing(selfLines, entry, RECENT_CHAT_CAPACITY)
     tap('you', line)
   }

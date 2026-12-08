@@ -158,7 +158,14 @@ export function startChat(bot, config, orchestrator = null) {
     // running action the way a real chat line does. suppressInterrupt is false:
     // it does wake a turn, because a companion that says nothing when its
     // player dies in front of it reads as not having noticed.
-    const payload = { username: who, message: labeled, addressed: false, playerSpoke: false, suppressInterrupt: false }
+    // 261208 (quality pass 78): `notSaid` + `eventFact`: the brain records the
+    // death as a "game:" line, not as a line the player said. As a player line
+    // it read "player (Alex): just DIED in-game..." in her transcript, and the
+    // player's own "wait what?? i got slain by a spider" right after shared
+    // its words, so the repeated-ask note told her they had said the same
+    // thing three times and she answered "you're safe where you are"
+    // (12-07 scorecard combat_night-02 L42).
+    const payload = { username: who, message: labeled, addressed: false, playerSpoke: false, suppressInterrupt: false, notSaid: true, eventFact: `${who} died (${death.text})` }
     // 261113 (quality pass 54): when a turn's snapshot first showed this death
     // (observers/snapshot.js). The brain skips the wake when she has spoken
     // since then: she already reacted, and a second turn made her say it

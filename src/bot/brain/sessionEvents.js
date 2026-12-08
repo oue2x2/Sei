@@ -178,7 +178,7 @@ export function describeInventoryGain(gains) {
   // rotten flesh lol" after her own zombie kill), and a toss names who.
   const groups = new Map()
   for (const g of list) {
-    const k = g.from?.kind === 'mob' || g.from?.kind === 'player' || g.from?.kind === 'ground' ? `${g.from.kind}:${g.from.name ?? ''}` : ''
+    const k = g.from?.kind === 'mob' || g.from?.kind === 'player' || g.from?.kind === 'ground' || g.from?.kind === 'returned' ? `${g.from.kind}:${g.from.name ?? ''}` : ''
     if (!groups.has(k)) groups.set(k, { from: k ? g.from : null, items: [] })
     groups.get(k).items.push(g)
   }
@@ -191,6 +191,8 @@ export function describeInventoryGain(gains) {
     if (from?.kind === 'mob') parts.push(`you picked up ${joined} the ${from.name} dropped when it died`)
     else if (from?.kind === 'player') parts.push(`${from.name} tossed you ${joined}`)
     else if (from?.kind === 'ground') parts.push(`you picked up ${joined} off the ground`)
+    // 261208 (pass 78): her own toss, picked back up before they took it.
+    else if (from?.kind === 'returned') parts.push(`you picked back up ${joined} you had tossed to ${from.name || 'the player'}, before they took it`)
     else parts.push(`${joined} came into your inventory`)
   }
   return parts.join('; ')
@@ -229,7 +231,7 @@ export function createInventoryGainRecorder({ record, spokeBetween, now = () => 
     if (run) { try { spoke = !!spokeBetween(run.startAt, t) } catch { spoke = true } }
     if (!run || spoke || t - run.lastAt > windowMs) run = { id: ++seq, startAt: t, lastAt: t, counts: new Map() }
     for (const g of list) {
-      const from = g.from?.kind && (g.from?.name || g.from.kind === 'ground') ? { kind: g.from.kind, name: g.from.name ?? '' } : null
+      const from = g.from?.kind && (g.from?.name || g.from.kind === 'ground' || g.from.kind === 'returned') ? { kind: g.from.kind, name: g.from.name ?? '' } : null
       const k = `${from ? `${from.kind}:${from.name}` : ''}|${g.item}`
       const prev = run.counts.get(k)
       run.counts.set(k, { item: g.item, from, n: (prev?.n ?? 0) + g.n })
@@ -356,12 +358,25 @@ export function createHandOverLedger() {
     addCount(given.get(to), h.item, h.n)
   }
 
+  function takeBack(g) {
+    if (typeof g?.item !== 'string' || !Number.isFinite(g.n) || g.n <= 0) return
+    const to = String(g.from?.name ?? '').trim()
+    const items = given.get(to)
+    if (!items?.has(g.item)) return
+    const left = items.get(g.item) - g.n
+    if (left > 0) items.set(g.item, left)
+    else items.delete(g.item)
+    if (!items.size) given.delete(to)
+  }
+
   /** @param {Array<{item: string, n: number}>} gains */
   function receivedItems(gains) {
     for (const g of Array.isArray(gains) ? gains : []) {
       // 261113 (pass 54): a mob's drops she picked up are hers, like a gather.
       // 261128 (pass 68): so is what she picked up off the ground.
       if (g?.from?.kind === 'mob' || g?.from?.kind === 'ground') continue
+      // 261208 (pass 78): her own toss picked back up comes off what she gave.
+      if (g?.from?.kind === 'returned') { takeBack(g); continue }
       if (g && typeof g.item === 'string' && g.item && Number.isFinite(g.n) && g.n > 0) addCount(received, g.item, g.n)
     }
   }

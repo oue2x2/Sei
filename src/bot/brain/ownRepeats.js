@@ -109,8 +109,12 @@ export function groupTurns(selfLines, gapMs = TURN_GAP_MS) {
     if (last && Number.isFinite(l.at) && Number.isFinite(last.at) && l.at - last.at <= gapMs) {
       turns[turns.length - 1].text += ` ${l.text}`
       if (l.started === true) turns[turns.length - 1].started = true
+      if (l.fight === true) turns[turns.length - 1].fight = true
     } else {
-      turns.push(l.started === true ? { at: l.at, text: String(l.text), started: true } : { at: l.at, text: String(l.text) })
+      const turn = { at: l.at, text: String(l.text) }
+      if (l.started === true) turn.started = true
+      if (l.fight === true) turn.fight = true
+      turns.push(turn)
     }
     last = l
   }
@@ -447,7 +451,10 @@ const REUSE_ASK = 'Sound like yourself as always, but do not reuse a joke, comeb
 // "dont leave me alone in the dark"), too different for repeatedPlayerAsk,
 // and each reply made the same promise again ("not going anywhere", three
 // times in one pass74b night).
-const REPITCH_ASK = 'Do not bring up your plan, a count or an offer again unless they ask about it or it has changed. If they ask how it is going, tell them where things stand, just not in the same words as before. If their line only acknowledges yours, a short reaction is enough. If they ask again for something you already promised, they still have your word, so a few words or what you are doing for it right now is enough.'
+// 261208 (pass 78): "where things stand" is read off the snapshot now. In
+// the 12-07 scorecard she gave her health as 15 when the snapshot said 20,
+// copying a number from her own earlier line that this note quotes.
+const REPITCH_ASK = 'Do not bring up your plan, a count or an offer again unless they ask about it or it has changed. If they ask how it is going or how you are, tell them where things stand now as the snapshot shows it (your health, what you hold, how far your action has got), since it may have changed since you last said it, and put it in new words. If their line only acknowledges yours, a short reaction is enough. If they ask again for something you already promised, they still have your word, so a few words or what you are doing for it right now is enough.'
 
 // ---------------------------------------------------------------------------
 // 261121 (pass 60): the player saying the same thing again.
@@ -744,6 +751,50 @@ export function startedLinesNote(selfLines, playerLines = [], opts = {}) {
     .map((t) => `"${clip(t.text, 120)}" (${t.reply ? `they answered "${clip(t.reply, 80)}"` : 'no answer'})`)
     .join(', then ')
   return `Lines you started on your own in the last few minutes, oldest first: ${list}. They heard all of them. Saying or asking the same thing again in other words is still a repeat, and an answer they gave still stands. Something else that is true right now is welcome.`
+}
+
+// ---------------------------------------------------------------------------
+// 261208 (quality pass 78): what she said in earlier fights.
+//
+// In the 12-07 scorecard combat_night the most repeated line was the fight
+// call-out: the same "<mob> on me, stay behind me, I have it" in five or six
+// fights of one night, and "it's down, you're fine" after two kills four
+// minutes apart. Every hit turn asks for a line (ATTACKED_ADDENDUM_MOB), and
+// the turn saw nothing of what she said in the fights before: a hit turn takes
+// the idle form of the note (no quote, pass 6a), the told-already notes
+// (orchestrator fightToldSuffix) cover only the current fight and the last
+// 15 s, and the phrase finder never names it, since the mob is a game word and
+// stay, behind and here are answer words (PLAIN_WORDS, STOP). So lines said on
+// a fight turn (a hit or heads-up, or the result of her fight action) are
+// tagged when they are recorded (convoMemory pushSelf `fight`), and the next
+// fight turn quotes the ones from before it. Data about what she said, no
+// phrase list; nothing she says is edited.
+export const FIGHT_LINES_WITHIN_MS = 600_000
+// Lines this fresh belong to the fight going on now, which the told-already
+// notes cover.
+export const FIGHT_LINES_SKIP_MS = 30_000
+const FIGHT_LINES_MAX = 3
+
+/**
+ * Her turns said on fight turns (lines tagged `fight`), older than `skipMs`
+ * and inside `withinMs`, oldest first, at most `max`.
+ *
+ * @returns {Array<{at:number, text:string}>}
+ */
+export function fightTurns(selfLines, { now = Date.now(), withinMs = FIGHT_LINES_WITHIN_MS, skipMs = FIGHT_LINES_SKIP_MS, max = FIGHT_LINES_MAX } = {}) {
+  return groupTurns(selfLines)
+    .filter((t) => t.fight === true && Number.isFinite(t.at) && now - t.at <= withinMs && now - t.at >= skipMs)
+    .slice(-max)
+    .map((t) => ({ at: t.at, text: t.text }))
+}
+
+/** The note for a fight turn, or null when no earlier fight line is on record. */
+export function fightLinesNote(selfLines, opts = {}) {
+  const lines = fightTurns(selfLines, opts)
+  if (!lines.length) return null
+  const list = lines.map((t) => `"${clip(t.text, 100)}"`).join(', then ')
+  return `What you said in fights over the last few minutes, oldest first: ${list}. They heard ${lines.length === 1 ? 'it' : 'those'}. ` +
+    'If you speak now, tell them what is true about this moment that those lines did not, like what it is, how many, how you are holding up or where they are, in words you have not used yet.'
 }
 
 /**
