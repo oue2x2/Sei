@@ -66,6 +66,11 @@ import { ReportCompanionModal } from '../components/ReportCompanionModal';
 import { SharedVoiceChoice } from '../components/SharedVoiceChoice';
 import { ProfileSettings } from '../components/profile/ProfileSettings';
 import { ProfileAvatarsButton, ProfileIntro, ProfileOverview } from '../components/profile/ProfileOverview';
+import { NsfwLabel } from '../components/profile/NsfwLabel';
+
+/** Dev screenshots (`?dashshot=...&nsfwpop=1`): the NSFW popover opens on mount. */
+const nsfwShotOpen =
+  typeof window !== 'undefined' && !!window.location && new URLSearchParams(window.location.search).get('nsfwpop') === '1';
 import type { SampleResult } from '../components/profile/VoiceSample';
 import { AvatarsModal, FloatingAvatarModal, SkinEditModal } from '../components/profile/ProfileModals';
 import { formatDate } from '../lib/formatDate';
@@ -818,6 +823,12 @@ export function CharacterPage({ id }: CharacterPageProps): React.ReactElement {
           <div className={styles.headMain}>
             <div className={styles.titleRow}>
               <h1 className={styles.title}>{character.name}</h1>
+              {/* 261207: the persona's NSFW label (every viewer; owners can appeal). */}
+              <NsfwLabel
+                characterId={character.id}
+                refreshKey={`${refreshKey}:${character.name}:${character.description ?? ''}:${character.persona?.source ?? ''}:${character.persona?.expanded ?? ''}:${shared}`}
+                initialOpen={nsfwShotOpen}
+              />
               {character.public_id ? <IdTag id={character.public_id} size="md" /> : null}
               {showAddCount ? <AddCount count={addCount} variant="page" /> : null}
               {kind === 'builtin' ? <span className={styles.kindChip}>{t('Built-in')}</span> : null}

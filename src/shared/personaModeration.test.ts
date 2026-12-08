@@ -7,6 +7,9 @@ import {
   normalizePersonaText,
   personaModerationText,
   personaReasonCodeFor,
+  formatPersonaProviderStamp,
+  parsePersonaProviderStamp,
+  personaHash16,
 } from './personaModeration';
 
 describe('personaModerationText', () => {
@@ -44,5 +47,39 @@ describe('reason codes', () => {
     expect(personaReasonCodeFor('something else')).toBeNull();
     expect(personaReasonCodeFor(undefined)).toBeNull();
     expect(isPersonaReasonCode('violence')).toBe(false);
+  });
+});
+
+describe('persona provider stamp (World NSFW label, 261207)', () => {
+  const hash = 'ABCDEF0123456789' + 'f'.repeat(48);
+
+  it('formats persona:v1:<hash16>:<verdict> from a full hash', () => {
+    expect(personaHash16(hash)).toBe('abcdef0123456789');
+    expect(formatPersonaProviderStamp(hash, 'explicit')).toBe('persona:v1:abcdef0123456789:explicit');
+    expect(formatPersonaProviderStamp(hash, 'clean')).toBe('persona:v1:abcdef0123456789:clean');
+  });
+
+  it('round-trips every verdict', () => {
+    for (const v of [...PERSONA_REASON_CODES, 'clean', 'cleared'] as const) {
+      expect(parsePersonaProviderStamp(formatPersonaProviderStamp(hash, v))).toEqual({ hash16: 'abcdef0123456789', verdict: v });
+    }
+  });
+
+  it('rejects anything else (older provider labels, bad hash, unknown verdict)', () => {
+    for (const raw of [
+      null,
+      undefined,
+      42,
+      '',
+      'moderation-disabled',
+      'openai-omni-moderation-latest',
+      'persona:v1:abcdef012345678:clean',
+      'persona:v1:ABCDEF0123456789:clean',
+      'persona:v1:abcdef0123456789:spicy',
+      'persona:v2:abcdef0123456789:clean',
+      'persona:v1:abcdef0123456789:clean:extra',
+    ]) {
+      expect(parsePersonaProviderStamp(raw)).toBeNull();
+    }
   });
 });

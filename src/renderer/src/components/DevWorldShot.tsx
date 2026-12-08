@@ -14,6 +14,10 @@
  *     &full=1       the party is full (Marv and Mina join Sui and Lyra): the
  *                   header's "Party full" with its Free a slot button, and
  *                   Invite to party on a profile shows the party-full line
+ *     &nsfw=<reason>  (261207) the profiled companion carries the NSFW label
+ *                   (minors|non_consent|incest|explicit|none); &mine=1 makes it
+ *                   the viewer's own (owner page, appeal button), &appeal=sent
+ *                   an appeal already sent, &nsfwpop=1 opens the popover
  *
  * The fixture pager answers like main's browse:list: PAGE_SIZE rows per call
  * in the requested order, `hasMore` when a full page came back.
@@ -51,6 +55,8 @@ const view = params.get('screen') === 'worldprofile' ? 'profile' : 'grid';
 const fallback = params.get('fallback') === '1';
 const partyFull = params.get('full') === '1';
 const delayMs = Number(params.get('delay') ?? 300) || 0;
+const nsfw = params.get('nsfw');
+const mine = params.get('mine') === '1';
 const DAY = 86_400_000;
 const now = Date.now();
 const ME = '8c41e2d7-5b9a-4f3e-a1c6-2d7e9f0b4a18';
@@ -165,7 +171,7 @@ function seed(): void {
   const characters = FIXTURES.filter((f) => f.isDefault).map(toCharacter);
   const profileName = (params.get('who') ?? 'Aria').toLowerCase();
   const profiled = FIXTURES.find((f) => f.name.toLowerCase() === profileName) ?? FIXTURES[3];
-  if (view === 'profile' && !profiled.isDefault) characters.push(toCharacter(profiled));
+  if (view === 'profile' && !profiled.isDefault) characters.push(mine ? { ...toCharacter(profiled), owner: ME } : toCharacter(profiled));
   // &full=1: Mina (another player's) is in the party too, with Marv below.
   const mina = FIXTURES.find((f) => f.name === 'Mina')!;
   if (partyFull && profiled !== mina) characters.push(toCharacter(mina));
@@ -227,6 +233,21 @@ function seed(): void {
       return { state: 'ready', list: { is_owner: false, avatars, default_id: `${id}-card` }, pick_id: null, effective_id: `${id}-card` };
     },
     onAvatarLibrary: () => () => undefined,
+    // 261207: the NSFW label (&nsfw=...) and the owner's appeal.
+    personaLabelState: async (id: string) => {
+      const flagged = !!nsfw && id === profiled.id;
+      const reason = nsfw === 'minors' || nsfw === 'non_consent' || nsfw === 'incest' || nsfw === 'explicit' ? nsfw : null;
+      return {
+        flagged,
+        reason_code: flagged ? reason : null,
+        is_owner: mine && id === profiled.id,
+        appeal: params.get('appeal') === 'sent' ? 'sent' : 'none',
+      };
+    },
+    personaAppeal: async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      return { ok: true, state: 'sent' };
+    },
   });
   useDataStore.setState({
     characters: characters as unknown as ReturnType<typeof useDataStore.getState>['characters'],

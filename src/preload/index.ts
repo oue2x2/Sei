@@ -690,6 +690,8 @@ const api: RendererApi = {
     return () => ipcRenderer.off(IpcChannel.credits.hardStop, handler);
   },
   checkPersonaDraft: (draft) => ipcRenderer.invoke(IpcChannel.moderation.checkPersona, draft),
+  personaLabelState: (id) => ipcRenderer.invoke(IpcChannel.moderation.labelState, id),
+  personaAppeal: (id) => ipcRenderer.invoke(IpcChannel.moderation.appeal, id),
   onPersonaBlocked(cb: (ev: PersonaBlockedEvent) => void) {
     const handler = (_e: Electron.IpcRendererEvent, ev: PersonaBlockedEvent): void => cb(ev);
     ipcRenderer.on(IpcChannel.moderation.personaBlocked, handler);

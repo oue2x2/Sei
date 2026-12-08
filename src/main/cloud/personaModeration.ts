@@ -6,8 +6,9 @@
  *     whether a persona may use Sei cloud. Verdicts are remembered by the
  *     sha256 of the persona text in the device-global
  *     `<userData>/persona-moderation.json`, so an unchanged character is
- *     checked once (a flagged verdict forever, a clean one for CLEAN_TTL_MS),
- *     and any edit is checked fresh. A clean edit therefore restores cloud.
+ *     checked once (a flagged verdict for FLAGGED_TTL_MS, a clean one for
+ *     CLEAN_TTL_MS), and any edit is checked fresh. A clean edit therefore
+ *     restores cloud.
  *   - `personaCloudAllowed(characterId, surface)` is the gate every cloud
  *     entry point calls before a cloud turn. It only runs on the cloud-proxy
  *     backend (local mode is never moderated: nothing goes through Sei's
@@ -19,6 +20,10 @@
  *   - `notePersonaFlaggedByProxy` records a 403 persona_flagged from the
  *     proxy's own gate (a check that failed open here, or a verdict that
  *     changed server-side) so the next attempt is refused locally.
+ *   - World NSFW label (261207, shared/personaModeration.ts): `personaPublishStamp`
+ *     is what a save / publish of a public character writes to its cloud row,
+ *     `personaLabelState` is what the profile header shows, `sendPersonaAppeal`
+ *     files the owner's "I believe there's a mistake" with the proxy.
  *
  * Fails OPEN: signed out, offline, a timeout, a proxy without the route, or
  * the proxy's own moderation being unavailable all allow the interaction, and
@@ -37,6 +42,12 @@ import {
   personaModerationText,
   personaReasonCodeFor,
   PERSONA_REASON_TEXT,
+  NO_PERSONA_LABEL,
+  formatPersonaProviderStamp,
+  parsePersonaProviderStamp,
+  personaHash16,
+  type PersonaAppealResult,
+  type PersonaLabelState,
   type PersonaBlockedEvent,
   type PersonaCheckResult,
   type PersonaFields,
@@ -49,6 +60,12 @@ const PROXY_BASE = process.env.SEI_PROXY_URL ?? 'https://api.sei.gg';
 export const CHECK_TIMEOUT_MS = 8_000;
 /** A clean verdict is asked again after this long (rules can tighten). */
 export const CLEAN_TTL_MS = 30 * 24 * 3600 * 1000;
+/**
+ * A flagged verdict is asked again after this long (261207): an accepted
+ * appeal clears the persona on the proxy, and this is how long a device that
+ * never opens the profile page keeps refusing it.
+ */
+export const FLAGGED_TTL_MS = 24 * 3600 * 1000;
 /** Bump when the verdict rules change in a way old clean verdicts must not survive. */
 export const VERDICT_RULES_VERSION = 1;
 const MAX_ENTRIES = 2000;
@@ -67,6 +84,15 @@ interface StoredVerdict {
 export interface PersonaCharacter extends PersonaFields {
   id: string;
   is_default?: boolean;
+  /** Cloud owner (null = a legacy local-only character of this device's user). */
+  owner?: string | null;
+}
+
+/** The cloud row fields the NSFW label reads. */
+export interface PersonaCloudRow {
+  owner: string | null;
+  moderation_status: string | null;
+  moderation_text_provider: string | null;
 }
 
 export interface PersonaModerationDeps {
@@ -78,6 +104,10 @@ export interface PersonaModerationDeps {
   writeFile: (p: string, data: string) => Promise<void>;
   track: (event: string, props: Record<string, unknown>) => void;
   now: () => number;
+  /** The character's cloud row (RLS: own or shared), null when none / unreadable. */
+  fetchCloudRow: (id: string) => Promise<PersonaCloudRow | null>;
+  /** The signed-in user's id, null when signed out. */
+  currentUserId: () => Promise<string | null>;
 }
 
 async function defaultGetJwt(): Promise<string | null> {
@@ -106,6 +136,22 @@ const defaultDeps: PersonaModerationDeps = {
     void import('../analytics').then((m) => m.capture(event, props)).catch(() => {});
   },
   now: () => Date.now(),
+  fetchCloudRow: async (id) => {
+    const { getClient } = await import('../auth/supabaseClient');
+    const { data, error } = await getClient()
+      .from('characters')
+      .select('owner, moderation_status, moderation_text_provider')
+      .eq('id', id)
+      .maybeSingle();
+    if (error || !data) return null;
+    const row = data as Record<string, unknown>;
+    const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+    return { owner: str(row.owner), moderation_status: str(row.moderation_status), moderation_text_provider: str(row.moderation_text_provider) };
+  },
+  currentUserId: async () => {
+    const auth = (await import('../auth/authState')).getCurrentAuthState();
+    return auth.kind === 'signed_in' ? auth.user.id : null;
+  },
 };
 
 let deps: PersonaModerationDeps = defaultDeps;
@@ -120,6 +166,7 @@ export function setPersonaBlockedHandler(fn: ((ev: PersonaBlockedEvent) => void)
 export function __setPersonaModerationDepsForTest(over: Partial<PersonaModerationDeps> | null): void {
   deps = over ? { ...defaultDeps, ...over } : defaultDeps;
   verdicts = null;
+  appeals = new Map();
   loading = null;
   inflight.clear();
 }
@@ -127,6 +174,8 @@ export function __setPersonaModerationDepsForTest(over: Partial<PersonaModeratio
 // ── Verdict store (device-global, keyed by persona hash) ─────────────────────
 
 let verdicts: Map<string, StoredVerdict> | null = null;
+/** Appeals this device sent: `<characterId>:<hash16>` -> when. Loaded with the verdicts. */
+let appeals = new Map<string, number>();
 let loading: Promise<Map<string, StoredVerdict>> | null = null;
 let writeChain: Promise<void> = Promise.resolve();
 
@@ -140,9 +189,15 @@ async function loadStore(): Promise<Map<string, StoredVerdict>> {
     loading = (async () => {
       const map = new Map<string, StoredVerdict>();
       try {
-        const raw = JSON.parse(await readFile(await deps.storePath(), 'utf8')) as { verdicts?: Record<string, StoredVerdict> };
+        const raw = JSON.parse(await readFile(await deps.storePath(), 'utf8')) as {
+          verdicts?: Record<string, StoredVerdict>;
+          appeals?: Record<string, number>;
+        };
         for (const [h, v] of Object.entries(raw?.verdicts ?? {})) {
           if (v && typeof v === 'object' && typeof v.flagged === 'boolean' && typeof v.at === 'number') map.set(h, v);
+        }
+        for (const [k, at] of Object.entries(raw?.appeals ?? {})) {
+          if (typeof at === 'number') appeals.set(k, at);
         }
       } catch {
         /* missing or unreadable: start empty */
@@ -168,14 +223,21 @@ function persist(): void {
       }
       const out: Record<string, StoredVerdict> = {};
       for (const [h, v] of snapshot) out[h] = v;
-      await deps.writeFile(await deps.storePath(), JSON.stringify({ version: 1, verdicts: out }) + '\n');
+      while (appeals.size > MAX_ENTRIES) {
+        const first = appeals.keys().next().value;
+        if (first === undefined) break;
+        appeals.delete(first);
+      }
+      const sent: Record<string, number> = {};
+      for (const [k, at] of appeals) sent[k] = at;
+      await deps.writeFile(await deps.storePath(), JSON.stringify({ version: 1, verdicts: out, appeals: sent }) + '\n');
     })
     .catch((err) => console.warn(`[sei] persona moderation store write failed: ${(err as Error).message}`));
 }
 
 function usable(v: StoredVerdict | undefined, now: number): v is StoredVerdict {
   if (!v || v.v !== VERDICT_RULES_VERSION) return false;
-  return v.flagged || now - v.at < CLEAN_TTL_MS;
+  return now - v.at < (v.flagged ? FLAGGED_TTL_MS : CLEAN_TTL_MS);
 }
 
 async function remember(hash: string, r: PersonaCheckResult): Promise<void> {
@@ -406,4 +468,147 @@ export async function notePersonaFlaggedByProxy(
   } catch (err) {
     console.warn(`[sei] persona proxy refusal not recorded: ${(err as Error).message}`);
   }
+}
+
+// ── World NSFW label (261207) ────────────────────────────────────────────────
+
+/** The cloud row columns a save / publish writes for the label. */
+export interface PersonaPublishStamp {
+  moderation_status: 'soft_flagged' | 'clean';
+  moderation_text_provider: string;
+}
+
+/**
+ * What a save or publish of a public character writes to its cloud row: the
+ * persona check's verdict as `soft_flagged` (the NSFW label) or `clean`, with
+ * the `persona:v1:<hash16>:<verdict>` stamp. Null = write nothing (a bundled
+ * default, or the check could not run: the row keeps its current value and
+ * the proxy's World sweep checks it). Never refuses anything, never throws.
+ * Asks the proxy whatever the backend (publishing needs a session anyway).
+ */
+export async function personaPublishStamp(c: PersonaCharacter): Promise<PersonaPublishStamp | null> {
+  try {
+    if (!moderated(c)) return null;
+    const hash = personaTextHash(personaModerationText(c));
+    const r = await checkPersona(c, 'save');
+    if (r.flagged) {
+      // A flag whose reason the client cannot name is still a flag ('explicit' is the broadest).
+      return { moderation_status: 'soft_flagged', moderation_text_provider: formatPersonaProviderStamp(hash, r.reason_code ?? 'explicit') };
+    }
+    if (r.error_class !== null) return null;
+    return { moderation_status: 'clean', moderation_text_provider: formatPersonaProviderStamp(hash, 'clean') };
+  } catch (err) {
+    console.warn(`[sei] persona publish stamp skipped: ${(err as Error).message}`);
+    return null;
+  }
+}
+
+async function forgetVerdict(hash: string): Promise<void> {
+  const map = await loadStore();
+  if (map.delete(hash)) persist();
+}
+
+/**
+ * The profile header's NSFW label. Everyone sees the cloud row's verdict
+ * (`soft_flagged`). The owner also sees the local verdict for the text on
+ * this device at once (before the row is written), and the row wins over a
+ * stale local flag: when the row says clean / cleared for this exact text
+ * (an accepted appeal), the local flagged verdict is dropped so the cloud
+ * popup stops at once. Fails quietly: any error = no label.
+ */
+export async function personaLabelState(characterId: string): Promise<PersonaLabelState> {
+  try {
+    const [row, uid, local] = await Promise.all([
+      deps.fetchCloudRow(characterId).catch(() => null),
+      deps.currentUserId().catch(() => null),
+      deps.getCharacter(characterId).catch(() => null),
+    ]);
+    if (local?.is_default === true) return NO_PERSONA_LABEL;
+    const stamp = parsePersonaProviderStamp(row?.moderation_text_provider);
+    const rowFlagged = row?.moderation_status === 'soft_flagged';
+    const stampReason = stamp && isPersonaReasonCode(stamp.verdict) ? stamp.verdict : null;
+    const isOwner = uid !== null && (row ? row.owner === uid : !!local && (local.owner == null || local.owner === uid));
+    if (!isOwner || !local) {
+      return { flagged: rowFlagged, reason_code: rowFlagged ? stampReason : null, is_owner: isOwner, appeal: 'none' };
+    }
+    const text = personaModerationText(local);
+    const hash = personaTextHash(text);
+    const h16 = personaHash16(hash);
+    const rowMatches = stamp?.hash16 === h16;
+    let stored = await storedVerdict(text);
+    if (stored?.flagged && rowMatches && !rowFlagged && (stamp?.verdict === 'clean' || stamp?.verdict === 'cleared')) {
+      await forgetVerdict(hash);
+      stored = null;
+    }
+    const flagged = (rowFlagged && rowMatches) || stored?.flagged === true;
+    const reason_code = !flagged ? null : stored?.flagged ? stored.reason_code : stampReason;
+    return { flagged, reason_code, is_owner: true, appeal: appeals.has(`${characterId}:${h16}`) ? 'sent' : 'none' };
+  } catch (err) {
+    console.warn(`[sei] persona label state failed: ${(err as Error).message}`);
+    return NO_PERSONA_LABEL;
+  }
+}
+
+/**
+ * The owner's "I believe there's a mistake": POST /moderation/v1/persona/appeal
+ * with only the character id (the proxy reads the text and its hash from the
+ * row). Sent (or already sent) is remembered for this persona text, so the
+ * button reads "Appeal sent". Never throws.
+ */
+export async function sendPersonaAppeal(characterId: string): Promise<PersonaAppealResult> {
+  const fail = (code: Extract<PersonaAppealResult, { ok: false }>['code']): PersonaAppealResult => {
+    try {
+      deps.track('character_moderation_appeal_failed', { code });
+    } catch {
+      /* analytics only */
+    }
+    return { ok: false, code };
+  };
+  const jwt = await deps.getJwt().catch(() => null);
+  if (!jwt) return fail('not_signed_in');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
+  timer.unref?.();
+  let resp: Response;
+  try {
+    resp = await deps.fetchImpl(`${PROXY_BASE}/moderation/v1/persona/appeal`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ character_id: characterId }),
+      signal: controller.signal,
+    });
+  } catch {
+    return fail('network');
+  } finally {
+    clearTimeout(timer);
+  }
+  const body = (await resp.json().catch(() => null)) as { ok?: unknown; state?: unknown; error?: unknown } | null;
+  if (resp.status === 200 && body?.ok === true && (body.state === 'sent' || body.state === 'already' || body.state === 'not_flagged')) {
+    const state = body.state;
+    if (state !== 'not_flagged') {
+      try {
+        const c = await deps.getCharacter(characterId);
+        if (c) {
+          await loadStore();
+          const key = `${characterId}:${personaHash16(personaTextHash(personaModerationText(c)))}`;
+          appeals.delete(key); // re-insert = newest
+          appeals.set(key, deps.now());
+          persist();
+        }
+      } catch {
+        /* the button just shows again after a restart */
+      }
+    }
+    try {
+      deps.track('character_moderation_appeal_sent', { state });
+    } catch {
+      /* analytics only */
+    }
+    return { ok: true, state };
+  }
+  // A proxy without the route answers a plain-text 404: unavailable, not not_found.
+  if (resp.status === 403 && body?.error === 'forbidden') return fail('forbidden');
+  if (resp.status === 404 && body?.error === 'not_found') return fail('not_found');
+  if (resp.status === 429) return fail('rate_limited');
+  return fail('unavailable');
 }
