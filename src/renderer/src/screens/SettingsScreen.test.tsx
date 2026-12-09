@@ -29,7 +29,6 @@ import { elevenKeySettingMode } from '../lib/voicePicker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SETTINGS_TSX = resolve(__dirname, 'SettingsScreen.tsx');
-const ONBOARDING_TSX = resolve(__dirname, 'OnboardingScreen.tsx');
 const REPO_ROOT = resolve(__dirname, '..', '..', '..', '..');
 const SCHEMA_TS = resolve(REPO_ROOT, 'src', 'shared', 'characterSchema.ts');
 const PROVIDER_SELECT_TSX = resolve(REPO_ROOT, 'src', 'renderer', 'src', 'components', 'ProviderSelect.tsx');
@@ -220,12 +219,6 @@ describe('SettingsScreen (ui-A1 mode gating)', () => {
     expect(src.includes('export type Provider = ProviderKind')).toBe(true);
   });
 
-  it('A1.9: OnboardingScreen routes the dynamic provider label into step-3 title', () => {
-    const src = readFileSync(ONBOARDING_TSX, 'utf-8');
-    expect(src.includes('PROVIDER_LABELS')).toBe(true);
-    expect(src.includes("provider === 'anthropic' ? 'Anthropic' : 'Local'")).toBe(false);
-    expect(src.includes('provider,')).toBe(true);
-  });
 });
 
 describe('SettingsScreen + App (ui-A7 dev console toggle)', () => {

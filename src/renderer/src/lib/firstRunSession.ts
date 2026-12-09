@@ -23,8 +23,8 @@
  * A session counts as first-run once any of these is seen:
  *   - the full Sui onboarding scene (view 'onboard' without `signin`; the
  *     sign-in variant is the everyday "Continue locally" screen of a
- *     signed-out profile and does not count), or the legacy 'onboarding'
- *     screen. The skin-setup screen does NOT count: since 260725 it is the
+ *     signed-out profile and does not count). The skin-setup screen does
+ *     NOT count: since 260725 it is the
  *     first trip to Minecraft, not part of onboarding;
  *   - the tour running (useTutorialStore.active), including a resumed one;
  *   - the guided first moment armed (useFirstMomentStore.status);
@@ -47,8 +47,7 @@ let firstRun = false;
 
 /** Views that only a first run (or an unfinished one) shows. */
 export function isFirstRunView(view: View): boolean {
-  if (view.kind === 'onboard') return view.signin !== true;
-  return view.kind === 'onboarding';
+  return view.kind === 'onboard' && view.signin !== true;
 }
 
 /** True once this app session has shown onboarding, the tour or the first moment. */

@@ -40,7 +40,6 @@ export const ZH_MODALS: Record<string, string> = {
   'Got it': '知道了',
 
   // ── OAuthInterstitialModal: W7 region gate heading (260816) ──
-  'Region not supported': '暂不支持您所在的地区',
 
   // ── CrossLaunchConfirmModal ──
   'Switch games': '切换游戏',
@@ -388,30 +387,7 @@ export const ZH_MODALS: Record<string, string> = {
   'Uploading…': '上传中…',
 
   // ── OAuthInterstitialModal ──
-  'Continue in your browser': '请在浏览器中继续',
-  "We've opened a browser tab to finish signing in with Google. Come back when you're done; this window updates automatically.":
-    '我们已打开一个浏览器标签页来完成 Google 登录。完成后回到这里，此窗口会自动更新。',
-  'This will close on its own in {seconds}s.': '此窗口将在 {seconds} 秒后自动关闭。',
   'Cancel sign-in': '取消登录',
-  'Signed in. One moment…': '已登录。请稍候…',
-  "Sign-in didn't finish": '登录未完成',
-  'Looks like the browser tab was closed. Try again, and finish the Google flow in the tab that opens.':
-    '浏览器标签页似乎被关闭了。请重试，并在打开的标签页中完成 Google 登录流程。',
-  "Couldn't reach Google": '无法连接 Google',
-  "Sei couldn't connect to Google's sign-in. Check your internet and try again.":
-    'Sei 无法连接 Google 登录服务。请检查网络后重试。',
-  'That took a little too long': '耗时有点太久了',
-  'The sign-in link expired. Try again; it stays valid for about a minute.':
-    '登录链接已过期。请重试；链接有效期约为一分钟。',
-  'Google declined the sign-in': 'Google 拒绝了此次登录',
-  "Google didn't approve the sign-in. You can try again or use email and password instead.":
-    'Google 未批准此次登录。你可以重试，或改用邮箱和密码。',
-  "Couldn't open the sign-in helper": '无法启动登录辅助程序',
-  'Something else on your machine is using the port Sei needs. Close it and try again, or use email and password.':
-    '你电脑上的其他程序占用了 Sei 需要的端口。请关闭它后重试，或改用邮箱和密码。',
-  'Sign-in hit a snag': '登录遇到了点问题',
-  "Sei finished the Google step but couldn't set up your session. Try again; this usually works on the second attempt.":
-    'Sei 已完成 Google 步骤，但无法建立你的会话。请重试；通常第二次尝试就会成功。',
   'Cancelled': '已取消',
   'Sign-in cancelled.': '登录已取消。',
 
@@ -541,18 +517,9 @@ export const ZH_MODALS: Record<string, string> = {
 
   // ── SignInModal ──
   'Sign in to Sei': '登录 Sei',
-  'Create your Sei account': '创建你的 Sei 账户',
-  'Signing in…': '登录中…',
-  'Creating account…': '创建账户中…',
   'Sign In': '登录',
-  'Create Account': '创建账户',
-  'New here? Create an account': '新用户？创建账户',
-  'Already have an account? Sign in': '已有账户？登录',
   "That doesn't look like a valid email address.": '这看起来不是有效的邮箱地址。',
-  'Enter your email above, then tap "Forgot your password?"':
-    '请先在上方输入邮箱，再点击「忘记密码？」',
   // 260804 — see the note in screens-a.ts. One code panel, no per-path copy.
-  'Enter your code': '输入验证码',
   'Verify your email': '验证你的邮箱',
   'We sent a 6-digit code to {email}. Check spam if it is not there.':
     '我们已向 {email} 发送了 6 位验证码。如果收件箱里没有，请查看垃圾邮件。',
@@ -565,8 +532,6 @@ export const ZH_MODALS: Record<string, string> = {
   "Couldn't check that code. Try again.": '无法验证该验证码，请重试。',
   'Sign in to {action}': '登录以{action}',
   'Email': '邮箱',
-  'Password': '密码',
-  'At least 8 characters': '至少 8 个字符',
   'Date of birth': '出生日期',
   'Month of birth': '出生月份',
   'Day of birth': '出生日',
@@ -579,11 +544,7 @@ export const ZH_MODALS: Record<string, string> = {
   'Terms of Service': '服务条款',
   'Privacy Policy': '隐私政策',
   'Forgot your password?': '忘记密码？',
-  'Signed up with Google or ChatGPT? Use that button, or reset your password.':
-    '用 Google 或 ChatGPT 注册的？请用对应的按钮登录，或重置密码。',
   'or': '或',
-  'Sign up with Google': '使用 Google 注册',
-  'Sign in with Google': '使用 Google 登录',
 
   // ── SignOutConfirmModal ──
   'Sign out will stop your bot. Continue?': '退出登录将停止你的机器人。要继续吗？',
@@ -692,4 +653,11 @@ export const ZH_MODALS: Record<string, string> = {
   'sexual content involving family members': '涉及家庭成员的性内容',
   'explicit sexual content': '露骨的性内容',
   'Cloud is not available for this character.': '这个角色无法使用云端。',
+  // 261207: World NSFW label popover ("NSFW" itself is never translated).
+  'Our system flagged this character as NSFW ({reason}).': '我们的系统将这个角色标记为 NSFW（{reason}）。',
+  'Our system flagged this character as NSFW.': '我们的系统将这个角色标记为 NSFW。',
+  'I believe there\'s a mistake': '我认为这是误判',
+  'Appeal sent': '申诉已发送',
+  'Thanks. We\'ll take another look.': '谢谢，我们会再看一下。',
+  'Couldn\'t send. Try again later.': '发送失败，请稍后再试。',
 };

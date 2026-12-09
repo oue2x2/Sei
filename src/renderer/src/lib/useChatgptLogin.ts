@@ -2,8 +2,8 @@
  * useChatgptLogin: shared state machine for "Continue with ChatGPT" as a Sei
  * ACCOUNT sign-in (261023).
  *
- * Three surfaces show it (AuthChoiceScreen, SignInModal, the onboarding
- * AuthPanel). Like useEmailCode, the hook owns the flow and its copy and the
+ * onboard/LoginCard shows it (the onboarding scene and SignInModal share the
+ * card since 261207). Like useEmailCode, the hook owns the flow and its copy and the
  * callers own layout, so the email-code step reads the same everywhere.
  *
  * Phases:

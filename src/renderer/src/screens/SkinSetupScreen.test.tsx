@@ -11,8 +11,8 @@
  *      home on the World tab (and offers a "Skip for now").
  *   3. The `skin-setup` view exists in the UI store's View union.
  *   4. UserConfigSchema carries the `skin_setup_pending` gate.
- *   5. OnboardingScreen no longer arms the gate (260725: game setup moved to
- *      the first Minecraft open — maybeOfferSkinSetup in lib/gameLaunch.ts).
+ *   5. Skin setup rides the first Minecraft open (260725:
+ *      maybeOfferSkinSetup in lib/gameLaunch.ts).
  *   6. App.tsx renders SkinSetupScreen, hides the IconRail for it, suppresses the
  *      global wizard modal there, and resumes the step while skin_setup_pending.
  *   7. SetupWizardModal exports the reusable WizardStepMachine.
@@ -30,7 +30,6 @@ const r = (...p: string[]): string => readFileSync(resolve(REPO_ROOT, ...p), 'ut
 const SCREEN = r('src', 'renderer', 'src', 'screens', 'SkinSetupScreen.tsx');
 const STORE = r('src', 'renderer', 'src', 'lib', 'stores', 'useUiStore.ts');
 const SCHEMA = r('src', 'shared', 'characterSchema.ts');
-const ONBOARD = r('src', 'renderer', 'src', 'screens', 'OnboardingScreen.tsx');
 const APP = r('src', 'renderer', 'src', 'App.tsx');
 const WIZARD = r('src', 'renderer', 'src', 'components', 'SetupWizardModal.tsx');
 
@@ -56,12 +55,10 @@ describe('SkinSetupScreen — dedicated onboarding step', () => {
     expect(/skin_setup_pending:\s*z\.boolean\(\)/.test(SCHEMA)).toBe(true);
   });
 
-  it('Test 5: OnboardingScreen no longer arms the gate; skin setup rides the first Minecraft open', () => {
+  it('Test 5: skin setup rides the first Minecraft open', () => {
     // 260725: game setup happens on first open of that game, not during
-    // onboarding. Onboarding writes the gate cleared and routes home; the
-    // first Minecraft open offers the wizard (gameLaunch.maybeOfferSkinSetup).
-    expect(ONBOARD.includes('skin_setup_pending: false')).toBe(true);
-    expect(ONBOARD.includes('activity-picker')).toBe(false);
+    // onboarding; the first Minecraft open offers the wizard
+    // (gameLaunch.maybeOfferSkinSetup).
     const GAME_LAUNCH = r('src', 'renderer', 'src', 'lib', 'gameLaunch.ts');
     expect(GAME_LAUNCH.includes('maybeOfferSkinSetup')).toBe(true);
     expect(GAME_LAUNCH.includes("wizardPromptShown('get')")).toBe(true);

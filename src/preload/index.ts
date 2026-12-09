@@ -620,6 +620,10 @@ const api: RendererApi = {
   exportData: () => ipcRenderer.invoke(IpcChannel.auth.exportData),
   resendVerification: (args) => ipcRenderer.invoke(IpcChannel.auth.resendVerification, args),
   verifyEmailCode: (args) => ipcRenderer.invoke(IpcChannel.auth.verifyEmailCode, args),
+  requestEmailCode: (args) => ipcRenderer.invoke(IpcChannel.auth.emailCodeRequest, args),
+  verifyEmailLogin: (args) => ipcRenderer.invoke(IpcChannel.auth.emailCodeVerify, args),
+  completeEmailSignup: (args) => ipcRenderer.invoke(IpcChannel.auth.emailSignupComplete, args),
+  cancelEmailSignup: () => ipcRenderer.invoke(IpcChannel.auth.emailSignupCancel),
   sendPasswordReset: (args) => ipcRenderer.invoke(IpcChannel.auth.sendPasswordReset, args),
   updatePassword: (args) => ipcRenderer.invoke(IpcChannel.auth.updatePassword, args),
   setCaptchaToken: (token: string | null) =>
@@ -690,6 +694,8 @@ const api: RendererApi = {
     return () => ipcRenderer.off(IpcChannel.credits.hardStop, handler);
   },
   checkPersonaDraft: (draft) => ipcRenderer.invoke(IpcChannel.moderation.checkPersona, draft),
+  personaLabelState: (id) => ipcRenderer.invoke(IpcChannel.moderation.labelState, id),
+  personaAppeal: (id) => ipcRenderer.invoke(IpcChannel.moderation.appeal, id),
   onPersonaBlocked(cb: (ev: PersonaBlockedEvent) => void) {
     const handler = (_e: Electron.IpcRendererEvent, ev: PersonaBlockedEvent): void => cb(ev);
     ipcRenderer.on(IpcChannel.moderation.personaBlocked, handler);

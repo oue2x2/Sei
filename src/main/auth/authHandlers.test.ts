@@ -74,6 +74,7 @@ import {
   signUpWithPassword,
   verifyEmailCode,
   resendVerification,
+  isUnder13,
 } from './authHandlers';
 
 beforeEach(() => {
@@ -450,5 +451,15 @@ describe('resendVerification', () => {
     rpcMock.mockResolvedValue({ data: ['google'], error: null });
     const r = await resendVerification('a@b.com');
     expect(r).toEqual({ ok: true });
+  });
+});
+
+describe('isUnder13 (F-10, shared by password signup and the email-code new-account step)', () => {
+  const today = new Date(2026, 11, 6); // 2026-12-06
+  it('turns 13 on the birthday itself, not a day before', () => {
+    expect(isUnder13(2013, 12, 6, today)).toBe(false);
+    expect(isUnder13(2013, 12, 7, today)).toBe(true);
+    expect(isUnder13(2014, 1, 1, today)).toBe(true);
+    expect(isUnder13(1990, 5, 4, today)).toBe(false);
   });
 });

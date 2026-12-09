@@ -22,10 +22,13 @@
  * scripts/search-qa/ollama-lookup-score.mjs.
  *
  * Conversations: (a) headlines then (d) a follow-up on them; (b) open issue
- * #61 by link; (c) the latest Sei release. Env: PROBE_BASE (default
+ * #61 by link; (c) the latest Sei release; (e)-(h) the sei#62 follow-up
+ * prompts (multi-part release lookup, a preference to remember, a visit then
+ * the release lookup, ending a voice call). Env: PROBE_BASE (default
  * http://127.0.0.1:11434), PROBE_REPS (per character, default 1),
  * PROBE_REP_START (first rep number, to add reps to a file), PROBE_ONLY (comma
- * list of a,b,c), PROBE_LABEL, PROBE_TIMEOUT_MS. Long runs need --testTimeout 0.
+ * list of a..h), PROBE_DUMP (dir: save each full /api/chat request body
+ * for replay), PROBE_LABEL, PROBE_TIMEOUT_MS. Long runs need --testTimeout 0.
  */
 import { describe, it, vi } from 'vitest';
 import { mkdtemp, mkdir, appendFile } from 'node:fs/promises';
@@ -37,6 +40,8 @@ const H = vi.hoisted(() => ({
   char: null as null | { id: string; name: string },
   calls: [] as Array<Record<string, unknown>>,
   web: [] as Array<Record<string, unknown>>,
+  /** PROBE_DUMP: path prefix for this turn's full /api/chat request bodies (replay input). */
+  dump: '' as string,
 }));
 
 vi.mock('../../src/main/analytics', () => ({ capture: () => {}, captureSurfaceError: () => {}, surfaceErrorClass: () => 'x' }));
@@ -76,6 +81,10 @@ vi.mock('../../src/main/llm', async (orig) => {
     const r = await undiciFetch(url, { ...(init as object), dispatcher } as Parameters<typeof undiciFetch>[1]);
     if (!String(url).endsWith('/api/chat')) return new Response(await r.text(), { status: r.status, statusText: r.statusText });
     const text = await r.text();
+    if (H.dump) {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(`${H.dump}-c${H.calls.length}.json`, String(init?.body ?? '{}'));
+    }
     const req = JSON.parse(String(init?.body ?? '{}')) as {
       messages?: Array<{ role: string; content?: string }>;
       tools?: Array<{ function: { name: string } }>;
@@ -142,7 +151,7 @@ import { _setUserDataOverride, paths } from '../../src/main/paths';
 import { sendChatMessage } from '../../src/main/chat/chatService';
 import { readAll as chatStoreRead } from '../../src/main/chat/chatStore';
 
-const CONVERSATIONS: Array<{ id: string; turns: Array<{ scenario: string; text: string }> }> = [
+const CONVERSATIONS: Array<{ id: string; voice?: boolean; turns: Array<{ scenario: string; text: string }> }> = [
   {
     id: 'a',
     turns: [
@@ -152,7 +161,33 @@ const CONVERSATIONS: Array<{ id: string; turns: Array<{ scenario: string; text: 
   },
   { id: 'b', turns: [{ scenario: 'b', text: 'open https://github.com/sei-studio/sei/issues/61 and tell me what it asks for in your own words' }] },
   { id: 'c', turns: [{ scenario: 'c', text: "what's the latest Sei release on GitHub?" }] },
+  // sei#62 follow-up (261209): the reporter's prompts. (e) a multi-part
+  // release lookup, (f) a preference to remember(), (g) a page visit and
+  // then the release lookup in the same chat (their order), (h) a voice
+  // call the player asks her to end (end_call()).
+  {
+    id: 'e',
+    turns: [
+      {
+        scenario: 'e',
+        text: "what's Sei's latest stable release on GitHub and when did it come out? also what's the newest prerelease, and which commit bumped its version?",
+      },
+    ],
+  },
+  { id: 'f', turns: [{ scenario: 'f', text: 'remember that I prefer short answers and I hate spoilers, ok?' }] },
+  {
+    id: 'g',
+    turns: [
+      { scenario: 'b', text: 'open https://github.com/sei-studio/sei/issues/61 and tell me what it asks for in your own words' },
+      {
+        scenario: 'e',
+        text: "nice. now what's Sei's latest stable release and its date, the newest prerelease, and the commit that bumped its version?",
+      },
+    ],
+  },
+  { id: 'h', voice: true, turns: [{ scenario: 'h', text: "ok i have to go now, can you end the call? bye!" }] },
 ];
+const DUMP = process.env.PROBE_DUMP || '';
 
 const OUT = process.env.PROBE_OUT || path.join(tmpdir(), 'sei-ollama-lookup');
 const LABEL = process.env.PROBE_LABEL || `${process.env.PROBE_MODEL || 'qwen3.5:4b'}`.replace(/[^a-z0-9.]+/gi, '_');
@@ -181,8 +216,9 @@ describe('sei#62 probe: Ollama typed-chat lookups', () => {
             let error: string | null = null;
             let replies: string[] = [];
             try {
+              if (DUMP) H.dump = path.join(DUMP, `${char.name}-${conv.id}-${turn.scenario}-${rep}-t${ti}`);
               const res = await sendChatMessage(
-                { characterId: char.id, text: turn.text },
+                { characterId: char.id, text: turn.text, ...(conv.voice ? { voiceCall: true } : {}) },
                 {
                   getLanState: () => ({ kind: 'closed' }),
                   summon: async () => undefined,

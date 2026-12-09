@@ -80,7 +80,14 @@ describe('ChatGPT login copy', () => {
 });
 
 describe('ChatGPT login surfaces', () => {
-  const SURFACES = ['screens/AuthChoiceScreen.tsx', 'components/SignInModal.tsx', 'onboard/OnboardApp.tsx'];
+  // 261207: onboarding and SignInModal both render the shared LoginCard
+  // (the old AuthChoiceScreen is gone).
+  const SURFACES = ['onboard/LoginCard.tsx'];
+
+  it('onboarding and the in-app modal render the shared login card', () => {
+    expect(src('onboard/OnboardApp.tsx').includes('<LoginCard')).toBe(true);
+    expect(src('components/SignInModal.tsx').includes('<LoginCard')).toBe(true);
+  });
 
   it('every surface with a Google sign-in also offers Continue with ChatGPT through the shared hook', () => {
     for (const f of SURFACES) {

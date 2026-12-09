@@ -86,9 +86,11 @@ import {
   personaCloudAllowed,
   personaFlaggedError,
   personaKnownFlagged,
+  personaLabelState,
+  sendPersonaAppeal,
   setPersonaBlockedHandler,
 } from './cloud/personaModeration';
-import type { PersonaBlockedEvent } from '../shared/personaModeration';
+import { NO_PERSONA_LABEL, type PersonaAppealResult, type PersonaBlockedEvent, type PersonaLabelState } from '../shared/personaModeration';
 import { FIRST_VIEW_EVENT, firstViewProps } from './startupMarks';
 import {
   REPLY_LATENCY_EVENT,
@@ -372,6 +374,24 @@ const VerifyEmailCodeSchema = z.object({
   email: z.string().email(),
   code: z.string().min(4).max(16),
 });
+/**
+ * 261206 email + code login. The address is validated in main (a malformed one
+ * comes back as an `invalid_email` result the panel can show, not an IPC
+ * throw). The code is a range for the same reason as VerifyEmailCodeSchema.
+ */
+const EmailCodeRequestSchema = z.object({
+  email: z.string().max(320),
+  resend: z.boolean().optional(),
+});
+const EmailLoginVerifySchema = z.object({
+  email: z.string().max(320),
+  code: z.string().min(1).max(32),
+});
+const EmailSignupCompleteSchema = z.object({
+  dobYear: z.number().int().min(1900).max(new Date().getFullYear()),
+  dobMonth: z.number().int().min(1).max(12),
+  dobDay: z.number().int().min(1).max(31),
+});
 // Mirrors the signup password floor (8 chars) so a reset can't set a password
 // weaker than signup would allow. Supabase enforces its own minimum too.
 const UpdatePasswordSchema = z.object({
@@ -607,25 +627,42 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // AFTER ensureCloudRowForModeration's portrait upload in both chars.save and
     // chars.setShared, so it overrides the reset_moderation_on_portrait_change
     // trigger's null. Best-effort — publishing must never be blocked by it.
+    //
+    // 261207 World NSFW label (product call, msgs 3848/3850): the persona check
+    // decides the status instead of a blind 'clean'. Flagged = 'soft_flagged'
+    // (the profile's NSFW label; the character stays public, publishing is
+    // never refused), clean = 'clean', both with the persona:v1 stamp; a check
+    // that could not run writes no status (the row keeps its value and the
+    // proxy's World sweep checks it). So an edit that cleans the text clears
+    // the label, and one that makes it explicit adds it. An admin 'flagged'
+    // (hidden) row is never overwritten: that write is filtered on it
+    // (main/cloud/publishModerationStatus.ts).
     const isFirstPartyDefault = (Object.values(DEFAULT_CHARACTER_UUIDS) as string[]).includes(characterId);
     if (!MODERATION_ENABLED || isFirstPartyDefault) {
       const provider = MODERATION_ENABLED ? 'first-party-exempt' : 'moderation-disabled';
       try {
         const { getAuthedClient } = await import('./auth/supabaseClient');
-        const { error } = await getAuthedClient(accessToken)
+        const client = getAuthedClient(accessToken);
+        const { error } = await client
           .from('characters')
           .update({
             shared: true,
-            moderation_status: 'clean',
             moderation_checked_at: new Date().toISOString(),
             moderation_provider: provider,
           })
           .eq('id', characterId);
         if (error) {
-          console.warn(`[sei] moderation-bypass (${provider}) clean write failed for ${characterId}: ${error.message}`);
+          console.warn(`[sei] moderation-bypass (${provider}) write failed for ${characterId}: ${error.message}`);
         }
+        const { publishModerationStatus, writePublishModerationStatus } = await import('./cloud/publishModerationStatus');
+        const { personaPublishStamp } = await import('./cloud/personaModeration');
+        const status = await publishModerationStatus(characterId, isFirstPartyDefault, {
+          getCharacter,
+          stamp: personaPublishStamp,
+        });
+        await writePublishModerationStatus(client as never, characterId, status);
       } catch (err) {
-        console.warn(`[sei] moderation-bypass (${provider}) clean write threw for ${characterId}: ${(err as Error).message}`);
+        console.warn(`[sei] moderation-bypass (${provider}) write threw for ${characterId}: ${(err as Error).message}`);
       }
       return { ok: true, moderationProvider: provider, textProvider: provider };
     }
@@ -1081,6 +1118,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       })
       .parse(draftRaw);
     return await checkPersonaDraft({ ...draft, is_default: false });
+  });
+  // 261207: World NSFW label + appeal (main/cloud/personaModeration.ts).
+  ipcMain.handle(IpcChannel.moderation.labelState, async (_event, idArg: unknown): Promise<PersonaLabelState> => {
+    const id = z.string().uuid().safeParse(idArg);
+    if (!id.success) return NO_PERSONA_LABEL;
+    return await personaLabelState(id.data);
+  });
+  ipcMain.handle(IpcChannel.moderation.appeal, async (_event, idArg: unknown): Promise<PersonaAppealResult> => {
+    const id = z.string().uuid().parse(idArg);
+    return await sendPersonaAppeal(id);
   });
   ipcMain.handle(IpcChannel.chars.delete, async (_event, idArg: unknown): Promise<void> => {
     const id = IdSchema.parse(idArg);
@@ -4151,6 +4198,26 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const args = VerifyEmailCodeSchema.parse(argsRaw);
     const { verifyEmailCode } = await import('./auth/authHandlers');
     return await verifyEmailCode(args);
+  });
+  // 261206 email + code login (emailCodeLogin.ts).
+  ipcMain.handle(IpcChannel.auth.emailCodeRequest, async (_e, argsRaw: unknown) => {
+    const args = EmailCodeRequestSchema.parse(argsRaw);
+    const { requestEmailCode } = await import('./auth/emailCodeLogin');
+    return await requestEmailCode(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailCodeVerify, async (_e, argsRaw: unknown) => {
+    const args = EmailLoginVerifySchema.parse(argsRaw);
+    const { verifyEmailLogin } = await import('./auth/emailCodeLogin');
+    return await verifyEmailLogin(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailSignupComplete, async (_e, argsRaw: unknown) => {
+    const args = EmailSignupCompleteSchema.parse(argsRaw);
+    const { completeEmailSignup } = await import('./auth/emailCodeLogin');
+    return await completeEmailSignup(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailSignupCancel, async () => {
+    const { cancelEmailSignup } = await import('./auth/emailCodeLogin');
+    cancelEmailSignup();
   });
   ipcMain.handle(IpcChannel.auth.sendPasswordReset, async (_e, argsRaw: unknown) => {
     const args = SendPasswordResetSchema.parse(argsRaw);
