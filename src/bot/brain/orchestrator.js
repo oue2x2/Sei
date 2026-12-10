@@ -465,6 +465,44 @@ export function replyWindowRemainingMs({ lastSelf, lastPlayer, sendDeadline = 0,
   return Math.max(0, spokenAt + windowMs - now)
 }
 
+/**
+ * How long a loop in which she chose to say nothing and do nothing holds the
+ * next idle tick (261210, quality pass 79). Same length as the reply window:
+ * a silent answer settles the floor the way a spoken one does.
+ *
+ * SCHEDULING, not a gate: the idle turn still comes, later, and anything that
+ * happens meanwhile (a player line, a hit, an action settling) gets its own
+ * turn at once as before. Measured on the 12-07..12-09 dev free-play runs (16
+ * sessions, 111 min): 43 of 78 idle turns opened 5-6 s after a loop where she
+ * had ended a player's acknowledgement ("thanks, both down?") or an idle turn
+ * with end_loop and nothing else. The world had not changed in between, only
+ * 1 of the 43 started any work, and their 31 lines were 15 judged off (mostly
+ * the reassurance or status she had just decided not to repeat: "still here,
+ * alex", "you did good standing still"). The FSM's idle backoff (fsm.js
+ * idleDelay) doubles this base for each further tick in a row.
+ */
+export const QUIET_LOOP_HOLD_MS = REPLY_WINDOW_MS
+
+/**
+ * Remaining quiet-loop hold, in ms (0 = none). Pure; the orchestrator feeds it.
+ *
+ * @param {Object} args
+ * @param {number} args.quietEndedAt  when the last loop ended, if it was quiet (0 = it was not)
+ * @param {number} [args.now=Date.now()]
+ * @param {number} [args.holdMs=QUIET_LOOP_HOLD_MS]
+ */
+export function quietHoldRemainingMs({ quietEndedAt, now = Date.now(), holdMs = QUIET_LOOP_HOLD_MS }) {
+  if (!(holdMs > 0) || !(quietEndedAt > 0)) return 0
+  return Math.max(0, quietEndedAt + holdMs - now)
+}
+
+// Tools that leave a loop "quiet" for the hold above: ending the turn and
+// memory writes. A say() that reached the player is tracked by
+// _saidThisLoop (a talk-only loop gets the reply window instead); one the
+// exact-repeat filter held back entirely said nothing. Everything else (a
+// world action, stop, setGoal/clearGoal, a web lookup) is something new.
+const QUIET_LOOP_TOOLS = new Set(['end_loop', 'remember', 'forget', 'say'])
+
 // System prompt assembly: combined BASELINE_INSTRUCTIONS (game-agnostic,
 // brain/prompts.js) + adapter.actionRules() (game-specific, adapter/prompts.js).
 // Joined with a blank line so each side can be edited independently.
@@ -1785,6 +1823,10 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   let _lastChatSendDeadline = 0
   // 261011: the last finished loop said something and started no world action.
   let _lastLoopTalkOnly = false
+  // 261210 (pass 79): when the last finished loop ended quiet (no line, no
+  // action, nothing but end_loop or a memory write), else 0. See
+  // QUIET_LOOP_HOLD_MS.
+  let _lastQuietLoopEndAt = 0
 
   // leadMs — "Realistic typing" delay before the FIRST segment hits the socket
   // (0 when the toggle is off, preserving the old instant behavior). The
@@ -4243,6 +4285,15 @@ function maybeWarnByteCap(loop, warned) {
     // ("ok coming") is how a move order went unstarted, and the idle tick
     // is what starts it.
     _lastLoopTalkOnly = loop._saidThisLoop === true && (loop._worldActed !== true || loop._lastTurnTalkOnly === true)
+    // 261210 (pass 79): a loop where she answered (a player line, an idle
+    // tick) with end_loop and nothing else holds the next idle tick
+    // (QUIET_LOOP_HOLD_MS). Only after at least one model reply: a loop that
+    // errored or was cut off before any reply decided nothing.
+    const quietLoop = (loop._responsesReceived ?? 0) > 0 &&
+      loop._saidThisLoop !== true && loop._searchLineSpoken !== true &&
+      loop._worldActed !== true && loop._notQuiet !== true
+    _lastQuietLoopEndAt = quietLoop ? Date.now() : 0
+    if (quietLoop) { try { sessionActionStats.noteQuietHold() } catch {} }
     // 260703-fix (b): finish any model-ordered batch tools stranded by an
     // abnormal teardown (see drainPendingToolsOnTeardown). No-op in the common
     // case (pending queue already drained → null), so it never double-executes.
@@ -5970,6 +6021,9 @@ function maybeWarnByteCap(loop, warned) {
       loop._responsesReceived = (loop._responsesReceived ?? 0) + 1
 
       const toolUses = resp.toolUses ?? []
+      // 261210 (pass 79): anything beyond end_loop, a memory write or a say
+      // makes this loop not quiet (see QUIET_LOOP_HOLD_MS).
+      if (toolUses.some(u => !QUIET_LOOP_TOOLS.has(u.name))) loop._notQuiet = true
       // 261018 (pass 17): reset per turn, so a turn that returns before the
       // tool predicates below (no tool calls at all) does not keep the value
       // of the turn before it. Set for real at newSuspendingTools.
@@ -7370,6 +7424,9 @@ function maybeWarnByteCap(loop, warned) {
       lastPlayer: convoMemory.recentChat.lastPlayer?.() ?? null,
       sendDeadline: _lastChatSendDeadline,
     }),
+    // 261210 (pass 79): the idle hold after a loop that ended quiet (see
+    // QUIET_LOOP_HOLD_MS). brain/index.js folds it into idleFallbackMs.
+    quietHoldRemainingMs: () => quietHoldRemainingMs({ quietEndedAt: _lastQuietLoopEndAt }),
     /**
      * 260618: update the roster of OTHER AI companion usernames in this world.
      * Called by brain.setCompanions ← src/bot/index.js's {type:'roster'} handler

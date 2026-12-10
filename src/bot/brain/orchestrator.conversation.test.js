@@ -31,6 +31,8 @@ import {
   joinSegments,
   splitChatMessages,
   REPLY_WINDOW_MS,
+  QUIET_LOOP_HOLD_MS,
+  quietHoldRemainingMs,
 } from './orchestrator.js'
 import { createConvoMemory, playerLabel } from './convoMemory.js'
 import { createLookupLog, extractServerLookup } from './lookups.js'
@@ -238,6 +240,99 @@ describe('the reply window: always in Stardew, after a talk-only loop everywhere
     ]
     const completes = { name: 'gather', tool_use_id: 'g1', result: 'gathered 6/6 oak_log' }
     expect(await holdAfter('Minecraft', workThenStop, { completes })).toBe(0)
+  })
+})
+
+// 261210 (quality pass 79): a loop where she chose to say and do nothing
+// holds the next idle tick. In the 12-07..12-09 dev free-play runs the idle
+// turn 5-6 s after such a loop (a player's "thanks, both down?" answered with
+// end_loop) spoke 31 lines, 15 judged off, and started work once in 43.
+describe('the quiet-loop idle hold (261210)', () => {
+  it('pure: holds for QUIET_LOOP_HOLD_MS after a quiet loop ended, nothing otherwise', () => {
+    const now = 100_000
+    expect(QUIET_LOOP_HOLD_MS).toBe(REPLY_WINDOW_MS)
+    expect(quietHoldRemainingMs({ quietEndedAt: now - 4000, now })).toBe(QUIET_LOOP_HOLD_MS - 4000)
+    expect(quietHoldRemainingMs({ quietEndedAt: now - QUIET_LOOP_HOLD_MS - 1, now })).toBe(0)
+    expect(quietHoldRemainingMs({ quietEndedAt: 0, now })).toBe(0)
+    expect(quietHoldRemainingMs({ quietEndedAt: now, now, holdMs: 0 })).toBe(0)
+  })
+
+  async function holdsAfter(script, { gameName = 'Minecraft', completes = null } = {}) {
+    _setTickIntervalForTests(10_000_000)
+    const { orch } = makeOrch({
+      adapter: makeAdapter({ gameName, executeAction: () => Promise.resolve('done') }),
+      script,
+    })
+    orch.recordIncomingChat('newb', 'thanks, both down? you are the best')
+    await orch.handleDispatch('sei:chat_received', chat('thanks, both down? you are the best'))
+    if (completes) await orch.handleDispatch('sei:action_complete', completes).catch(() => {})
+    return { quiet: orch.quietHoldRemainingMs(), reply: orch.replyWindowRemainingMs(), orch }
+  }
+  const endLoop = { id: 'e1', name: 'end_loop', input: {} }
+
+  it('holds after a player line she answered with end_loop alone', async () => {
+    const { quiet } = await holdsAfter([{ text: 'just a thanks, no reply needed', toolUses: [endLoop] }])
+    expect(quiet).toBeGreaterThan(QUIET_LOOP_HOLD_MS - 5000)
+    expect(quiet).toBeLessThanOrEqual(QUIET_LOOP_HOLD_MS)
+  })
+
+  it('holds after end_loop with a memory write', async () => {
+    const { quiet } = await holdsAfter([{ text: '', toolUses: [{ id: 'r1', name: 'remember', input: { text: 'newb was scared at night' } }, endLoop] }])
+    expect(quiet).toBeGreaterThan(QUIET_LOOP_HOLD_MS - 5000)
+  })
+
+  it('holds in every game, Stardew included', async () => {
+    const { quiet } = await holdsAfter([{ text: '', toolUses: [endLoop] }], { gameName: 'Stardew Valley' })
+    expect(quiet).toBeGreaterThan(QUIET_LOOP_HOLD_MS - 5000)
+  })
+
+  it('does not hold after a line: the reply window covers that', async () => {
+    const { quiet, reply } = await holdsAfter([{ text: '', toolUses: [say('t1', 'anytime. stay close till it is light')] }])
+    expect(quiet).toBe(0)
+    expect(reply).toBeGreaterThan(REPLY_WINDOW_MS - 5000)
+  })
+
+  it('does not hold after world work, so the agentic cadence resumes the goal', async () => {
+    const work = [
+      { text: '', toolUses: [{ id: 'g1', name: 'gather', input: { kind: 'wood' } }] },
+      { text: '', toolUses: [endLoop] },
+    ]
+    const completes = { name: 'gather', tool_use_id: 'g1', result: 'gathered 6/6 oak_log' }
+    const { quiet, reply } = await holdsAfter(work, { completes })
+    expect(quiet).toBe(0)
+    expect(reply).toBe(0)
+  })
+
+  it('does not hold after stop, setGoal or clearGoal: each is something new for the idle tick to start', async () => {
+    for (const tool of [
+      { id: 's1', name: 'stop', input: {} },
+      { id: 'g1', name: 'setGoal', input: { text: 'build a hut before night' } },
+      { id: 'c1', name: 'clearGoal', input: {} },
+    ]) {
+      const { quiet } = await holdsAfter([{ text: '', toolUses: [tool, endLoop] }])
+      expect(quiet, tool.name).toBe(0)
+    }
+  })
+
+  it('does not hold when the loop ended before any reply came back', async () => {
+    const { quiet } = await holdsAfter([() => { throw new Error('boom') }])
+    expect(quiet).toBe(0)
+  })
+
+  it('the next loop that does something clears it', async () => {
+    _setTickIntervalForTests(10_000_000)
+    const { orch } = makeOrch({
+      adapter: makeAdapter({ gameName: 'Minecraft' }),
+      script: [
+        { text: '', toolUses: [endLoop] },
+        { text: '', toolUses: [say('t1', 'so what got you into minecraft?')] },
+      ],
+    })
+    orch.recordIncomingChat('newb', 'ok thx')
+    await orch.handleDispatch('sei:chat_received', chat('ok thx'))
+    expect(orch.quietHoldRemainingMs()).toBeGreaterThan(0)
+    await orch.handleDispatch('sei:idle', { quietMs: 20_000 })
+    expect(orch.quietHoldRemainingMs()).toBe(0)
   })
 })
 
