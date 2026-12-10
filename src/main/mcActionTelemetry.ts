@@ -75,6 +75,8 @@ const COUNTER_KEYS = [
   'rejoin_ms_max',
   // 261126: personality calls the bot's client-side rate limit dropped.
   'llm_rate_limited',
+  // 261210 (pass 79): loops that ended quiet and held the next idle tick.
+  'quiet_holds',
 ] as const;
 
 const count = z.number().int().nonnegative().catch(0);

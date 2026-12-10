@@ -274,9 +274,13 @@ export async function start({ config, adapter, logger = console, onTerminalError
     // be answered (orchestrator REPLY_WINDOW_MS). Slower tiers already clear it.
     // 260924: Stardew only (REPLY_WINDOW_GAMES); the orchestrator returns 0 for
     // Minecraft and DST so their idle cadence is what it was.
+    // 261210 (pass 79): nor sooner than the hold after a loop that ended
+    // quiet (orchestrator QUIET_LOOP_HOLD_MS): she just chose to say and do
+    // nothing, and 5s later nothing has changed.
     idleFallbackMs: () => Math.max(
       config.llm?.idle_fallback_ms ?? idleCadenceMs(config.persona?.proactiveness),
       orchestrator.replyWindowRemainingMs?.() ?? 0,
+      orchestrator.quietHoldRemainingMs?.() ?? 0,
     ),
     logger,
   })

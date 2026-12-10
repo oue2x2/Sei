@@ -221,6 +221,8 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
       reply_ms_total: 0,
       // 261126: personality calls dropped by the client-side rate limit.
       llm_rate_limited: 0,
+      // 261210 (pass 79): loops that ended quiet and held the next idle tick.
+      quiet_holds: 0,
     }
     llmErrors = {}
     pendingChats = []
@@ -403,6 +405,8 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
       llmErrors[c] = (llmErrors[c] ?? 0) + 1
       dirty = true
     },
+    /** 261210 (pass 79): a loop ended quiet, so the next idle tick waits (QUIET_LOOP_HOLD_MS). */
+    noteQuietHold() { bump('quiet_holds') },
     noteStuck() { bump('stuck') },
     noteDeath() { bump('deaths') },
     /**

@@ -135,8 +135,9 @@ describe('createActionStats', () => {
     s.noteLlmError({ isTimeout: true })
     s.noteStuck()
     s.noteDeath()
+    s.noteQuietHold()
     const snap = s.snapshot()
-    expect(snap.counters).toMatchObject({ llm_turns: 3, say_turns: 1, silent_turns: 2, stuck: 1, deaths: 1 })
+    expect(snap.counters).toMatchObject({ llm_turns: 3, say_turns: 1, silent_turns: 2, stuck: 1, deaths: 1, quiet_holds: 1 })
     expect(snap.llm_errors).toEqual({ 429: 2, timeout: 1 })
   })
 

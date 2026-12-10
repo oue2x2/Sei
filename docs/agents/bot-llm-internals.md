@@ -429,6 +429,26 @@ that ran at the wrong time. The pieces, all in `src/bot/brain/` and pinned in
   work keeps the 5 s agentic cadence for resuming the goal. In the Minecraft
   quality eval most repetitive lines were idle turns 5-7 s after a line of
   hers that took no action.
+- **A silent answer holds the floor too** (261210, pass 79,
+  `QUIET_LOOP_HOLD_MS` = `REPLY_WINDOW_MS`, `quietHoldRemainingMs`, folded
+  into `idleFallbackMs` next to the reply window). A loop that ended with no
+  line reaching the player and no tool but `end_loop` / `remember` / `forget`
+  (a say() the exact-repeat filter held back counts as no line) holds the next
+  idle tick for 20 s from its end, in every game. The FSM backoff then
+  doubles that base for each further idle tick in a row (40 s, then the 60 s
+  cap). Any world action, `stop`, `setGoal` / `clearGoal` or lookup keeps the
+  fast cadence, and so does a loop that ended before any model reply.
+  Tally of the 12-07..12-09 dev free-play runs (16 sessions, 111 min, every
+  judged line mapped to the trigger of the call that said it): idle turns
+  were 13% of lines but 38% off (27 of 71; player-line turns 18%, action
+  results 13%), and 43 of the 78 idle turns opened 5-6 s after a loop where
+  she had answered an acknowledgement ("thanks, both down?") or an idle tick
+  with end_loop alone. Those 43 started work once and said 31 lines, 15 off
+  (the reassurance or status she had just chosen not to repeat). Scheduling,
+  not a gate: the turn still comes, and a player line or hit in the meantime
+  gets its turn at once. Counter `quiet_holds` on `mc_session_actions`. Pass
+  78 had tried prompt notes for the same lines and made them worse on
+  held-out characters (more lines, more repeats and wrong state).
 - **Her lines are recorded when DECIDED, not when the paced send fires**
   (`emitChatMessages`). With realistic typing a line reaches chat 1-6 s after
   the turn that wrote it, and a turn composed inside that gap did not know the
