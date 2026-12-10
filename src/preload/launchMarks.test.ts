@@ -3,7 +3,7 @@
  * where the renderer reads them for app_first_view (renderer_<phase>_ms).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { markPreloadDone, markPreloadStart, nodePhasesOnPageClock, stampPreloadPhase } from './launchMarks';
+import { markPreloadDone, markPreloadStart, nodePhasesOnPageClock, processStartOnPageClock, stampPreloadPhase } from './launchMarks';
 import { rendererMarkName } from '../shared/firstViewMarks';
 
 function markTime(phase: Parameters<typeof rendererMarkName>[0]): number | undefined {
@@ -11,7 +11,7 @@ function markTime(phase: Parameters<typeof rendererMarkName>[0]): number | undef
 }
 
 beforeEach(() => {
-  for (const p of ['preload_start', 'preload_done', 'node_init', 'node_env'] as const) performance.clearMarks(rendererMarkName(p));
+  for (const p of ['preload_start', 'preload_done', 'process_start', 'node_init', 'node_env'] as const) performance.clearMarks(rendererMarkName(p));
 });
 
 describe('preload launch marks (T651)', () => {
@@ -42,6 +42,44 @@ describe('preload launch marks (T651)', () => {
   it('moves the renderer Node clock onto the page clock', () => {
     // Node's origin 50 ms after the page's; its environment 160 ms after that.
     expect(nodePhasesOnPageClock({ timeOrigin: 1_000_050, nodeStart: 160 }, 1_000_000)).toEqual({ node_init: 50, node_env: 210 });
+  });
+
+  it('puts the renderer process creation time on the page clock (T667, works sandboxed)', () => {
+    expect(processStartOnPageClock({ platform: 'win32', getCreationTime: () => 1_000_120 }, 1_000_000)).toBe(120);
+    // Before the navigation start: negative here, left out when stamped.
+    expect(processStartOnPageClock({ platform: 'darwin', getCreationTime: () => 999_900 }, 1_000_000)).toBe(-100);
+  });
+
+  it('leaves out the process start where it is missing or unreliable', () => {
+    // Linux builds it from a whole-second boot clock.
+    expect(processStartOnPageClock({ platform: 'linux', getCreationTime: () => 1_000_120 }, 1_000_000)).toBeUndefined();
+    expect(processStartOnPageClock({ platform: 'win32', getCreationTime: () => null }, 1_000_000)).toBeUndefined();
+    expect(processStartOnPageClock({ platform: 'win32' }, 1_000_000)).toBeUndefined();
+    expect(
+      processStartOnPageClock(
+        {
+          platform: 'win32',
+          getCreationTime: () => {
+            throw new Error('unavailable');
+          },
+        },
+        1_000_000,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('stamps no Node phases in a sandboxed preload (T667)', () => {
+    const proc = process as { sandboxed?: boolean };
+    const was = proc.sandboxed;
+    proc.sandboxed = true;
+    try {
+      markPreloadStart();
+      expect(markTime('preload_start')).toEqual(expect.any(Number));
+      expect(markTime('node_init')).toBeUndefined();
+      expect(markTime('node_env')).toBeUndefined();
+    } finally {
+      proc.sandboxed = was;
+    }
   });
 
   it('never throws without a performance timeline', () => {

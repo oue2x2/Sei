@@ -14,9 +14,12 @@
  *   node_env       Node's nodeStart milestone, when Electron created the
  *                  renderer's Node environment for the preload
  * both moved onto the page's clock (epoch difference of the two origins).
+ * The main window's preload runs sandboxed since 261210 (T667, windowChrome.ts),
+ * where there is no Node, so those two are left out there. It stamps instead:
+ *   process_start  the renderer process's creation time
+ *                  (process.getCreationTime(), which a sandboxed preload has)
  *
- * Timing only: never throws, and a sandboxed preload (no Node `require`)
- * simply leaves the two Node phases out.
+ * Timing only: never throws.
  */
 import { rendererMarkName, type StampedPhase } from '../shared/firstViewMarks';
 
@@ -25,7 +28,9 @@ type NodeClock = { timeOrigin: number; nodeStart: number };
 /** The renderer's Node clock, if this preload has Node (sandbox off). */
 function nodeClock(): NodeClock | undefined {
   try {
-    if (typeof require !== 'function') return undefined;
+    // A sandboxed preload has a `require` too, for electron only; asking it
+    // for perf_hooks would just throw.
+    if (typeof require !== 'function' || (process as { sandboxed?: boolean }).sandboxed) return undefined;
     const perf = (require('node:perf_hooks') as typeof import('node:perf_hooks')).performance;
     const nodeStart = perf.nodeTiming?.nodeStart;
     if (!Number.isFinite(perf.timeOrigin) || typeof nodeStart !== 'number' || !Number.isFinite(nodeStart)) return undefined;
@@ -62,9 +67,36 @@ export function nodePhasesOnPageClock(clock: NodeClock, pageTimeOrigin: number):
   return { node_init: offset, node_env: offset + clock.nodeStart };
 }
 
-/** Stamp preload_start, node_init and node_env. Called once, first thing. */
+/**
+ * When this renderer process was created, on the page clock. Electron's
+ * process.getCreationTime() (epoch ms) works with and without the sandbox.
+ * Left out on Linux, where Chromium builds it from the boot time in whole
+ * seconds (/proc/stat btime), so it can be off by up to a second.
+ * Exported for tests.
+ */
+export function processStartOnPageClock(
+  proc: { platform?: string; getCreationTime?: () => number | null },
+  pageTimeOrigin: number,
+): number | undefined {
+  try {
+    if (proc.platform === 'linux' || typeof proc.getCreationTime !== 'function') return undefined;
+    const created = proc.getCreationTime();
+    if (typeof created !== 'number' || !Number.isFinite(created) || created <= 0) return undefined;
+    return created - pageTimeOrigin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Stamp preload_start, process_start, node_init and node_env. Called once, first thing. */
 export function markPreloadStart(): void {
   stampPreloadPhase('preload_start');
+  try {
+    const start = processStartOnPageClock(process, performance.timeOrigin);
+    if (start !== undefined) stampPreloadPhase('process_start', start);
+  } catch {
+    /* timing only */
+  }
   try {
     const clock = nodeClock();
     if (!clock) return;

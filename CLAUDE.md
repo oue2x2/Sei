@@ -416,8 +416,11 @@ range (`A–Z`), never as prose punctuation.
   A new await on the boot path gets a phase there. The renderer's navigation
   commits through main's UI thread, so a long synchronous stretch in main
   after `loadFile` delays `renderer_html_loaded` by about as much (261207,
-  T651); the preload runs after it (`renderer_preload_*`, node_env to
-  preload_start = the renderer's Node bootstrap). The window's first
+  T651); the preload runs after it (`renderer_preload_*`). Since 261210
+  (T667) the main window's renderer is sandboxed: no Node starts before the
+  preload (it cost ~450 ms p50 on Windows), so the preload must stay one
+  file that requires only `electron` (the preload build fails otherwise) and
+  use only what a sandboxed preload has. The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.

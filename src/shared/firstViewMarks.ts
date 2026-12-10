@@ -13,6 +13,10 @@
  *                  index.html (navigation timing fetchStart)
  *   response_start 261207 (T651): the read's first bytes are in (navigation
  *                  timing responseStart; under file:// the read is done here)
+ *   process_start  261210 (T667): the renderer process was created
+ *                  (process.getCreationTime(), stamped by the preload; works
+ *                  sandboxed). Left out on Linux (whole-second clock) and
+ *                  when before the navigation start
  *   node_init      261207 (T651): Node's per-process init in this renderer
  *                  process (Node's timeOrigin, stamped by the preload), the
  *                  closest cheap stand-in for the process start: on Linux it
@@ -26,7 +30,9 @@
  *                  marks in the same event line it up: navigation start on
  *                  main's clock is about ms_since_process_start - renderer_ms
  *   node_env       261207 (T651): the renderer's Node environment is
- *                  created for the preload (sandbox off), after the commit
+ *                  created for the preload (sandbox off), after the commit.
+ *                  node_init and node_env are gone since 261210 (T667): the
+ *                  main window's renderer is sandboxed and has no Node
  *   preload_start  261207 (T651): the preload's first module runs (node_env
  *                  to here is Node's bootstrap, ~120-150 ms on Linux)
  *   preload_done   261207 (T651): window.sei is exposed, the preload is done
@@ -52,6 +58,7 @@
 export const RENDERER_PHASES = [
   'fetch_start',
   'response_start',
+  'process_start',
   'node_init',
   'html_loaded',
   'node_env',

@@ -32,6 +32,11 @@
 #                      package scan (warm and cold file cache), the first-run
 #                      and restarted callbacks, and a pending package that must
 #                      keep the scan (261206, T639)
+#   renderer-timing    no update: the main window's renderer timed sandboxed
+#                      (T667) and with the old unsandboxed renderer
+#                      (SEI_VELOPACK_CI_RENDERER_NO_SANDBOX=1), alternating on
+#                      one runner, warm and with the file cache purged; the
+#                      app_first_view phases of each launch (261210, T667)
 #
 # Self-repair (velopackRepair.ts, 261120): the updater is broken on purpose and
 # Sei must reinstall itself from setup.win.json's full Setup, end on the
@@ -479,6 +484,33 @@ function Wait-Exit($proc, [int]$timeoutS) {
   for ($i = 0; $i -lt 50 -and (SeiProcs).Count -gt 0; $i++) { Start-Sleep -Milliseconds 200 }
   $true
 }
+# Purges the standby list (the file cache) for the cold launches of the timing
+# scenarios: [SeiCiCache]::Purge().
+function Use-CachePurge {
+  if ('SeiCiCache' -as [type]) { return }
+  Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class SeiCiCache {
+  [StructLayout(LayoutKind.Sequential)] struct LUID { public uint Low; public int High; }
+  [StructLayout(LayoutKind.Sequential)] struct TP { public int Count; public LUID Luid; public int Attr; }
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr h, int acc, out IntPtr tok);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool LookupPrivilegeValue(string s, string n, out LUID l);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool dis, ref TP n, int len, IntPtr p, IntPtr r);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int cls, ref int info, int len);
+  // Flushes the modified page list, then purges the standby list (the file cache).
+  public static int Purge() {
+    IntPtr tok; if (!OpenProcessToken(GetCurrentProcess(), 0x28, out tok)) return -1;
+    TP tp = new TP(); tp.Count = 1; tp.Attr = 2;
+    if (!LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out tp.Luid)) return -2;
+    AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+    int flush = 3; NtSetSystemInformation(80, ref flush, 4);
+    int purge = 4; return NtSetSystemInformation(80, ref purge, 4);
+  }
+}
+'@
+}
+
 $repairLaunches = [System.Collections.Generic.List[object]]::new()
 # One launch of a scenario that drives Sei until it repairs. Returns how it ended:
 # handoff (quit into the runner), target (already on $Target), exited, counted
@@ -1083,27 +1115,7 @@ switch -Regex ($Scenario) {
     # it (quietRunLocator), on the same runner, warm and with the standby file
     # cache purged; then with a pending newer package, where the scan must stay.
     Prepare 'none'
-    Add-Type @'
-using System; using System.Runtime.InteropServices;
-public static class SeiCiCache {
-  [StructLayout(LayoutKind.Sequential)] struct LUID { public uint Low; public int High; }
-  [StructLayout(LayoutKind.Sequential)] struct TP { public int Count; public LUID Luid; public int Attr; }
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr h, int acc, out IntPtr tok);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool LookupPrivilegeValue(string s, string n, out LUID l);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool dis, ref TP n, int len, IntPtr p, IntPtr r);
-  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-  [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int cls, ref int info, int len);
-  // Flushes the modified page list, then purges the standby list (the file cache).
-  public static int Purge() {
-    IntPtr tok; if (!OpenProcessToken(GetCurrentProcess(), 0x28, out tok)) return -1;
-    TP tp = new TP(); tp.Count = 1; tp.Attr = 2;
-    if (!LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out tp.Luid)) return -2;
-    AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
-    int flush = 3; NtSetSystemInformation(80, ref flush, 4);
-    int purge = 4; return NtSetSystemInformation(80, ref purge, 4);
-  }
-}
-'@
+    Use-CachePurge
     $pkgDir = Join-Path $root 'packages'
     $rows = [System.Collections.Generic.List[object]]::new()
     function Time-Launch([string]$phase, [switch]$FullRun, [switch]$Cold, [switch]$Probe, [hashtable]$ExtraEnv = @{}) {
@@ -1199,6 +1211,65 @@ public static class SeiCiCache {
         run_median = $runs[[math]::Floor(($runs.Count - 1) / 2)]
         loaded_median = $loads[[math]::Floor(($loads.Count - 1) / 2)]
       }
+    }
+    $results.timing = $summary
+    Write-Host ("TIMING " + ($summary | ConvertTo-Json -Compress -Depth 4))
+  }
+
+  '^renderer-timing$' {
+    # 261210 (T667): the main window's renderer runs sandboxed (no Node before
+    # the preload). Each launch is timed to the renderer's app_first_view (the
+    # first-view mark carries its props); the old unsandboxed renderer
+    # (SEI_VELOPACK_CI_RENDERER_NO_SANDBOX=1) alternates with it on this
+    # runner, warm and with the standby file cache purged.
+    Prepare 'none'
+    Use-CachePurge
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $phaseKeys = 'renderer_html_loaded_ms', 'renderer_process_start_ms', 'renderer_node_init_ms', 'renderer_node_env_ms', 'renderer_preload_start_ms', 'renderer_preload_done_ms', 'renderer_html_parsed_ms', 'renderer_first_paint_ms', 'renderer_script_start_ms', 'renderer_render_called_ms', 'renderer_config_ms', 'renderer_characters_ms', 'renderer_ms', 'ms_since_process_start'
+    function Time-Renderer([string]$mode, [switch]$Cold) {
+      Stop-Sei
+      # Force-killed launches would otherwise count as failed starts (safe mode on the third).
+      Remove-Item (Join-Path $userData 'boot-state.json') -Force -ErrorAction SilentlyContinue
+      $env:SEI_VELOPACK_CI_RENDERER_NO_SANDBOX = if ($mode -eq 'nosandbox') { '1' } else { '' }
+      $purge = $null
+      if ($Cold) { $purge = [SeiCiCache]::Purge(); Start-Sleep -Seconds 2 }
+      $t0 = Now
+      $p = Start-Sei
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      $fv = $null
+      while ($sw.Elapsed.TotalSeconds -lt 90 -and -not $fv) { Start-Sleep -Milliseconds 100; $fv = PidMark 'first-view' $p.Id }
+      $env:SEI_VELOPACK_CI_RENDERER_NO_SANDBOX = ''
+      $row = [ordered]@{ mode = $mode; cold = [bool]$Cold; purge = $purge; first_view_ms = if ($fv) { $fv.t - $t0 } else { $null } }
+      foreach ($k in $phaseKeys) { $row[$k] = if ($fv) { $fv.$k } else { $null } }
+      $row.view_kind = if ($fv) { $fv.view_kind } else { $null }
+      Write-Host ("LAUNCH " + ($row | ConvertTo-Json -Compress))
+      $rows.Add([pscustomobject]$row)
+      # Node in the renderer is the toggle working: only the unsandboxed one has it.
+      if (-not $fv) { Fail "$mode launch never reported its first view" }
+      elseif ($mode -eq 'sandbox' -and $null -ne $fv.renderer_node_env_ms) { Fail 'the sandboxed renderer still started Node' }
+      elseif ($mode -eq 'nosandbox' -and $null -eq $fv.renderer_node_env_ms) { Fail 'SEI_VELOPACK_CI_RENDERER_NO_SANDBOX did not bring back the Node renderer' }
+      Stop-Sei
+    }
+
+    # The installed copy's first launches (Setup already started and closed one).
+    Time-Renderer 'sandbox'
+    Time-Renderer 'nosandbox'
+    for ($i = 0; $i -lt 8; $i++) {
+      if ($i % 2) { Time-Renderer 'sandbox'; Time-Renderer 'nosandbox' } else { Time-Renderer 'nosandbox'; Time-Renderer 'sandbox' }
+    }
+    for ($i = 0; $i -lt 4; $i++) {
+      if ($i % 2) { Time-Renderer 'sandbox' -Cold; Time-Renderer 'nosandbox' -Cold } else { Time-Renderer 'nosandbox' -Cold; Time-Renderer 'sandbox' -Cold }
+    }
+    # The first pair warms the install; it is in the log, not the medians.
+    $results.launches = @($rows)
+    $summary = [ordered]@{}
+    foreach ($g in ($rows | Select-Object -Skip 2 | Group-Object mode, cold)) {
+      $med = [ordered]@{ n = $g.Count }
+      foreach ($k in @('first_view_ms') + $phaseKeys) {
+        $v = @($g.Group | ForEach-Object { $_.$k } | Where-Object { $null -ne $_ } | Sort-Object)
+        $med[$k] = if ($v.Count) { $v[[math]::Floor(($v.Count - 1) / 2)] } else { $null }
+      }
+      $summary[$g.Name] = $med
     }
     $results.timing = $summary
     Write-Host ("TIMING " + ($summary | ConvertTo-Json -Compress -Depth 4))

@@ -1,6 +1,35 @@
 import { defineConfig, externalizeDepsPlugin, loadEnv } from 'electron-vite';
 import react from '@vitejs/plugin-react';
+import type { Plugin } from 'vite';
 import path from 'node:path';
+
+/**
+ * 261210 (T667, launch speed): every preload runs sandboxed (the main window
+ * since T667, safe mode and the SeiLink host before it). A sandboxed preload
+ * is evaluated as one script whose `require` knows only `electron` (and a few
+ * polyfills): a shared chunk (`require("./x-hash.cjs")`), an npm package left
+ * external or a Node builtin would throw at load, leaving the window with no
+ * `window.sei` at all. Fail the build instead. Bundle what the preload needs,
+ * keep Node-only code in main.
+ */
+function sandboxedPreloadGuard(): Plugin {
+  return {
+    name: 'sei-sandboxed-preload-guard',
+    generateBundle(_options, bundle) {
+      const problems: string[] = [];
+      for (const out of Object.values(bundle)) {
+        if (out.type !== 'chunk') continue;
+        if (!out.isEntry) problems.push(`${out.fileName} is a shared chunk`);
+        for (const dep of [...out.imports, ...out.dynamicImports]) {
+          if (dep !== 'electron') problems.push(`${out.fileName} requires "${dep}"`);
+        }
+      }
+      if (problems.length) {
+        this.error(`a sandboxed preload must be one file that requires only "electron": ${problems.join('; ')}`);
+      }
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   // Pull optional overrides from .env at config load. Empty prefix = read all
@@ -82,7 +111,7 @@ export default defineConfig(({ mode }) => {
     },
   },
   preload: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin(), sandboxedPreloadGuard()],
     build: {
       outDir: 'dist/preload',
       rollupOptions: {

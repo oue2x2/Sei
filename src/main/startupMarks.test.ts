@@ -66,6 +66,7 @@ describe('firstViewProps', () => {
         renderer_script_start_ms: 120.4,
         renderer_ipc_ready_ms: 800.6,
         renderer_node_init_ms: 48.2,
+        renderer_process_start_ms: 21.7,
         renderer_preload_done_ms: 1702,
         renderer_route_ms: 1e12,
         renderer_config_ms: -3,
@@ -77,6 +78,8 @@ describe('firstViewProps', () => {
     expect(p).toMatchObject({ renderer_script_start_ms: 120, renderer_ipc_ready_ms: 801, renderer_route_ms: 30 * 60_000 });
     // 261207 (T651): the preload's phases pass through too.
     expect(p).toMatchObject({ renderer_node_init_ms: 48, renderer_preload_done_ms: 1702 });
+    // 261210 (T667): and the sandboxed preload's process start.
+    expect(p).toMatchObject({ renderer_process_start_ms: 22 });
     expect(p).not.toHaveProperty('renderer_config_ms');
     expect(p).not.toHaveProperty('renderer_bogus_ms');
     expect(p).not.toHaveProperty('email');

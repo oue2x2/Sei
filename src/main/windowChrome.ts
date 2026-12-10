@@ -56,7 +56,20 @@ export function createMainWindow(opts: CreateMainWindowOptions): BrowserWindow {
       preload: opts.preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // 261210 (T667, launch speed): sandboxed, so this renderer never loads
+      // Node. With sandbox off, Electron started Node in the renderer before
+      // the preload could run (per-process init, environment, bootstrap):
+      // Windows field data (0.7.2-beta.7) put ~450 ms p50 / ~1.2 s p90 before
+      // preload_start, ~280 ms on Linux. The preload needs only what a
+      // sandboxed preload has (contextBridge, ipcRenderer, process.platform,
+      // process.argv for --sei-process-start below), and it must stay ONE
+      // file that requires only `electron`: the preload build fails otherwise
+      // (sandboxedPreloadGuard in electron.vite.config.ts). The page itself
+      // never had Node (contextIsolation on, nodeIntegration off).
+      // CI only: SEI_VELOPACK_CI_RENDERER_NO_SANDBOX=1 brings back the old
+      // renderer so velopack-update.yml (renderer-timing) times both on one
+      // Windows runner. Nothing sets SEI_VELOPACK_CI outside CI.
+      sandbox: !(process.env.SEI_VELOPACK_CI === '1' && process.env.SEI_VELOPACK_CI_RENDERER_NO_SANDBOX === '1'),
       // Backseat (260728): while the player is in a fullscreen game, Sei's
       // window is hidden or fully occluded, and Chromium then clamps timers in
       // that renderer to roughly once a second. Backseat's whole job happens in

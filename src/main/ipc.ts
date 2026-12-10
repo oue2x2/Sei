@@ -92,6 +92,7 @@ import {
 } from './cloud/personaModeration';
 import { NO_PERSONA_LABEL, type PersonaAppealResult, type PersonaBlockedEvent, type PersonaLabelState } from '../shared/personaModeration';
 import { FIRST_VIEW_EVENT, firstViewProps } from './startupMarks';
+import { ciMark } from './velopackBoot';
 import {
   REPLY_LATENCY_EVENT,
   recordReplyLatency,
@@ -3904,6 +3905,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
           .filter(([k]) => k.startsWith('renderer_') && k !== 'renderer_ms')
           .map(([k, v]) => `${k.replace(/^renderer_/, '').replace(/_ms$/, '')}=${String(v)}`);
         console.log(`[sei] startup: renderer ${String(fv.renderer_ms ?? '?')}ms: ${phases.join(' ')}`);
+        // Windows CI launch timing (velopack-update.yml renderer-timing); a no-op elsewhere.
+        ciMark('first-view', fv);
         trackAnalytics(event, fv);
         return;
       }

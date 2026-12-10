@@ -360,6 +360,7 @@ jobs:
           - repair-apply-fails
           - repair-apply-fails-safe
           - launch-timing
+          - renderer-timing
     steps:
       # 261101: block PostHog before anything here launches Sei. The runtime
       # env above stops a release binary from sending, but the hosts entries
