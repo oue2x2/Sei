@@ -11,6 +11,7 @@
 // A run that gave no verdict is rejected as checkSigned does:
 // "the signature check did not run (<class>)".
 //   node --experimental-strip-types scripts/velopack-ci/authenticode-check.mjs <cases.json>
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import {
   AUTHENTICODE_SCRIPT,
@@ -20,7 +21,20 @@ import {
   signatureLanguageMode,
   signatureVerdict,
 } from '../../src/main/velopackSignature.ts';
-import { runPowerShellDetailed } from '../../src/main/winPowerShell.ts';
+import { powerShellEnv, powerShellExe, runPowerShellDetailed } from '../../src/main/winPowerShell.ts';
+
+// The app's runner drops stderr. When a case exits non-zero, run the same
+// script once more with stderr kept, so the log says what PowerShell refused.
+function stderrOf(env) {
+  const encoded = Buffer.from(AUTHENTICODE_SCRIPT, 'utf16le').toString('base64');
+  const r = spawnSync(powerShellExe(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+    windowsHide: true,
+    env: powerShellEnv(process.env, env),
+    encoding: 'utf8',
+    timeout: 180_000,
+  });
+  return `${r.stdout ?? ''}\n${r.stderr ?? ''}`.trim();
+}
 
 const raw = readFileSync(process.argv[2], 'utf8').replace(/^﻿/, '');
 const cases = [].concat(JSON.parse(raw));
@@ -57,6 +71,9 @@ for (const c of cases) {
   console.log(`${tag} ${c.name}: ${result} in ${run.ms} ms (exit ${run.code}, lang ${lang ?? 'none'})`);
   if (detail) console.log(`       ${detail}`);
   for (const r of rows) console.log(`       ${r.name} ${r.status} ${r.subject}`);
+  if (cls && /^exit_/.test(cls)) {
+    for (const l of stderrOf(env).split(/\r?\n/).slice(0, 40)) console.log(`       | ${l}`);
+  }
   if (problems.length) {
     failed++;
     console.log(`::error::authenticode case "${c.name}": ${problems.join('; ')}; got ${result}`);
