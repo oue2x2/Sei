@@ -34,7 +34,10 @@
  *                  node_init and node_env are gone since 261210 (T667): the
  *                  main window's renderer is sandboxed and has no Node
  *   preload_start  261207 (T651): the preload's first module runs (node_env
- *                  to here is Node's bootstrap, ~120-150 ms on Linux)
+ *                  to here is Node's bootstrap, ~120-150 ms on Linux). It
+ *                  waits for main's JS thread: Electron fetches the preload
+ *                  with a sync IPC main answers (261210: a 600 ms block in
+ *                  main after the commit moved this by ~600 ms)
  *   preload_done   261207 (T651): window.sei is exposed, the preload is done
  *   html_parsed    index.html parsed (navigation timing domInteractive); the
  *                  module scripts start after this

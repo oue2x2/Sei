@@ -420,7 +420,11 @@ range (`A–Z`), never as prose punctuation.
   (T667) the main window's renderer is sandboxed: no Node starts before the
   preload (it cost ~450 ms p50 on Windows), so the preload must stay one
   file that requires only `electron` (the preload build fails otherwise) and
-  use only what a sandboxed preload has. The window's first
+  use only what a sandboxed preload has. The preload itself still waits for
+  main's JS thread: Electron fetches it with a sync IPC that main answers
+  (measured 261210: a 600 ms block in main right after the commit moved
+  preload_start by ~600 ms, html_loaded not at all), so synchronous work in
+  main after `loadFile` delays the preload and everything after it. The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.
