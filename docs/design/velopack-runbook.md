@@ -105,6 +105,24 @@ Follow the normal release steps in the workspace CLAUDE.md (bump, tag, watch
    an interruption, not one of the three tries (up to 5 per epoch).
    Why an install did not migrate: `velopack_migration` phase `skipped`
    (reason, once per epoch) in analytics.
+   Why a try failed: `velopack_migration` phase `failed` with `stage`
+   (download, signature, setup). A signature failure also carries `sig_class`
+   (261211), shape only: `rejected` (the check ran and said no: not Valid or
+   another signer), or why it gave no verdict: `powershell_missing`,
+   `spawn_error`, `timeout` (3 min), `exit_<code>` / `exit_signal`,
+   `script_error` (the script threw inside, e.g. a policy blocks
+   Get-AuthenticodeSignature), `empty_output`; plus `check_ms` and `ps_lang`
+   (`FullLanguage`, `ConstrainedLanguage`, ...). `velopack_repair` failed
+   and `update_failed` (class `signature`) carry the same fields. After a
+   check with no verdict, or a Setup that timed out, the downloaded Setup is
+   kept for the next try, which hashes and signature-checks it again before
+   Setup starts; a `rejected` check or a Setup that exited with an error
+   deletes it.
+   Proposal, not built: if `sig_class` shows mostly `timeout` / `exit_1` /
+   `script_error` with `ConstrainedLanguage`, replace the PowerShell call with
+   a small signed native helper that calls WinVerifyTrust and
+   CertGetNameString directly (no PowerShell host, no language mode, no
+   script-blocking AV rules), keeping the same fail-closed verdict.
 
 ## Staged rollout (electron-updater)
 

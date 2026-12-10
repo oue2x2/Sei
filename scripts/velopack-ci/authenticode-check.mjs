@@ -5,16 +5,22 @@
 // authenticode.ps1:
 //   { name, files?, package?, publisher, ok, reason?, rows?, env? }
 // reason is a regex the rejection reason must match; rows is how many entries
-// the package must have contributed.
+// the package must have contributed; lang the language mode the script must
+// report (ConstrainedLanguage cases); cls the no-verdict class
+// (signatureCheckClass) a rejection must carry. ok left out = report only.
+// A run that gave no verdict is rejected as checkSigned does:
+// "the signature check did not run (<class>)".
 //   node --experimental-strip-types scripts/velopack-ci/authenticode-check.mjs <cases.json>
 import { readFileSync } from 'node:fs';
 import {
   AUTHENTICODE_SCRIPT,
   authenticodeEnv,
   parseSignatureRows,
+  signatureCheckClass,
+  signatureLanguageMode,
   signatureVerdict,
 } from '../../src/main/velopackSignature.ts';
-import { runPowerShell } from '../../src/main/winPowerShell.ts';
+import { runPowerShellDetailed } from '../../src/main/winPowerShell.ts';
 
 const raw = readFileSync(process.argv[2], 'utf8').replace(/^﻿/, '');
 const cases = [].concat(JSON.parse(raw));
@@ -22,23 +28,34 @@ let failed = 0;
 for (const c of cases) {
   const files = c.files == null ? [] : [].concat(c.files);
   const env = { ...authenticodeEnv(files, c.package || undefined), ...(c.env ?? {}) };
-  const t0 = Date.now();
-  const out = await runPowerShell(AUTHENTICODE_SCRIPT, 180_000, env);
+  const run = await runPowerShellDetailed(AUTHENTICODE_SCRIPT, 180_000, env);
+  const cls = signatureCheckClass(run);
+  const lang = signatureLanguageMode(run.out);
   let rows = [];
   let verdict;
-  try {
-    rows = parseSignatureRows(out);
+  let detail = '';
+  if (cls) {
+    verdict = { ok: false, reason: `the signature check did not run (${cls})` };
+    try {
+      parseSignatureRows(run.out);
+    } catch (err) {
+      detail = err.message;
+    }
+  } else {
+    rows = parseSignatureRows(run.out);
     verdict = signatureVerdict(rows, c.publisher, { files: files.length, package: !!c.package });
-  } catch (err) {
-    verdict = { ok: false, reason: err.message };
   }
   const problems = [];
-  if (verdict.ok !== c.ok) problems.push(`expected ${c.ok ? 'accept' : 'reject'}`);
+  if (c.ok != null && verdict.ok !== c.ok) problems.push(`expected ${c.ok ? 'accept' : 'reject'}`);
   if (!verdict.ok && c.reason && !new RegExp(c.reason).test(verdict.reason)) problems.push(`reason should match /${c.reason}/`);
+  if (c.lang && lang !== c.lang) problems.push(`expected language mode ${c.lang}, got ${lang ?? 'none'}`);
+  if (c.cls && cls !== c.cls) problems.push(`expected class ${c.cls}, got ${cls ?? 'none'}`);
   const pkgRows = rows.filter((r) => !/^file\d+$/.test(r.name)).length;
   if (c.rows != null && pkgRows !== c.rows) problems.push(`expected ${c.rows} package entries, got ${pkgRows}`);
   const result = verdict.ok ? 'accepted' : `rejected (${verdict.reason})`;
-  console.log(`${problems.length ? 'FAIL' : 'ok  '} ${c.name}: ${result} in ${Date.now() - t0} ms`);
+  const tag = problems.length ? 'FAIL' : c.ok == null ? 'info' : 'ok  ';
+  console.log(`${tag} ${c.name}: ${result} in ${run.ms} ms (exit ${run.code}, lang ${lang ?? 'none'})`);
+  if (detail) console.log(`       ${detail}`);
   for (const r of rows) console.log(`       ${r.name} ${r.status} ${r.subject}`);
   if (problems.length) {
     failed++;

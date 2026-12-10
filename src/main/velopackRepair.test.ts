@@ -63,7 +63,10 @@ vi.mock('./velopackBoot', () => ({
 }));
 vi.mock('./bootContext', () => ({ noteNeutralExit: h.neutralExit, requestNormalStartNext: h.normalNext }));
 vi.mock('./configStore', () => ({ loadConfig: async () => h.config }));
-vi.mock('./velopackVerify', () => ({ checkSigned: h.checkSigned }));
+vi.mock('./velopackVerify', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./velopackVerify')>()),
+  checkSigned: h.checkSigned,
+}));
 vi.mock('./winPowerShell', () => ({ powerShellExe: () => 'powershell.exe', powerShellEnv: (e: NodeJS.ProcessEnv) => e }));
 vi.mock('./updateProgressHelper', () => ({
   buildHelperConfig: () => ({}),
@@ -437,9 +440,27 @@ describe('repair', () => {
     await settle();
     expect(deps.ready).not.toHaveBeenCalled();
     expect(h.spawn).not.toHaveBeenCalled();
-    expect(state().reports.at(-1)).toMatchObject({ phase: 'failed', stage: 'signature' });
+    expect(state().reports.at(-1)).toMatchObject({ phase: 'failed', stage: 'signature', sig_class: 'rejected' });
     expect(repair.repairHoldsUpdates()).toBe(false);
     await vi.waitFor(() => expect(deps.failed).toHaveBeenCalledWith("Sei couldn't repair its updater this time. It will try again later."));
+  });
+
+  it('says why a signature check gave no verdict (shape only)', async () => {
+    h.checkSigned.mockResolvedValue({
+      ok: false,
+      reason: 'the signature check did not run (exit_1)',
+      notRun: 'exit_1',
+      checkMs: 4100,
+      lang: 'ConstrainedLanguage',
+      detail: 'C:\\Users\\someone\\x',
+    });
+    rmSync(path.join(root, 'Update.exe'));
+    launch({ safeMode: true });
+    await settle();
+    expect(h.spawn).not.toHaveBeenCalled();
+    const r = state().reports.at(-1);
+    expect(r).toMatchObject({ phase: 'failed', stage: 'signature', sig_class: 'exit_1', check_ms: 4100, ps_lang: 'ConstrainedLanguage' });
+    expect(JSON.stringify(r)).not.toContain('someone');
   });
 
   it('the failure notice follows the UI language', async () => {

@@ -476,6 +476,8 @@ describe('why a migration did not start (velopack_migration skipped)', () => {
     expect(migrationErrorClass('interrupted: Sei quit during Setup')).toBe('interrupted');
     expect(migrationErrorClass('download failed')).toBe('download');
     expect(migrationErrorClass('setup signature: not signed')).toBe('signature');
+    expect(migrationErrorClass('setup signature: the signature check did not run (timeout)')).toBe('signature_not_run');
+    expect(migrationErrorClass('setup signature: the signature check did not run')).toBe('signature_not_run');
     expect(migrationErrorClass('setup timed out')).toBe('setup_timeout');
     expect(migrationErrorClass('setup exit 1')).toBe('setup_exit');
     expect(migrationErrorClass('setup: spawn EBUSY')).toBe('setup_start');

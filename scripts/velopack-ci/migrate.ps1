@@ -343,6 +343,9 @@ switch ($Case) {
     if ($sig.ok) { Fail 'a Setup not signed by the expected publisher passed the check' }
     if ($sig.skipped) { Fail 'the signature check was skipped' }
     if (-not $sig.ok -and $sig.reason -notmatch 'NotSigned') { Fail "rejected for another reason: $($sig.reason)" }
+    # 261211: the check ran and said no (not "did not run"), with its duration.
+    if ($sig.sig_class -ne 'rejected') { Fail "sig_class is $($sig.sig_class), expected rejected" }
+    if (-not ($sig.check_ms -gt 0)) { Fail "no check_ms on the signature mark" }
     $f = Need 'migration-failed' 30
     $results.failed_error = $f.error
     if ($f.error -notlike 'setup signature:*') { Fail "failed for another reason: $($f.error)" }
@@ -352,6 +355,9 @@ switch ($Case) {
     if (Test-Path "$root\current\Sei.exe") { Fail 'a Velopack copy was installed' }
     if ($p.HasExited) { Fail 'the NSIS copy exited after the rejection' }
     if ((MigState).phase -ne 'failed') { Fail "state after the rejection is $((MigState).phase)" }
+    # A definite rejection deletes the Setup (a check that did not run keeps it).
+    $left = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'sei-migration-*' -ErrorAction SilentlyContinue)
+    if ($left.Count) { Fail "the rejected Setup was kept: $(($left | ForEach-Object Name) -join ', ')" }
     $pinNow = [SeiCiLnk]::Target((Join-Path $pinDir 'Sei.lnk'))
     if ($pinNow -ne $nsisExe) { Fail "the pin was moved to $pinNow" }
     State 'after the rejected Setup'

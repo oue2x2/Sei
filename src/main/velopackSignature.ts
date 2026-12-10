@@ -39,14 +39,23 @@ export const PACKAGE_SIGNED_ENTRIES = ['Sei.exe', 'Squirrel.exe'] as const;
  *   SEI_SIG_FILES    newline-separated files to check (may be empty)
  *   SEI_SIG_PACKAGE  a .nupkg whose Sei.exe and Squirrel.exe are extracted to
  *                    a temp folder and checked (optional)
- * It prints one JSON object per file ({name, status, subject}) and exits 0, or
- * prints {"error": ...} when it could not look.
+ * It first prints {"lang": <language mode>}, then one JSON object per file
+ * ({name, status, subject}) and exits 0, or prints {"error": ...} when it
+ * could not look.
+ *
+ * Everything that can throw sits inside the try (261211). The UTF-8 output
+ * line used to sit above it: a ConstrainedLanguage host (AppLocker / WDAC
+ * policy) refuses to set a .NET static property, so the script died there
+ * with exit 1 and nothing on stdout. Now that line is optional; the check
+ * itself still has to produce a Valid row per file, so a host that cannot run
+ * Get-AuthenticodeSignature still fails closed.
  */
 export const AUTHENTICODE_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $tmp = $null
 try {
+  try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+  '{"lang":"' + [string]$ExecutionContext.SessionState.LanguageMode + '"}'
   $items = @()
   $i = 0
   if ($env:SEI_SIG_FILES) {
@@ -89,6 +98,73 @@ exit 0
 /** Environment for AUTHENTICODE_SCRIPT. */
 export function authenticodeEnv(files: readonly string[], packagePath?: string): Record<string, string> {
   return { SEI_SIG_FILES: files.join('\n'), SEI_SIG_PACKAGE: packagePath ?? '' };
+}
+
+/**
+ * Why a signature check produced no verdict, as a closed, shape-only class
+ * for analytics (no stderr, no paths):
+ *   powershell_missing  powershell.exe is not in System32
+ *   spawn_error         it would not start
+ *   timeout             it ran past the check's timeout and was killed
+ *   exit_<code>         it exited non-zero (exit_signal: killed from outside)
+ *   script_error        the script ran and reported {"error": ...}
+ *   empty_output        it exited 0 but printed no result row
+ */
+export type SignatureCheckClass =
+  | 'powershell_missing'
+  | 'spawn_error'
+  | 'timeout'
+  | `exit_${number}`
+  | 'exit_signal'
+  | 'script_error'
+  | 'empty_output';
+
+/** What signatureCheckClass needs from a PowerShell run (winPowerShell.ts PowerShellRun). */
+export interface SignatureRunShape {
+  out: string | null;
+  code: number | null;
+  timedOut: boolean;
+  missing: boolean;
+  spawnError: boolean;
+}
+
+/** The class of a run that gave no verdict, or null when its rows can be judged. */
+export function signatureCheckClass(run: SignatureRunShape): SignatureCheckClass | null {
+  if (run.missing) return 'powershell_missing';
+  if (run.spawnError) return 'spawn_error';
+  if (run.timedOut) return 'timeout';
+  if (run.code === null) return 'exit_signal';
+  if (run.code !== 0) return `exit_${run.code}`;
+  let rows = 0;
+  for (const line of (run.out ?? '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const j = JSON.parse(t) as Record<string, unknown>;
+      if (typeof j.error === 'string') return 'script_error';
+      if (typeof j.name === 'string' && typeof j.status === 'string') rows++;
+    } catch {
+      /* not one of ours */
+    }
+  }
+  return rows > 0 ? null : 'empty_output';
+}
+
+const LANGUAGE_MODES = ['FullLanguage', 'ConstrainedLanguage', 'RestrictedLanguage', 'NoLanguage'] as const;
+
+/** The PowerShell language mode the script reported, when it is one of the known names. */
+export function signatureLanguageMode(out: string | null): string | undefined {
+  for (const line of (out ?? '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{"lang"')) continue;
+    try {
+      const v = (JSON.parse(t) as { lang?: unknown }).lang;
+      return (LANGUAGE_MODES as readonly unknown[]).includes(v) ? (v as string) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /** Parses the script's output. Throws when it reports an error or prints nothing usable. */

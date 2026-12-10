@@ -474,6 +474,7 @@ export function migrationErrorClass(error: string | undefined): string | undefin
   if (/velopack copy did not start/.test(error)) return 'redirect_failed';
   if (/^interrupted/.test(error)) return 'interrupted';
   if (/^download/.test(error)) return 'download';
+  if (/^setup signature: the signature check did not run/.test(error)) return 'signature_not_run';
   if (/^setup signature/.test(error)) return 'signature';
   if (/^setup timed out/.test(error)) return 'setup_timeout';
   if (/^setup exit/.test(error)) return 'setup_exit';

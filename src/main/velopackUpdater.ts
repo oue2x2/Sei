@@ -64,7 +64,7 @@ import {
   type VelopackPaths,
 } from './velopackFastApply';
 import { closeSplashWindow, createSplashWindow, renderSplashFrames } from './windowChrome';
-import { hasPassingVerdict, verifyPackage } from './velopackVerify';
+import { hasPassingVerdict, signatureFailureProps, verifyPackage } from './velopackVerify';
 import { noteApplyLaunched, noteCheckHeld, noteUpdaterFailure, noteUpdaterHealthy, repairHoldsUpdates } from './velopackRepair';
 import { normalizeUiLanguage } from '../shared/uiLanguage';
 import { markStartup } from './startupMarks';
@@ -577,12 +577,16 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
       const pkg = packagePath(info.TargetFullRelease);
       const version = info.TargetFullRelease.Version;
       const sig = await verifyPackage(p.stageDir, version, pkg);
-      ciMark('signature-check', { target: version, ok: sig.ok, skipped: 'skipped' in sig, reason: sig.ok ? undefined : sig.reason });
+      ciMark('signature-check', { target: version, ok: sig.ok, skipped: 'skipped' in sig, reason: sig.ok ? undefined : sig.reason, ...signatureFailureProps(sig) });
+      if (!sig.ok && sig.detail) log(`signature check: ${sig.detail}`);
       if (!sig.ok) {
         rejected.add(version);
         if (pending === info) pending = null;
         discardPackage(p, version, pkg, sig.reason);
-        const err = new Error(`update ${version} failed its signature check (${sig.reason})`);
+        // signatureCheck: shape-only fields update_failed carries (updater.ts).
+        const err = Object.assign(new Error(`update ${version} failed its signature check (${sig.reason})`), {
+          signatureCheck: signatureFailureProps(sig),
+        });
         events.emit('error', err);
         throw err;
       }
