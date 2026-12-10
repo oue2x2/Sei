@@ -122,17 +122,20 @@ function Run-Cases([object[]]$list, [string]$file) {
   $json = ConvertTo-Json -InputObject $list -Depth 5
   $casesFile = Join-Path $env:RUNNER_TEMP $file
   [System.IO.File]::WriteAllText($casesFile, $json, (New-Object System.Text.UTF8Encoding $false))
-  & node --experimental-strip-types --no-warnings (Join-Path $PSScriptRoot 'authenticode-check.mjs') $casesFile
-  $LASTEXITCODE
+  # Out-Host: the check's lines must reach the log, not become this function's output.
+  & node --experimental-strip-types --no-warnings (Join-Path $PSScriptRoot 'authenticode-check.mjs') $casesFile | Out-Host
+  [int]$LASTEXITCODE
 }
 
-$code = Run-Cases $cases 'authenticode-cases.json'
+[int]$code = Run-Cases $cases 'authenticode-cases.json'
+Write-Host "full language: exit $code"
 Write-Host '--- ConstrainedLanguage (__PSLockdownPolicy=4)'
 [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', '4', 'Machine')
 try {
-  $clmCode = Run-Cases $clmCases 'authenticode-clm-cases.json'
+  [int]$clmCode = Run-Cases $clmCases 'authenticode-clm-cases.json'
 } finally {
   [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', $null, 'Machine')
 }
+Write-Host "ConstrainedLanguage: exit $clmCode"
 if ($code -ne 0) { exit $code }
 exit $clmCode
