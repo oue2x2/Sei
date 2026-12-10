@@ -86,7 +86,25 @@ $cases = @(
   @{ name = 'package without Squirrel.exe'; package = $noSquirrel; publisher = $publisher; ok = $false; reason = 'no Squirrel.exe' },
   @{ name = 'package, unsigned Squirrel.exe'; package = $badSquirrel; publisher = $publisher; ok = $false; reason = 'Squirrel.exe: NotSigned' },
   @{ name = 'package, signed decoy'; package = $decoy; publisher = $publisher; ok = $false; reason = 'NotSigned' },
-  @{ name = 'not a zip'; package = $notZip; publisher = $publisher; ok = $false; reason = 'signature check failed' }
+  @{ name = 'not a zip'; package = $notZip; publisher = $publisher; ok = $false; reason = 'did not run \(script_error\)'; cls = 'script_error' },
+  @{ name = 'full language reported'; files = @($signed); publisher = $publisher; ok = $true; lang = 'FullLanguage' }
+)
+
+# ConstrainedLanguage (261211): what an AppLocker / WDAC policy does to the
+# PowerShell Sei runs. The script used to set the UTF-8 output encoding before
+# its try, which such a host refuses, so it died with exit 1 and every
+# migration on that machine failed "the signature check did not run". Forced
+# here with the machine-wide __PSLockdownPolicy switch (Windows PowerShell 5.1
+# reads it at start), for the second run below only.
+$clmCases = @(
+  @{ name = 'CLM: signed'; files = @($signed); publisher = $publisher; ok = $true; lang = 'ConstrainedLanguage' },
+  @{ name = 'CLM: signed, DN'; files = @($signed); publisher = $publisherDn; ok = $true; lang = 'ConstrainedLanguage' },
+  @{ name = 'CLM: unsigned'; files = @($unsigned); publisher = $publisher; ok = $false; reason = 'NotSigned'; lang = 'ConstrainedLanguage' },
+  @{ name = 'CLM: tampered'; files = @($tampered); publisher = $publisher; ok = $false; reason = 'HashMismatch'; lang = 'ConstrainedLanguage' },
+  @{ name = 'CLM: signed by someone else'; files = @($other); publisher = $publisher; ok = $false; reason = 'signed by CN='; lang = 'ConstrainedLanguage' },
+  @{ name = 'CLM: missing file'; files = @((Join-Path $work 'nope.exe')); publisher = $publisher; ok = $false; lang = 'ConstrainedLanguage' },
+  # Report only: the package branch uses Add-Type and .NET calls a locked-down host may refuse (it then fails closed).
+  @{ name = 'CLM: package, both signed'; package = $good; publisher = $publisher }
 )
 
 # ---------------------------------------------------------------- the real CI package
@@ -100,8 +118,21 @@ if ($Feed) {
   $cases += @{ name = 'CI package re-signed'; package = $resigned; publisher = $publisher; ok = $true; rows = 2 }
 }
 
-$json = ConvertTo-Json -InputObject $cases -Depth 5
-$casesFile = Join-Path $env:RUNNER_TEMP 'authenticode-cases.json'
-[System.IO.File]::WriteAllText($casesFile, $json, (New-Object System.Text.UTF8Encoding $false))
-& node --experimental-strip-types --no-warnings (Join-Path $PSScriptRoot 'authenticode-check.mjs') $casesFile
-exit $LASTEXITCODE
+function Run-Cases([object[]]$list, [string]$file) {
+  $json = ConvertTo-Json -InputObject $list -Depth 5
+  $casesFile = Join-Path $env:RUNNER_TEMP $file
+  [System.IO.File]::WriteAllText($casesFile, $json, (New-Object System.Text.UTF8Encoding $false))
+  & node --experimental-strip-types --no-warnings (Join-Path $PSScriptRoot 'authenticode-check.mjs') $casesFile
+  $LASTEXITCODE
+}
+
+$code = Run-Cases $cases 'authenticode-cases.json'
+Write-Host '--- ConstrainedLanguage (__PSLockdownPolicy=4)'
+[Environment]::SetEnvironmentVariable('__PSLockdownPolicy', '4', 'Machine')
+try {
+  $clmCode = Run-Cases $clmCases 'authenticode-clm-cases.json'
+} finally {
+  [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', $null, 'Machine')
+}
+if ($code -ne 0) { exit $code }
+exit $clmCode

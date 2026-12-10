@@ -59,20 +59,36 @@ export function powerShellEnv(
   return env;
 }
 
+/** How one PowerShell run went, for callers that have to say why it failed. */
+export interface PowerShellRun {
+  /** Trimmed stdout (also on a non-zero exit), or null when it never started. */
+  out: string | null;
+  /** Exit code; null when it did not start, timed out, or was killed. */
+  code: number | null;
+  timedOut: boolean;
+  /** powershell.exe is not where Windows keeps it. */
+  missing: boolean;
+  /** spawn threw, or the child emitted 'error'. */
+  spawnError: boolean;
+  /** Wall time from spawn to exit (or timeout). */
+  ms: number;
+}
+
 /**
  * Runs a script with -EncodedCommand (so nothing in it needs quoting) and
- * returns its stdout, or null when PowerShell is missing, failed to start,
- * timed out or exited non-zero. `env` is added to this process's environment
+ * says how it went. `env` is added to this process's environment
  * (powerShellEnv): pass paths through it rather than pasting them into the
  * script.
  */
-export async function runPowerShell(
+export async function runPowerShellDetailed(
   script: string,
   timeoutMs: number,
   env?: Record<string, string>,
-): Promise<string | null> {
+): Promise<PowerShellRun> {
+  const t0 = Date.now();
+  const none = { out: null, code: null, timedOut: false, missing: false, spawnError: false };
   const exe = powerShellExe();
-  if (!exe) return null;
+  if (!exe) return { ...none, missing: true, ms: Date.now() - t0 };
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   let child: ReturnType<typeof spawn>;
   try {
@@ -82,11 +98,31 @@ export async function runPowerShell(
       env: powerShellEnv(process.env, env),
     });
   } catch {
-    return null;
+    return { ...none, spawnError: true, ms: Date.now() - t0 };
   }
   let out = '';
   child.stdout?.setEncoding('utf8');
   child.stdout?.on('data', (d: string) => (out += d));
   const r = await waitForExit(child, timeoutMs);
-  return r.code === 0 ? out.trim() : null;
+  return {
+    out: out.trim(),
+    code: r.code,
+    timedOut: r.timedOut,
+    missing: false,
+    spawnError: r.error !== undefined,
+    ms: Date.now() - t0,
+  };
+}
+
+/**
+ * runPowerShellDetailed's stdout, or null when PowerShell is missing, failed
+ * to start, timed out or exited non-zero.
+ */
+export async function runPowerShell(
+  script: string,
+  timeoutMs: number,
+  env?: Record<string, string>,
+): Promise<string | null> {
+  const r = await runPowerShellDetailed(script, timeoutMs, env);
+  return r.code === 0 ? r.out : null;
 }

@@ -286,10 +286,25 @@ function versionOf(info: unknown): string | undefined {
   return typeof v === 'string' && v ? v : undefined;
 }
 
-function noteUpdateFailure(stage: UpdateStage, message: string): void {
+/**
+ * The shape-only signature-check fields (sig_class, check_ms, ps_lang) a
+ * Velopack signature rejection carries on its error (velopackUpdater.ts).
+ */
+function signatureCheckProps(err: unknown): Record<string, unknown> {
+  const p = err && typeof err === 'object' ? (err as { signatureCheck?: unknown }).signatureCheck : undefined;
+  if (!p || typeof p !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p as Record<string, unknown>)) {
+    if ((k === 'sig_class' || k === 'ps_lang') && typeof v === 'string') out[k] = v;
+    if (k === 'check_ms' && typeof v === 'number') out[k] = v;
+  }
+  return out;
+}
+
+function noteUpdateFailure(stage: UpdateStage, message: string, err?: unknown): void {
   const cls = classifyUpdateError(message);
   if (!failures.first(stage, cls)) return;
-  captureUpdate('update_failed', { updater: currentUpdater(), stage, class: cls });
+  captureUpdate('update_failed', { updater: currentUpdater(), stage, class: cls, ...signatureCheckProps(err) });
 }
 
 function beginDownload(level: 'mandatory' | 'optional'): void {
@@ -745,7 +760,7 @@ function ensureAutoUpdater(): AutoUpdater | null {
     if (stage === 'check') noteCheckEnded({ result: 'error', errorClass: classifyUpdateError(message) });
     if (stage === 'download') download = null;
     if (stage === 'prepare') finishMacPrepare(false);
-    noteUpdateFailure(stage, message);
+    noteUpdateFailure(stage, message, err);
     send(IpcChannel.app.updateError, message);
   });
 
@@ -839,7 +854,7 @@ async function handleUpdateAvailable(info: unknown): Promise<void> {
     logger.warn(`updater: mandatory downloadUpdate failed (${message})`);
     if (download) {
       download = null;
-      noteUpdateFailure('download', message);
+      noteUpdateFailure('download', message, err);
     }
     send(IpcChannel.app.updateError, message);
   }
@@ -1376,7 +1391,7 @@ export async function downloadAcceptedUpdate(): Promise<void> {
     logger.warn(`updater: downloadUpdate failed (${message})`);
     if (download) {
       download = null;
-      noteUpdateFailure('download', message);
+      noteUpdateFailure('download', message, err);
     }
     send(IpcChannel.app.updateError, message);
   }

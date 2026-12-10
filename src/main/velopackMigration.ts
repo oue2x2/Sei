@@ -36,7 +36,7 @@ import { markStartup } from './startupMarks';
 import { isSeilinkHostLaunch } from './seilink/host/hostArgs';
 import { velopackPathsFor } from './velopackFastApply';
 import { spawnWhenFree } from './velopackSpawnRetry';
-import { checkSigned } from './velopackVerify';
+import { checkSigned, signatureFailureProps } from './velopackVerify';
 import { downloadSetup as download, freeBytes, setupUnchanged } from './velopackSetupFetch';
 import { waitForExit } from './winPowerShell';
 import {
@@ -618,9 +618,10 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     at: Date.now(),
   };
   // spawnRetries: how many busy Setup starts were retried (only once Setup was tried).
-  const fail = (error: string, spawnRetries?: number) => {
+  // extra: shape-only fields (the signature check's sig_class / check_ms / ps_lang).
+  const fail = (error: string, spawnRetries?: number, extra?: Record<string, string | number | boolean | undefined>) => {
     log(`install failed: ${error}`);
-    ciMark('migration-failed', { error, spawnRetries });
+    ciMark('migration-failed', { error, spawnRetries, ...extra });
     writeState({ ...base, phase: 'failed', pid: undefined, error });
     void capture('velopack_migration', {
       phase: 'failed',
@@ -630,6 +631,7 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
       download_ms: downloadMs,
       total_ms: Date.now() - t0,
       spawn_retries: spawnRetries,
+      ...extra,
     });
   };
 
@@ -669,13 +671,26 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
   // proves the download matches the bucket. Windows has to vouch for the
   // signer before Sei runs it.
   const sig = await checkSigned([setup]);
-  ciMark('migration-signature', { ok: sig.ok, skipped: 'skipped' in sig, reason: sig.ok ? undefined : sig.reason });
+  ciMark('migration-signature', {
+    ok: sig.ok,
+    skipped: 'skipped' in sig,
+    reason: sig.ok ? undefined : sig.reason,
+    ...signatureFailureProps(sig),
+    cached,
+  });
   if (!sig.ok) {
-    fail(`setup signature: ${sig.reason}`);
-    await removeTemp(tmp);
+    if (sig.detail) log(`signature check: ${sig.detail}`);
+    fail(`setup signature: ${sig.reason}`, undefined, { ...signatureFailureProps(sig), cached });
+    // A check that gave no verdict (PowerShell hung, blocked or printed
+    // nothing) says nothing about the file: keep it so the next attempt does
+    // not download 200+ MB again. That attempt re-hashes it (setupUnchanged)
+    // and runs the signature check again before Setup can start (261211). A
+    // definite rejection (not Valid, wrong signer) deletes it.
+    if (!sig.notRun) await removeTemp(tmp);
     return;
   }
   if ('skipped' in sig) log('signature check off: this build is unsigned');
+  const checkMs = 'checkMs' in sig ? sig.checkMs : undefined;
 
   // Setup is the heavy part (it unpacks the whole app): not in the first
   // MIGRATION_SETUP_MIN_UPTIME_MS of the session.
@@ -721,7 +736,9 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
   inSetup = false;
   const setupMs = Date.now() - setupStart;
   if (r.code === 0) await new Promise((res) => setTimeout(res, SETUP_APP_START_GRACE_MS));
-  await removeTemp(tmp);
+  // A Setup that timed out was killed, not found wrong: keep it for the next
+  // attempt, which checks its hash and signature again first (261211).
+  if (!r.timedOut) await removeTemp(tmp);
   const root = velopackRootFor(local);
   const ok =
     r.code === 0 &&
@@ -748,6 +765,7 @@ async function installVelopack(nsis: NsisInstall, deps: MigrationDeps): Promise<
     mb: Math.round(m.size / 1e5) / 10,
     spawn_retries: spawnRetries,
     cached,
+    check_ms: checkMs,
     resumed_mb: resumedBytes > 0 ? Math.round(resumedBytes / 1e5) / 10 : undefined,
     interrupts: base.interrupts,
   });
