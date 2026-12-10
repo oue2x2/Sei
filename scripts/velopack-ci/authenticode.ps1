@@ -66,6 +66,15 @@ $noSquirrel = New-Package 'no-squirrel.nupkg' @{ 'lib/app/Sei.exe' = $signed }
 $badSquirrel = New-Package 'unsigned-squirrel.nupkg' @{ 'lib/app/Sei.exe' = $signed; 'lib/app/Squirrel.exe' = $unsigned }
 # A signed decoy beside an unsigned real one: every match must pass.
 $decoy = New-Package 'decoy.nupkg' @{ 'lib/app/Sei.exe' = $unsigned; 'lib/app/extra/Sei.exe' = $signed; 'lib/app/Squirrel.exe' = $signed2 }
+# The same entry name twice, signed then unsigned: both must be checked, or
+# (tar, ConstrainedLanguage) the package refused, never just one of them.
+$dup = Join-Path $work 'duplicate.nupkg'
+$zip = [System.IO.Compression.ZipFile]::Open($dup, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+  foreach ($pair in @(@('lib/app/Sei.exe', $signed), @('lib/app/Sei.exe', $unsigned), @('lib/app/Squirrel.exe', $signed2))) {
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $pair[1], $pair[0]) | Out-Null
+  }
+} finally { $zip.Dispose() }
 $notZip = Join-Path $work 'not-a-zip.nupkg'; Copy-Item -LiteralPath $plain $notZip
 $cjkTemp = Join-Path $work ([string][char]0x4E34 + [char]0x65F6)  # 临时
 New-Item -ItemType Directory -Force -Path $cjkTemp | Out-Null
@@ -86,25 +95,36 @@ $cases = @(
   @{ name = 'package without Squirrel.exe'; package = $noSquirrel; publisher = $publisher; ok = $false; reason = 'no Squirrel.exe' },
   @{ name = 'package, unsigned Squirrel.exe'; package = $badSquirrel; publisher = $publisher; ok = $false; reason = 'Squirrel.exe: NotSigned' },
   @{ name = 'package, signed decoy'; package = $decoy; publisher = $publisher; ok = $false; reason = 'NotSigned' },
+  @{ name = 'package, entry twice'; package = $dup; publisher = $publisher; ok = $false; reason = 'NotSigned' },
   @{ name = 'not a zip'; package = $notZip; publisher = $publisher; ok = $false; reason = 'did not run \(script_error\)'; cls = 'script_error' },
   @{ name = 'full language reported'; files = @($signed); publisher = $publisher; ok = $true; lang = 'FullLanguage' }
 )
 
 # ConstrainedLanguage (261211): what an AppLocker / WDAC policy does to the
-# PowerShell Sei runs. The script used to set the UTF-8 output encoding before
-# its try, which such a host refuses, so it died with exit 1 and every
-# migration on that machine failed "the signature check did not run". Forced
-# here with the machine-wide __PSLockdownPolicy switch (Windows PowerShell 5.1
-# reads it at start), for the second run below only.
+# PowerShell Sei runs. Such a host refuses .NET static calls and property
+# sets, Add-Type and [pscustomobject] casts; the script used all of them, so
+# it died with exit 1 and every migration and update on that machine failed
+# "the signature check did not run". It now uses only cmdlets, hashtables and
+# (for packages) Windows' tar.exe there, and must give the same verdicts.
+# Forced here with the machine-wide __PSLockdownPolicy switch (Windows
+# PowerShell 5.1 reads it at start), for the second run below only.
+$clm = 'ConstrainedLanguage'
 $clmCases = @(
-  @{ name = 'CLM: signed'; files = @($signed); publisher = $publisher; ok = $true; lang = 'ConstrainedLanguage' },
-  @{ name = 'CLM: signed, DN'; files = @($signed); publisher = $publisherDn; ok = $true; lang = 'ConstrainedLanguage' },
-  @{ name = 'CLM: unsigned'; files = @($unsigned); publisher = $publisher; ok = $false; reason = 'NotSigned'; lang = 'ConstrainedLanguage' },
-  @{ name = 'CLM: tampered'; files = @($tampered); publisher = $publisher; ok = $false; reason = 'HashMismatch'; lang = 'ConstrainedLanguage' },
-  @{ name = 'CLM: signed by someone else'; files = @($other); publisher = $publisher; ok = $false; reason = 'signed by CN='; lang = 'ConstrainedLanguage' },
-  @{ name = 'CLM: missing file'; files = @((Join-Path $work 'nope.exe')); publisher = $publisher; ok = $false; lang = 'ConstrainedLanguage' },
-  # Report only: the package branch uses Add-Type and .NET calls a locked-down host may refuse (it then fails closed).
-  @{ name = 'CLM: package, both signed'; package = $good; publisher = $publisher }
+  @{ name = 'CLM: signed'; files = @($signed); publisher = $publisher; ok = $true; lang = $clm },
+  @{ name = 'CLM: signed, DN'; files = @($signed); publisher = $publisherDn; ok = $true; lang = $clm },
+  @{ name = 'CLM: unsigned'; files = @($unsigned); publisher = $publisher; ok = $false; reason = 'NotSigned'; lang = $clm },
+  @{ name = 'CLM: tampered'; files = @($tampered); publisher = $publisher; ok = $false; reason = 'HashMismatch'; lang = $clm },
+  @{ name = 'CLM: signed by someone else'; files = @($other); publisher = $publisher; ok = $false; reason = 'signed by CN='; lang = $clm },
+  @{ name = 'CLM: two files, one unsigned'; files = @($signed, $unsigned); publisher = $publisher; ok = $false; reason = 'NotSigned'; lang = $clm },
+  @{ name = 'CLM: missing file'; files = @((Join-Path $work 'nope.exe')); publisher = $publisher; ok = $false; cls = 'script_error'; lang = $clm },
+  @{ name = 'CLM: package, both signed'; package = $good; publisher = $publisher; ok = $true; rows = 2; lang = $clm },
+  @{ name = 'CLM: package, both signed, Chinese TEMP'; package = $good; publisher = $publisher; ok = $true; rows = 2; lang = $clm; env = @{ TEMP = $cjkTemp; TMP = $cjkTemp } },
+  @{ name = 'CLM: package + staged exe'; files = @($signed); package = $good; publisher = $publisherDn; ok = $true; lang = $clm },
+  @{ name = 'CLM: package without Squirrel.exe'; package = $noSquirrel; publisher = $publisher; ok = $false; reason = 'no Squirrel.exe'; lang = $clm },
+  @{ name = 'CLM: package, unsigned Squirrel.exe'; package = $badSquirrel; publisher = $publisher; ok = $false; reason = 'Squirrel.exe: NotSigned'; lang = $clm },
+  @{ name = 'CLM: package, signed decoy'; package = $decoy; publisher = $publisher; ok = $false; reason = 'NotSigned'; rows = 3; lang = $clm },
+  @{ name = 'CLM: package, entry twice'; package = $dup; publisher = $publisher; ok = $false; cls = 'script_error'; lang = $clm },
+  @{ name = 'CLM: not a zip'; package = $notZip; publisher = $publisher; ok = $false; cls = 'script_error'; lang = $clm }
 )
 
 # ---------------------------------------------------------------- the real CI package
@@ -116,6 +136,8 @@ if ($Feed) {
   TestSign @() $resigned
   $cases += @{ name = 'CI package as built (unsigned)'; package = $real; publisher = $publisher; ok = $false; reason = 'NotSigned'; rows = 2 }
   $cases += @{ name = 'CI package re-signed'; package = $resigned; publisher = $publisher; ok = $true; rows = 2 }
+  $clmCases += @{ name = 'CLM: CI package as built (unsigned)'; package = $real; publisher = $publisher; ok = $false; reason = 'NotSigned'; rows = 2; lang = $clm }
+  $clmCases += @{ name = 'CLM: CI package re-signed'; package = $resigned; publisher = $publisher; ok = $true; rows = 2; lang = $clm }
 }
 
 function Run-Cases([object[]]$list, [string]$file) {
