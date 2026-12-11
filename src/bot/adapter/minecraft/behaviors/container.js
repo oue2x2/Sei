@@ -11,13 +11,54 @@ export const OPEN_TIMEOUT_MS = 6000
 export const TRANSFER_TIMEOUT_MS = 4000
 const REACH = 4
 
-const SESSION = { container: null, blockPos: null }
+const SESSION = { container: null, blockPos: null, name: null }
+
+// 261212 (MC sweep, user report "she gets confused in her inventory"): an
+// openContainer result said only "opened chest". The model never learned what
+// was inside, so a pickaxe in the chest next to her stayed invisible and a
+// withdraw of anything missing answered "chest empty" for a full chest. The
+// open now lists the contents, and what she saw is kept for a while (by
+// position) so a later "no pickaxe" answer can point at that chest.
+const SEEN_MAX = 16
+export const SEEN_CONTAINER_TTL_MS = 15 * 60_000
+
+/** "stone_pickaxe×1, bread×3" (merged by name), or "empty". */
+export function describeItems(items, max = 12) {
+  const counts = new Map()
+  for (const it of items ?? []) if (it?.name) counts.set(it.name, (counts.get(it.name) ?? 0) + (it.count ?? 1))
+  if (!counts.size) return 'empty'
+  const parts = [...counts].map(([n, c]) => `${n}×${c}`)
+  return parts.length > max ? `${parts.slice(0, max).join(', ')} and ${parts.length - max} more kinds` : parts.join(', ')
+}
+
+function rememberContainer(bot, pos, name, items) {
+  if (!bot || !pos) return
+  const seen = bot._seiSeenContainers ?? (bot._seiSeenContainers = new Map())
+  const key = `${pos.x},${pos.y},${pos.z}`
+  seen.delete(key)
+  seen.set(key, { name, pos: { x: pos.x, y: pos.y, z: pos.z }, at: Date.now(), items: (items ?? []).map((i) => ({ name: i.name, type: i.type, count: i.count })) })
+  while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value)
+}
+
+/** Containers she looked into recently, newest first. */
+export function seenContainers(bot, now = Date.now()) {
+  const seen = bot?._seiSeenContainers
+  if (!seen) return []
+  return [...seen.values()].filter((c) => now - c.at <= SEEN_CONTAINER_TTL_MS).reverse()
+}
+
+function sessionItems() {
+  try { return SESSION.container?.containerItems?.() ?? [] } catch { return [] }
+}
 
 export async function closeContainerSession() {
   if (SESSION.container) {
+    try { rememberContainer(SESSION.bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {}
     try { await SESSION.container.close() } catch {}
     SESSION.container = null
     SESSION.blockPos = null
+    SESSION.name = null
+    SESSION.bot = null
   }
 }
 
@@ -100,7 +141,15 @@ export async function openContainerAction(args, bot, config) {
     .then((container) => {
       SESSION.container = container
       SESSION.blockPos = target.position
-      return `opened ${targetName}`
+      SESSION.name = targetName
+      SESSION.bot = bot
+      let items = []
+      try { items = container.containerItems?.() ?? [] } catch { items = [] }
+      rememberContainer(bot, target.position, targetName, items)
+      let slots = null
+      try { slots = Number.isFinite(container.inventoryStart) ? container.inventoryStart : null } catch { slots = null }
+      const used = items.length
+      return `opened ${targetName}: ${describeItems(items)}${slots && used ? ` (${used} of ${slots} slots used)` : ''}`
     })
     .catch((err) => {
       const r = reason(err)
@@ -131,7 +180,7 @@ export async function depositItemAction(args, bot, config) {
   const timeoutMs = args.timeout_ms ?? config?.depositItem_timeout_ms ?? TRANSFER_TIMEOUT_MS
 
   const op = SESSION.container.deposit(itemId, null, actualCount)
-    .then(() => `deposited ${actualCount} ${item}`)
+    .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${actualCount} ${item}` })
     .catch((err) => {
       const r = reason(err)
       return r ? `deposit ${item} failed: ${r}` : `deposit ${item} failed`
@@ -157,7 +206,11 @@ export async function withdrawItemAction(args, bot, config) {
   try {
     chestItems = SESSION.container.containerItems().filter((i) => i.name === item)
   } catch {}
-  if (chestItems.length === 0) return 'chest empty'
+  if (chestItems.length === 0) {
+    const all = sessionItems()
+    const name = SESSION.name ?? 'container'
+    return all.length ? `no ${item} in the ${name} (it holds ${describeItems(all)})` : `the ${name} is empty`
+  }
 
   const itemId = chestItems[0].type ?? itemIdByName(bot, item)
   if (itemId == null) return 'chest empty'
@@ -165,7 +218,7 @@ export async function withdrawItemAction(args, bot, config) {
   const timeoutMs = args.timeout_ms ?? config?.withdrawItem_timeout_ms ?? TRANSFER_TIMEOUT_MS
 
   const op = SESSION.container.withdraw(itemId, null, count)
-    .then(() => `withdrew ${count} ${item}`)
+    .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `withdrew ${count} ${item}` })
     .catch((err) => {
       const msg = String(err?.message || err).toLowerCase()
       if (msg.includes('no room')) return `inventory full (could not withdraw ${item})`
