@@ -74,10 +74,17 @@ next one restarts the cluster from its last save.
 | `self-migrate` | the game tries to send HER through the cave entrance or a wormhole |
 | `migrate-follow` | the host goes down and back up: she follows both ways with her inventory and vitals, no death counted, the brain is told |
 | `migrate-mid-command`, `migrate-while-dead`, `migrate-stay` | the host moves while she walks on an order, while she waits to respawn, and after she was told to stay |
+| `migrate-fade` | the leaving shard still lists the host for a slow (5 s) migration fade: she never respawns there, she follows once they arrive |
+| `migrate-irreplaceable` | she holds an Eye Bone when the host leaves: it stays on the old shard's ground, the rest comes along |
+| `migrate-items-safe` | the follow never completes (host never arrives; Sei stopped mid-move): her things drop where she stood, no stray body later |
+| `migrate-death-tick` | she dies in the same tick the host leaves: no follow, items at the corpse |
+| `migrate-paused` | paused when the host leaves: still paused on the other side |
 | `summon-in-caves`, `summon-race-migration` | Play while the host is in the caves, or while they are taking the stairs |
 | `app-gone` | Sei quits without a despawn; the helper idles without the app |
 | `save-reload` | `c_save` + `c_reset` with her out, then Play again |
 | `catchup-far`, `catchup-walled` | the host jumps 200 away (wormhole) / walks off while she is walled in: she reappears near them, never during an order |
+| `catchup-busy` | freezing at a fire or fleeing while the host is far: no catch-up until the reflex is done |
+| `catchup-quiet` | three catch-ups in a row (a beefalo ride) start one brain turn |
 | `boat` | the host sails off: she waits on land (never in the water, never onto the boat) and rejoins when they land |
 | `host-ghost`, `host-ghost-night` | the host dies: the brain hears it, a give to the ghost takes only a telltale heart, the heart revives them; at night with no light too |
 | `auto-eat` | the hunger reflex eats once, no failed-eat loop, Wigfrid skips berries |

@@ -583,6 +583,150 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: 'migrate-fade', title: 'a heartbeat lands while the host is fading out at the stairs: the follow never comes back to the old shard',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon();
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(2500);
+      const t = Date.now();
+      // A 5 s fade (vanilla 13 frames): two or three master heartbeats land
+      // while the host is still in AllPlayers with _despawning set.
+      x.c.con('Master', `SW.migrateSlow("${HOST}","${CAVES_ID}", 5)`);
+      x.check(await s.waitMod('despawned', 8000, (e) => !!e.migrate, t), 'the body leaves with the host');
+      await sleep(6000);
+      const m = await x.state('Master');
+      const early = s.modEvents.find((e) => e.kind === 'spawned' && e.at >= t);
+      x.check(!early && m?.bodies === 0, `no body back on the surface during the fade (bodies ${m?.bodies}, spawned ${early ? `at ${Math.round(early.ev.x)},${Math.round(early.ev.z)} caves=${early.ev.caves}` : 'no'})`);
+      x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+      const sp = await s.waitMod('spawned', 15_000, (e) => e.caves === true, t);
+      const c = await x.state('Caves');
+      x.check(sp && c?.bodies === 1, `she follows into the caves once the host is there (${c?.bodies})`);
+      await x.endSession();
+      x.c.con('Caves', `SW.removePlayer("${HOST}")`);
+    },
+  },
+  {
+    id: 'migrate-irreplaceable', title: 'host takes the stairs while she holds an Eye Bone: it stays on the old shard, as the game does for players',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon();
+      // The world spawns its own Eye Bone; count on top of it.
+      const base = await x.c.ask('Master', 'countall', 'SW.countAll("chester_eyebone")');
+      x.c.con('Master', 'SW.give("chester_eyebone", 1)');
+      x.c.con('Master', 'SW.give("flint", 3)');
+      await sleep(1000);
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(2500);
+      const t = Date.now();
+      x.c.con('Master', `SW.migrate("${HOST}","${CAVES_ID}")`);
+      const gone = await s.waitMod('despawned', 8000, (e) => !!e.migrate, t);
+      const packed = JSON.stringify(gone?.carry ?? []);
+      x.check(gone && !packed.includes('chester_eyebone'), `the Eye Bone is not packed (${packed.includes('chester_eyebone') ? 'packed' : 'not packed'})`);
+      await sleep(4000);
+      x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+      await s.waitMod('spawned', 15_000, undefined, t);
+      await sleep(2000);
+      const mb = await x.c.ask('Master', 'countall', 'SW.countAll("chester_eyebone")');
+      const cb = await x.c.ask('Caves', 'countall', 'SW.countAll("chester_eyebone")');
+      const c = await x.state('Caves');
+      x.check(mb?.ground === (base?.ground ?? 0) + 1 && mb?.n === (base?.n ?? 0) + 1 && (cb?.n ?? 0) === 0,
+        `one more Eye Bone, on the surface ground (surface ${mb?.ground}/${mb?.n}, before ${base?.ground}/${base?.n}, caves ${cb?.n})`);
+      x.check((c?.body?.inv?.flint ?? 0) === 3, `the rest came along (flint ${c?.body?.inv?.flint})`);
+      await x.endSession();
+      x.c.con('Caves', `SW.removePlayer("${HOST}")`);
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'migrate-items-safe', title: 'a follow that never completes (host never arrives; session stopped mid-move) leaves her things on the ground, no stray body later',
+    async run(x) {
+      // Short stash timer for the test (the helper default covers the
+      // offer's whole lifetime).
+      x.c.con('Master', 'local C=require("sei/carry"); C.STASH_TTL_S = 25');
+      for (const how of ['never-arrives', 'stopped'] as const) {
+        await x.host('Master');
+        const s = await x.summon({ dst: { migrate_timeout_ms: 12_000 } });
+        x.c.con('Master', 'SW.give("flint", 5)');
+        await sleep(1000);
+        x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+        await sleep(2500);
+        const at = (await x.state('Master'))?.body;
+        // Flint already on the ground there (an earlier case dropped some).
+        const before = await x.c.ask('Master', 'count', `SW.countAt("flint", ${at?.x ?? 0}, ${at?.z ?? 0}, 6)`);
+        const t = Date.now();
+        x.c.con('Master', `SW.migrate("${HOST}","${CAVES_ID}")`);
+        x.check(await s.waitMod('despawned', 8000, (e) => !!e.migrate, t), `${how}: the body leaves with the host`);
+        if (how === 'stopped') {
+          await sleep(2000);
+          await x.endSession();
+        } else {
+          const end = await s.waitEnded(20_000);
+          x.notes.push(`${how}: session ended ${end ? JSON.stringify(s.ended).slice(0, 80) : 'no'}`);
+        }
+        // The host shows up on the other shard after Sei gave up.
+        x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+        await sleep(5000);
+        const c = await x.state('Caves');
+        x.check(c?.bodies === 0, `${how}: no stray body when the host arrives late (${c?.bodies})`);
+        await sleep(Math.max(0, 30_000 - (Date.now() - t)));
+        const all = await x.c.ask('Master', 'countall', 'SW.countAll("flint")');
+        const near = await x.c.ask('Master', 'count', `SW.countAt("flint", ${at?.x ?? 0}, ${at?.z ?? 0}, 6)`);
+        x.check((near?.n ?? 0) - (before?.n ?? 0) === 5, `${how}: the 5 flint are on the ground where she stood (${near?.n} there, ${before?.n} before; shard ${all?.n})`);
+        x.c.con('Caves', `SW.removePlayer("${HOST}")`);
+        x.c.con('Master', 'SW.cleanup()');
+        await sleep(1000);
+      }
+      x.c.con('Master', 'local C=require("sei/carry"); C.STASH_TTL_S = nil');
+    },
+  },
+  {
+    id: 'migrate-death-tick', title: 'she dies in the same tick the host takes the stairs: her things drop at the corpse, nothing travels',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { max_respawns: 0 } });
+      x.c.con('Master', 'SW.give("flint", 4)');
+      await sleep(1000);
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(2500);
+      const at = (await x.state('Master'))?.body;
+      const before = await x.c.ask('Master', 'count', `SW.countAt("flint", ${at?.x ?? 0}, ${at?.z ?? 0}, 6)`);
+      const t = Date.now();
+      x.c.con('Master', `SW.migrate("${HOST}","${CAVES_ID}"); local b=SW.body(); b.components.health:SetInvincible(false); b.components.health:Kill()`);
+      await sleep(5000);
+      const moved = s.modEvents.find((e) => e.kind === 'despawned' && e.at >= t && e.ev.migrate);
+      x.check(!moved, `no follow for a dead body (${moved ? `carry ${moved.ev.carry?.length}` : 'none'})`);
+      const near = await x.c.ask('Master', 'count', `SW.countAt("flint", ${at?.x ?? 0}, ${at?.z ?? 0}, 6)`);
+      x.check((near?.n ?? 0) - (before?.n ?? 0) === 4, `the 4 flint dropped at the corpse (${near?.n} there, ${before?.n} before)`);
+      await x.endSession();
+      x.c.con('Master', 'SW.cleanup()');
+      x.c.con('Master', 'for _,v in pairs(Ents) do if v:IsValid() and v.prefab=="skeleton_player" then v:Remove() end end');
+    },
+  },
+  {
+    id: 'migrate-paused', title: 'paused, then the host takes the stairs: she is still paused on the other side',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon();
+      s.rt.link.setPaused(true);
+      await sleep(1000);
+      x.check((await x.state('Master'))?.body?.paused === true, 'paused on the surface');
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(2500);
+      const t = Date.now();
+      x.c.con('Master', `SW.migrate("${HOST}","${CAVES_ID}")`);
+      await s.waitMod('despawned', 8000, (e) => !!e.migrate, t);
+      await sleep(3000);
+      x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+      const sp = await s.waitMod('spawned', 15_000, undefined, t);
+      await sleep(1500);
+      const c = await x.state('Caves');
+      x.check(sp && c?.body?.paused === true, `still paused in the caves (${c?.body?.paused})`);
+      await x.endSession();
+      x.c.con('Caves', `SW.removePlayer("${HOST}")`);
+    },
+  },
+  {
     id: 'migrate-stay', title: 'told to stay (unfollow): the host goes down alone and she stays on the surface',
     async run(x) {
       await x.host('Master');
@@ -618,6 +762,64 @@ const SCENARIOS: Scenario[] = [
       const b = await s.waitBrain('onAttacked', 3000, (c) => c.evt?.survivalKind === 'caughtup', t);
       x.check(/fell far behind Steve/.test(b?.prompt ?? ''), `brain told: ${b?.prompt?.slice(0, 120)}`);
       x.check(s.rt.lives.deaths === 0, 'no death');
+      await x.endSession();
+    },
+  },
+  {
+    id: 'catchup-busy', title: 'no catch-up while she warms up at a fire or flees: the reflex keeps her',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon();
+      await sleep(1500);
+      // Freezing beside a burning campfire, the host 40 away.
+      x.c.con('Master', body('local x,y,z=b.Transform:GetWorldPosition(); local f=SpawnPrefab("campfire"); f.sw_spawned=true; f.Transform:SetPosition(x+3,0,z); b.components.temperature:SetTemperature(-30)'));
+      await sleep(1500);
+      let t = Date.now();
+      x.c.con('Master', `SW.hostFar("${HOST}", 40)`);
+      // Winter keeps pulling her back below freezing while the fire warms.
+      for (let i = 0; i < 7; i++) {
+        await sleep(2000);
+        x.c.con('Master', body('b.components.temperature:SetTemperature(-20)'));
+      }
+      const st = await x.state('Master');
+      let cu = s.modEvents.find((e) => e.kind === 'caughtup' && e.at >= t);
+      x.notes.push(`warming: temp ${st?.body?.temp?.toFixed?.(1)}, host ${st?.body?.followd?.toFixed?.(1)} away`);
+      x.check(!cu, `no catch-up while freezing at the fire (${cu ? JSON.stringify(cu.ev).slice(0, 80) : 'none'})`);
+      // Fleeing, walled in so walking cannot close the gap (with no hostile
+      // in sight the flee node lets Follow walk her in).
+      x.c.con('Master', body('b.components.temperature:SetTemperature(30)'));
+      x.c.con('Master', 'SW.cleanup()');
+      x.c.con('Master', 'SW.wallIn(2.5)');
+      await x.c.waitTag('Master', 'wallin', 5000);
+      x.c.con('Master', body('b.sei.flee = GetTime() + 30'));
+      t = Date.now();
+      x.c.con('Master', `SW.hostFar("${HOST}", 80)`);
+      await sleep(12_000);
+      cu = s.modEvents.find((e) => e.kind === 'caughtup' && e.at >= t);
+      x.check(!cu, `no catch-up while fleeing (${cu ? JSON.stringify(cu.ev).slice(0, 80) : 'none'})`);
+      x.c.con('Master', body('b.sei.flee = nil'));
+      const later = await s.waitMod('caughtup', 15_000, undefined, t);
+      x.check(later, 'catches up once the flight is over');
+      if (!later) x.notes.push(`diag ${JSON.stringify(await x.c.ask('Master', 'diag', 'SW.diag()'))}`);
+      await x.endSession();
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'catchup-quiet', title: 'repeated catch-ups (a beefalo ride) start one brain turn, not one each',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon();
+      await sleep(1500);
+      const t = Date.now();
+      for (let i = 0; i < 3; i++) {
+        const ti = Date.now();
+        x.c.con('Master', `SW.hostFar("${HOST}", 120)`);
+        x.check(await s.waitMod('caughtup', 20_000, undefined, ti), `catch-up ${i + 1}`);
+        await sleep(3000);
+      }
+      const turns = s.brain.filter((b) => b.at >= t && b.kind === 'onAttacked' && b.evt?.survivalKind === 'caughtup').length;
+      x.check(turns === 1, `one brain turn for 3 catch-ups (${turns})`);
       await x.endSession();
     },
   },

@@ -109,6 +109,36 @@ function SW.migrate(userid, worldid)
 end
 
 
+-- The same, with the fade stretched to `secs` (vanilla: 13 frames) so the
+-- helper's heartbeat surely lands while the leaving player is still listed
+-- in AllPlayers (`_despawning`).
+function SW.migrateSlow(userid, worldid, secs)
+    local p = SW.find(userid)
+    if p == nil then out("migrate", { ok = false }) return end
+    local ct = p.components.colourtweener
+    local start = ct.StartTween
+    ct.StartTween = function(self, colour, _, cb, ...)
+        return start(self, colour, secs or 4, cb, ...)
+    end
+    SW.migrate(userid, worldid)
+end
+
+-- Every `prefab` on this shard: on the ground, carried, in limbo (stacks
+-- counted). For duplicate and loss checks across shards.
+function SW.countAll(prefab)
+    local n, ground, limbo = 0, 0, 0
+    for _, v in G.pairs(G.Ents) do
+        if v:IsValid() and v.prefab == prefab and v.components.inventoryitem ~= nil then
+            local k = v.components.stackable ~= nil and v.components.stackable:StackSize() or 1
+            n = n + k
+            if v.components.inventoryitem.owner == nil then
+                if v:IsInLimbo() then limbo = limbo + k else ground = ground + k end
+            end
+        end
+    end
+    out("countall", { prefab = prefab, n = n, ground = ground, limbo = limbo })
+end
+
 function SW.portalPos(linked)
     local v = cavePortal(linked)
     if v == nil then out("portal", { none = true }) return end
@@ -149,7 +179,8 @@ function SW.state(tag)
             wet = b.components.moisture and b.components.moisture:GetMoisture(),
             inv = inv(b), ghost = b:HasTag("playerghost"), sg = b.sg and b.sg.currentstate and b.sg.currentstate.name,
             asleep = b:IsAsleep(), inlimbo = b:IsInLimbo(), light = G.TheSim:GetLightAtPoint(x, 0, z),
-            onboat = b:GetCurrentPlatform() ~= nil, ocean = G.TheWorld.Map:IsOceanAtPoint(x, 0, z) }
+            onboat = b:GetCurrentPlatform() ~= nil, ocean = G.TheWorld.Map:IsOceanAtPoint(x, 0, z),
+            paused = b.sei ~= nil and b.sei.paused == true }
         local p = b.sei and b.sei.follow
         if p ~= nil and p:IsValid() then o.body.followd = G.math.sqrt(b:GetDistanceSqToInst(p)) end
     end
@@ -314,10 +345,34 @@ function SW.hostFar(userid, r)
     out("hostfar", { ok = off ~= nil, x = off and pos.x + off.x, z = off and pos.z + off.z })
 end
 
+-- Why the body is or is not catching up (a failing check prints this).
+function SW.diag()
+    local b = SW.body()
+    if b == nil then out("diag", { body = false }) return end
+    local sei, st = b.sei or {}, b.brain ~= nil and b.brain.leader or {}
+    local c = b.components.combat
+    local tags = {}
+    for _, t in G.ipairs({ "idle", "busy", "moving", "running", "sleeping", "dead", "jumping" }) do
+        if b.sg ~= nil and b.sg:HasStateTag(t) then tags[#tags + 1] = t end
+    end
+    local now = G.GetTime()
+    out("diag", {
+        paused = sei.paused == true, cmd = sei.cmd ~= nil and sei.cmd.kind or false,
+        flee = sei.flee ~= nil and (sei.flee - now) or false,
+        target = c ~= nil and c.target ~= nil and G.tostring(c.target.prefab) or false,
+        sg = b.sg ~= nil and b.sg.currentstate.name or "", tags = G.table.concat(tags, ","),
+        freezing = b:IsFreezing(), temp = b.components.temperature and b.components.temperature:GetCurrent() or false,
+        leader = sei.follow ~= nil and G.tostring(sei.follow.name) or false,
+        d = sei.follow ~= nil and sei.follow:IsValid() and G.math.sqrt(b:GetDistanceSqToInst(sei.follow)) or false,
+        farSince = st.farSince and (now - st.farSince) or false, best = st.best or false,
+        lastAt = st.lastAt and (now - st.lastAt) or false, brain = b.brain ~= nil,
+    })
+end
+
 -- How many of `prefab` lie on the ground within r of x, z (stacks counted).
 function SW.countAt(prefab, x, z, r)
     local n = 0
-    for _, v in G.ipairs(G.TheSim:FindEntities(x, 0, z, r or 6)) do
+    for _, v in G.ipairs(G.TheSim:FindEntities(x, 0, z, r or 6, nil, { "INLIMBO" })) do
         if v.prefab == prefab and v.components.inventoryitem ~= nil and v.components.inventoryitem.owner == nil then
             n = n + (v.components.stackable ~= nil and v.components.stackable:StackSize() or 1)
         end
