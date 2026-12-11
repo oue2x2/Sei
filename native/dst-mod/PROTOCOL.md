@@ -80,6 +80,22 @@ The mod then configures its link (`sei/net.lua`) with `botPort` + `token`,
 spawns `prefab` beside `nearUserid` (or the first player), and starts the
 three channels below. A second summon while a body is live re-summons.
 
+Fields added for the follow across shards (helper 0.3.4+, 261212; an older
+helper ignores them):
+
+- `shardFollow: true`: the body follows its host to the other shard (see
+  section 6). The app sets it on every summon.
+- `carry: [...]` (at most 64 records): what the body carried on the shard it
+  left, restored into the new body. Record shapes: `{v: {h, u, s}}` health,
+  hunger and sanity as fractions; `{e: <equipslot>, r: <save record>}` an
+  equipped item; `{i: <slot>, r: <save record>}` an inventory slot; `{r}`
+  the item in hand. `r` is the item's own `GetSaveRecord()` (a backpack's
+  record holds its contents).
+
+A follow or respawn offer for a host who is on no shard's list (between
+shards) waits for them: main holds it until a heartbeat lists them, and it
+goes only to that shard (`strict`, main side only, never sent to the mod).
+
 ## 2. Observations (mod -> bot), `POST /obs?t=`
 
 3 Hz, delta-compressed, cut at 8 KB. Entity positions are RELATIVE to the
@@ -173,9 +189,11 @@ result is `replaced by <kind>`). Every slotted command has a deadline
 
 | kind | fields |
 |---|---|
-| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older) |
+| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older), `caves` (0.3.4+: spawned on a cave shard), `carried` (0.3.4+: items restored from the offer's `carry`) |
 | `spawnfailed` | `reason` |
-| `despawned` | `reason` |
+| `despawned` | `reason`; 0.3.4+ on a follow: `migrate` = `{userid, name, worldid, from}` (the host and the shard they left for) and `carry` (records, see section 1) |
+| `caughtup` | 0.3.4+: `player`, `userid`, `dist`, `why` (`far` / `stuck`): the body was put back near the player it follows (sei/leader.lua) |
+| `leaderghost` | 0.3.4+: `player`, `userid`, `ghost` (the player it follows turned into a ghost, or came back) |
 | `result` | `id`, `ok`, `text` (answers a command) |
 | `chat` | `userid`, `name`, `prefab`, `text`, `whisper` (player chat via `Networking_Say`; the body's own lines are skipped) |
 | `attacked` | `attacker` (guid), `label`, `isplayer`, `damage`, `health`, `healthpct` |
@@ -221,6 +239,24 @@ through this.
   The runtime reports `{type:'dst-lives', respawns, deaths, lastDeathCause}`
   after each death and respawn (for `bot_session_ended`), and a stop while
   the respawn offer is still queued sends `{type:'dst-offer-cancel'}`.
+- Follow across shards (helper 0.3.4+, 261212): when the player the body
+  follows takes stairs or a sinkhole (`ms_playerdespawnandmigrate` on the
+  shard's world), the mod packs the inventory, equipment and vitals and
+  despawns the body with `despawned {reason: "followed host", migrate,
+  carry}`. Nothing drops on the ground unless packing fails (too many or
+  too large records), then everything drops as on a plain despawn. The
+  runtime rotates the token (a command in flight ends with "interrupted:
+  you followed ..."), reports `{type:'dst-listen', port, token, migrate:
+  true, nearUserid, carry}`, and main queues a strict offer for that player
+  that lasts 120 s. The body appears beside them on the shard they arrive
+  on, with `carry` restored, and the brain gets one short event to react to
+  the move. It is not a death and does not count against the respawn cap;
+  `dst-lives` carries `migrations`. A host who never arrives (quit during
+  the load) ends the session as `GAME_WORLD_NOT_OPEN` after 120 s. A body
+  that is not following (told to stay) does not move. The body itself is
+  never migrated by the game: the mod swallows the world's player-despawn
+  events for the companion (playerspawner's handler would call her
+  missing playercontroller and stop the server).
 - Stop: the runtime queues `despawn`, waits up to 2.5 s for `despawned`,
   stops the brain, closes the listener. The mod drops the inventory on the
   ground before `inst:Remove()` (the body is never saved with the world).
