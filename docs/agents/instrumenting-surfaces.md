@@ -674,6 +674,11 @@ snapshot). It is sent on every renderer load; `first_of_process` marks the
 launch's own; `window_visible` is false when the window was still hidden
 (a login launch loads its view before anyone opens Sei), so filter
 `first_of_process = true AND window_visible = true` for launch time.
+261211 (T671): `services` splits `migrations` to `ipc_ready`: up to it is
+the supervisor and game-service wiring (now with a yield to main's event
+loop between steps, `bootYield.ts`), after it the handler registration alone.
+The win shows as `renderer_preload_start_ms` landing before `ipc_ready_ms`
+(field 0.7.2 betas, Windows: ~150 ms p50 after it) and in `renderer_html_parsed_ms`.
 `app_ipc_ready_slow {ms_since_process_start, last_phase, <phase>_ms...}` fires
 once when the IPC handlers are still not registered 60 s after the window
 showed (a launch hung behind the splash; `last_phase` = the last mark reached).

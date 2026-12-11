@@ -417,7 +417,14 @@ range (`A–Z`), never as prose punctuation.
   commits through main's UI thread, so a long synchronous stretch in main
   after `loadFile` delays `renderer_html_loaded` by about as much (261207,
   T651); the preload runs after it (`renderer_preload_*`, node_env to
-  preload_start = the renderer's Node bootstrap). The window's first
+  preload_start = the renderer's Node bootstrap). The preload itself is
+  fetched with a sync IPC that main's JS thread answers, and every
+  `await import()` in main loads its chunk synchronously and resolves in
+  microtasks, so a chain of them never lets that request in. Since 261211
+  (T671) bootstrap `await yieldToMainLoop()`s (`bootYield.ts`) between its
+  post-window steps (not between the dashboards, the handlers and the gate,
+  nor before `auth_ready`: the renderer polls an unloaded auth snapshot
+  every 300 ms); a new heavy boot step gets a yield on each side. The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.
