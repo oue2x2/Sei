@@ -882,6 +882,22 @@ it found and what changed:
   "cancelled" result. `locomotor:Clear()` fails it and ends the node. Any
   code that cancels mid-walk owes the same.
 
+**Cave return crash (261212, helper 0.3.3).** A user came back up from the
+caves to the surface where the body stood and the game crashed at
+`temperatureoverrider.lua:30` ("attempt to index field 'net'"). It is the
+host's GAME CLIENT, not a shard: the traceback bottoms out in
+`SpawnPrefabFromSim` with no `[C] SpawnPrefab` frame above it, so network
+replication built the survivor, and it did so before the world network
+entity (`TheWorld.net`) existed on that client. frostybreather's ctor (added
+on clients too) reads `GetTemperatureAtXZ`, which indexes `TheWorld.net`.
+Real players never arrive that early (the client asks for its own player only
+once `TheWorld.net` exists and sees others in its range); the always-awake
+ownerless body does. modmain now wraps `GetTemperatureAtXZ` on every instance
+(the host's client loads the helper: the crash screen lists it) to answer
+`TheWorld.state.temperature` while `TheWorld.net` is nil. Friends' clients do
+not load the helper and are not covered; see the README section for the
+console repro.
+
 **Credits:** every reused project is in `CREDITS.md` (linked from the README
 License section) with its license (user decision 7); copied code carries a header
 credit and `native/<mod>/THIRD_PARTY_NOTICES.md`.

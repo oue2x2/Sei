@@ -125,6 +125,22 @@ Since 0.3.1 the helper sends `shard` and `mastershard`, the app gives the
 offer only to the shard that lists the player (else the master), and a
 secondary shard refuses an offer for a player it does not have.
 
+### Coming back from the caves crashed the game (0.3.3)
+
+The body stays on the shard it was summoned on. Coming back up to the
+surface where she stands crashed the host's GAME CLIENT with
+`temperatureoverrider.lua:30: attempt to index field 'net'`: the client built
+the replicated survivor before the world's network entity (`TheWorld.net`)
+had arrived, and frostybreather's ctor reads `GetTemperatureAtXZ`, which
+indexes `TheWorld.net`. The traceback ends at `SpawnPrefabFromSim` with no
+Lua caller, so the engine's network replication built it, not the mod.
+Since 0.3.3 the helper (which the host's client loads too) answers the world
+temperature while `TheWorld.net` is nil. No DST client runs on Linux; the
+client-side build can be reproduced on the server console by spawning a
+survivor with `TheWorld.net = nil` and `TheWorld.ismastersim = false`
+(restore both after): 0.3.2 throws the same traceback, 0.3.3 builds it.
+Friends joining without the mod are not covered by this guard.
+
 ## Credits
 
 Adapted from FAtiMA-DST (MIT, hineios), DST-AICompanion (MIT, Hansae) and

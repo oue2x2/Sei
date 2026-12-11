@@ -46,6 +46,36 @@ local function log(msg)
     print("[sei] " .. tostring(msg))
 end
 
+-- ── a body that reaches a client before the world's network entity ─────────
+-- (261212) Runs on EVERY instance, before the client return below: the crash
+-- it prevents is on the host's own game client, which loads this mod too.
+-- A client builds every survivor it receives from the server, and the
+-- survivor constructor (player_common) adds frostybreather, whose ctor reads
+-- GetLocalTemperature -> GetTemperatureAtXZ, which indexes TheWorld.net. On a
+-- client TheWorld.net is the replicated world network entity (forest_network
+-- / cave_network), nil until it arrives. A real player never reaches a client
+-- before it (the client asks for its own player only once TheWorld.net exists,
+-- and sees others only in range of that player), but the companion is an
+-- ownerless survivor that never sleeps, and coming back up from the caves to
+-- a surface where she stands crashed the game at
+-- temperatureoverrider.lua:30 "attempt to index field 'net'". Until the
+-- network entity is in, no fumarole data exists on that client either, so
+-- the world temperature is the same answer vanilla gives without it.
+local function guardTemperatureBeforeWorldNet()
+    require("components/temperatureoverrider") -- defines the global (componentutil does the same)
+    local orig = GLOBAL.GetTemperatureAtXZ
+    if type(orig) ~= "function" then return end
+    GLOBAL.GetTemperatureAtXZ = function(x, z)
+        local world = GLOBAL.TheWorld
+        if world ~= nil and world.net == nil and world.state ~= nil then
+            return world.state.temperature
+        end
+        return orig(x, z)
+    end
+end
+local okGuard, errGuard = pcall(guardTemperatureBeforeWorldNet)
+if not okGuard then log("temperature guard not installed: " .. tostring(errGuard)) end
+
 -- Only the master simulation runs bodies and talks to Sei. A pure client
 -- (someone who joined a friend's world) does nothing here.
 if not (TheNet ~= nil and TheNet:GetIsServer()) then
