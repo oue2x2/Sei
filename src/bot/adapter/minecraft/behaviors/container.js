@@ -6,10 +6,17 @@ import mcDataLib from 'minecraft-data'
 import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
 import { reason } from '../../../brain/errStrings.js'
 import { wornArmor } from './armor.js'
+import { goTo as realGoTo } from './pathfind.js'
 
 export const OPEN_TIMEOUT_MS = 6000
 export const TRANSFER_TIMEOUT_MS = 4000
 const REACH = 4
+// 261212 (MC sweep): a chest out of reach answered "target out of reach
+// (6.8m, need ≤4)" and the deposit or withdraw that followed in the same
+// turn failed with "no container open". It now walks there first, like
+// sleep() does for a bed.
+const OPEN_WALK_RANGE = 2
+export const OPEN_WALK_MS = 20_000
 
 const SESSION = { container: null, blockPos: null, name: null }
 
@@ -119,7 +126,8 @@ function attachAbort(signal, onAbort) {
   })
 }
 
-export async function openContainerAction(args, bot, config) {
+export async function openContainerAction(args, bot, config, _deps) {
+  const goTo = _deps?.goTo ?? realGoTo
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
 
@@ -129,9 +137,15 @@ export async function openContainerAction(args, bot, config) {
   const target = await resolveBlock(args, bot)
   if (!target) return isStaleHandle(args) ? 'stale target' : 'no target'
 
-  const dist = bot.entity?.position?.distanceTo?.(target.position)
+  let dist = bot.entity?.position?.distanceTo?.(target.position)
   if (typeof dist === 'number' && dist > REACH) {
-    return `target out of reach (${dist.toFixed(1)}m, need ≤${REACH})`
+    const p = target.position
+    const walk = await goTo(bot, p.x, p.y, p.z, OPEN_WALK_RANGE, OPEN_WALK_MS, signal)
+    if (walk === 'aborted' || signal?.aborted) return 'aborted'
+    dist = bot.entity?.position?.distanceTo?.(target.position)
+    if (typeof dist === 'number' && dist > REACH) {
+      return `cannot open ${target.name ?? 'container'}: could not walk to it at ${p.x},${p.y},${p.z} (${walk}; ${dist.toFixed(1)}m away, need ≤${REACH})`
+    }
   }
 
   const timeoutMs = args.timeout_ms ?? config?.openContainer_timeout_ms ?? OPEN_TIMEOUT_MS
