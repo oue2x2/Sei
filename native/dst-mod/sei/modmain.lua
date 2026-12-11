@@ -228,6 +228,37 @@ local function heartbeat()
     end
 end
 
+-- ── the world's player-despawn events (261212) ─────────────────────────────
+-- Stairs, sinkholes, a cave warp, c_despawn and the portal all push one of
+-- these on TheWorld for a "player"-tagged entity, and playerspawner's
+-- handler then calls player.components.playercontroller:Enable(false). The
+-- companion has no playercontroller (Klei adds it in OnSetOwner), so the
+-- server crashed if SHE was the one (the headless sweep's self-migrate case). Her
+-- own ones are swallowed here and handled as a plain despawn (or ignored,
+-- for a migration: she stays where she is).
+local DESPAWN_EVENTS = {
+    ms_playerdespawn = true,
+    ms_playerdespawnanddelete = true,
+    ms_playerdespawnandmigrate = true,
+}
+local function guardPlayerDespawnEvents(world)
+    local push = world.PushEvent
+    world.PushEvent = function(self, event, data, ...)
+        if DESPAWN_EVENTS[event] then
+            local who = type(data) == "table" and data.player or data
+            local isBody = type(who) == "table" and who.HasTag ~= nil and who:HasTag("sei_companion")
+            if isBody then
+                log("ignoring " .. tostring(event) .. " for the companion")
+                if event ~= "ms_playerdespawnandmigrate" then
+                    pcall(function() require("sei/companion").Despawn("removed by the world") end)
+                end
+                return
+            end
+        end
+        return push(self, event, data, ...)
+    end
+end
+
 AddSimPostInit(function()
     local TheWorld = GLOBAL.TheWorld
     if TheWorld == nil or not TheWorld.ismastersim then
@@ -243,6 +274,7 @@ AddSimPostInit(function()
     TheWorld:DoStaticPeriodicTask(HEARTBEAT_S, function()
         pcall(heartbeat)
     end, 1)
+    guardPlayerDespawnEvents(TheWorld)
     -- A world shutting down takes the body with it; drop it cleanly so the
     -- inventory lands on the ground and the runtime hears despawned.
     TheWorld:ListenForEvent("ms_shutdown", function()
