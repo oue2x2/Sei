@@ -40,10 +40,22 @@ describe('DST fsm wires: survival routing', () => {
     expect(calls[2]).toMatchObject({ attackerLabel: 'spider', player: 'Steve' })
   })
 
+  it('261212: catching up and the leader turning ghost wake the brain (any helper caps)', () => {
+    const { link, handlers } = setup({ hasCaps: true })
+    link.emit('caughtup', { player: 'Steve', dist: 80, why: 'far' })
+    link.emit('leaderghost', { player: 'Steve', ghost: true })
+    link.emit('leaderghost', { player: 'Steve', ghost: false })
+    expect(handlers.onAttacked.mock.calls.map((c) => [c[0].attackerKind, c[0].survivalKind, c[0].player])).toEqual([
+      ['reflex', 'caughtup', 'Steve'], ['reflex', 'hostghost', 'Steve'], ['reflex', 'hostrevived', 'Steve'],
+    ])
+  })
+
   it('dispose unhooks everything', () => {
     const { link, handlers, dispose } = setup({ hasCaps: true })
     dispose()
     link.emit('survival', { what: 'retreat' })
+    link.emit('caughtup', { player: 'Steve' })
+    link.emit('leaderghost', { player: 'Steve', ghost: true })
     expect(handlers.onAttacked).not.toHaveBeenCalled()
   })
 })

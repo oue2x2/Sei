@@ -105,7 +105,7 @@ export const ACTION_DESCRIPTIONS = {
   take: 'Take `count` of `item` out of a chest (`container` handle).',
   sleep: 'Sleep in a tent or bedroll (`target`), or the nearest one. Restores sanity and health, costs hunger; only at night.',
   drop: 'Drop an `item` from your inventory on the ground (for the player to pick up).',
-  give: 'Hand `count` (default 1) of `item` from your inventory or your hands to the player, or to `player` by exact name. It goes straight into their inventory; what does not fit drops at their feet. Walks to them first.',
+  give: 'Hand `count` (default 1) of `item` from your inventory or your hands to the player, or to `player` by exact name. It goes straight into their inventory; what does not fit drops at their feet. Walks to them first. A player who is a ghost can only take a telltale heart, and it brings them back to life.',
 }
 
 /** Mod 0.3.0+ descriptions that differ: the body equips the right tool itself. */
@@ -186,6 +186,11 @@ export const ENTER_DARK_ADDENDUM = 'You just stepped into darkness ({phase}). If
  */
 export const MOVED_ADDENDUM = 'You just followed {player} {where}, and you are standing next to them again.{items}{dark} Say one short line to {player} about it in your own voice, the way you would really react, then carry on with what you two were doing.'
 export const MOVED_DARK = ' It is dark down here, so stay close to a light.'
+// 261212 (mod 0.3.4, sei/leader.lua): she fell far behind (a wormhole, a
+// boat, a ride) and her body found its way back to the player.
+export const CAUGHT_UP_ADDENDUM = 'You fell far behind {player} and just caught up with them again; they are close by now. If it fits, say one short line to {player} about it in your own voice, then carry on with what you two were doing.'
+export const HOST_GHOST_ADDENDUM = '{player} just died and is a ghost now. A ghost comes back to life when someone gives it a telltale heart (you can craft one from grass and a spider gland, it costs you some health), or at a touch stone, a meat effigy or with a life giving amulet. Say one short line to {player} in your own voice, the way you would really react, and if you can help bring them back, offer to or just do it.'
+export const HOST_REVIVED_ADDENDUM = '{player} is alive again. Say one short line to them about it in your own voice if it fits, then carry on.'
 
 export const DEATH_ADDENDUM = 'You DIED{cause}. In Don\'t Starve Together an ownerless survivor does not come back as a ghost the player can revive, so this is the end of your body for now: everything you carried dropped where you fell (~{x},{z}). React in character in ONE short say() line (the player will need to summon you again), and if this session left something worth keeping, call remember() in the same turn.'
 // 261104: Sei brings her back (runtime.js + respawn.js). The line is hers,
@@ -249,6 +254,9 @@ export function eventAddendum(event, data, opts = {}) {
       if (data?.survivalKind === 'dark') return fill(caps ? SURVIVAL_DARK_CAPS : SURVIVAL_DARK, { phase: data?.phase ?? 'night' })
       if (data?.survivalKind === 'ate') return fill(SURVIVAL_ATE, { item: data?.item ?? 'food' })
       if (data?.survivalKind === 'moved') return movedAddendum(data)
+      if (data?.survivalKind === 'caughtup') return fill(CAUGHT_UP_ADDENDUM, { player: data?.player || 'the player' })
+      if (data?.survivalKind === 'hostghost') return fill(HOST_GHOST_ADDENDUM, { player: data?.player || 'the player' })
+      if (data?.survivalKind === 'hostrevived') return fill(HOST_REVIVED_ADDENDUM, { player: data?.player || 'the player' })
       return fill(SURVIVAL_RETREAT, { label })
     }
     if (kind === 'player') return fill(ATTACKED_ADDENDUM_PLAYER, { label })

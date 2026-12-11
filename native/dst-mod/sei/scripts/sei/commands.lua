@@ -465,8 +465,29 @@ local function giveNext(inst, cmd)
         end
     end
     local who = target.name or target.prefab
+    -- 261212: a ghost takes only a reviver (Telltale Heart), and taking it
+    -- brings them back, the way a player gives one.
+    local ghost = target:HasTag("playerghost")
+    if ghost then
+        local heart = worn == nil and inv:FindItem(function(i) return i.prefab == cmd.item end) or nil
+        if heart == nil or not heart:HasTag("reviver") then
+            Commands.Finish(inst, cmd, false, who .. " is a ghost and can only take a telltale heart (or another reviver)")
+            return nil
+        end
+    end
     local walk, arrived = walkTo(inst, cmd, target, GIVE_RANGE, who)
     if not arrived then return walk end
+    if ghost then
+        local heart = inv:FindItem(function(i) return i.prefab == cmd.item end)
+        local trader = target.components.trader
+        local ok = heart ~= nil and trader ~= nil and trader:AcceptGift(inst, heart, 1)
+        if ok then
+            Commands.Finish(inst, cmd, true, "gave " .. cmd.item .. " to " .. who .. ": they are coming back to life")
+        else
+            Commands.Finish(inst, cmd, false, who .. " could not take the " .. cmd.item .. " here (a ghost has to be over land)")
+        end
+        return nil
+    end
     local given, dropped = 0, 0
     local function hand(one, n)
         local tinv = target.components.inventory

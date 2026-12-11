@@ -181,6 +181,8 @@ export const DstLivesMessageSchema = z.object({
   lastDeathCause: z.string().regex(/^[a-z0-9_]{1,32}$/).nullable().optional(),
   /** 261212: times the body followed the host to the other shard. */
   migrations: z.number().int().min(0).max(1000).optional(),
+  /** 261212: times the body was put back beside a host it lost (wormhole, boat, walls). */
+  catchups: z.number().int().min(0).max(1000).optional(),
 });
 export type DstLivesMessage = z.infer<typeof DstLivesMessageSchema>;
 

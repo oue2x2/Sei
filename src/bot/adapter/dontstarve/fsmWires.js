@@ -25,6 +25,12 @@
 //   death       -> onDying       the moment she dies: in-flight turns of the
 //                                dead body are dropped (orchestrator noteDeath)
 //   bodydied    -> onDeath       (P1) emitted by the RUNTIME, not the mod
+//   caughtup    -> onAttacked    attackerKind 'reflex', survivalKind 'caughtup'
+//                  (mod 0.3.4: the body was left far behind, a wormhole, a
+//                  boat, a ride, and reappeared near the player)
+//   leaderghost -> onAttacked    attackerKind 'reflex', survivalKind 'hostghost'
+//                  / 'hostrevived' (mod 0.3.4: the player she follows died
+//                  and is a ghost, or came back)
 //   bodymoved   -> onAttacked    attackerKind 'reflex', survivalKind 'moved'
 //                                (P1) emitted by the RUNTIME (261212): she
 //                                followed the host to the other shard
@@ -174,6 +180,28 @@ export function wireLinkEvents(link, handlers, opts) {
     })
   })
 
+  const onCaughtUp = safe('onCaughtUp', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: 'falling behind',
+      attackerKind: 'reflex',
+      survivalKind: 'caughtup',
+      player: p.player ? String(p.player) : null,
+      count: 1,
+    })
+  })
+
+  const onLeaderGhost = safe('onLeaderGhost', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: p.ghost ? 'a death' : 'a revival',
+      attackerKind: 'reflex',
+      survivalKind: p.ghost ? 'hostghost' : 'hostrevived',
+      player: p.player ? String(p.player) : null,
+      count: 1,
+    })
+  })
+
   const onSpawned = safe('onSpawn', () => { handlers.onSpawn?.() })
 
   const onPhase = safe('onPhase', (p) => {
@@ -194,6 +222,8 @@ export function wireLinkEvents(link, handlers, opts) {
   link.on('death', onDying)
   link.on('bodydied', onBodyDied)
   link.on('bodymoved', onBodyMoved)
+  link.on('caughtup', onCaughtUp)
+  link.on('leaderghost', onLeaderGhost)
   link.on('spawned', onSpawned)
   link.on('phase', onPhase)
   link.on('playerjoined', onPlayerJoined)
@@ -207,6 +237,8 @@ export function wireLinkEvents(link, handlers, opts) {
     link.off('death', onDying)
     link.off('bodydied', onBodyDied)
     link.off('bodymoved', onBodyMoved)
+    link.off('caughtup', onCaughtUp)
+    link.off('leaderghost', onLeaderGhost)
     link.off('spawned', onSpawned)
     link.off('phase', onPhase)
     link.off('playerjoined', onPlayerJoined)

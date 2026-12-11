@@ -395,6 +395,8 @@ export async function createRuntime(config, hooks) {
    * fresh body spawns. */
   let _awaitingSpawn = null
   let _migrations = 0
+  // 261212: times sei/leader.lua put the body back beside a lost host.
+  let _catchups = 0
   const policy = createRespawnPolicy({
     maxRespawns: Number.isFinite(dst.max_respawns) ? dst.max_respawns : MAX_RESPAWNS,
     quickDeathMs: Number.isFinite(dst.quick_death_ms) ? dst.quick_death_ms : QUICK_DEATH_MS,
@@ -403,7 +405,7 @@ export async function createRuntime(config, hooks) {
   /** Shape-only lives counters for bot_session_ended (main merges them). */
   function postLives() {
     try {
-      postPortMessage?.({ type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause, ...(_migrations ? { migrations: _migrations } : {}) })
+      postPortMessage?.({ type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause, ...(_migrations ? { migrations: _migrations } : {}), ...(_catchups ? { catchups: _catchups } : {}) })
     } catch {}
   }
 
@@ -528,6 +530,7 @@ export async function createRuntime(config, hooks) {
   // reports the cause as "NIL". The killing blow's `attacked` is posted
   // after the death, but the hit before it (5-11 s earlier) names it.
   let _lastDarkHitAt = 0
+  link.events.on('caughtup', () => { _catchups += 1; postLives() })
   link.events.on('attacked', (p) => { if (isDarknessHit(p, link.state)) _lastDarkHitAt = Date.now() })
   link.events.on('death', (raw) => {
     if (_stopped || _deathState) return

@@ -20,7 +20,9 @@
 --               Commands.Tick)
 --   6. command  DoAction over Commands.NextAction (chop/mine/pick/eat/build/
 --               gather/container/light fire/give), re-issued until done
---   7. follow   trail the leader (Follow) when nothing else is running
+--   7. follow   trail the leader (Follow) when nothing else is running;
+--               sei/leader.lua puts the body back near a leader it cannot
+--               walk to (wormhole, boat, a ride) from the tick
 --   8. stand    still. The brain decides; the body does not wander.
 --
 -- Reflexes here never wait on the LLM (plan decision 4). What they did is
@@ -36,6 +38,7 @@ require("behaviours/standstill")
 
 local Commands = require("sei/commands")
 local Events = require("sei/events")
+local Leader = require("sei/leader")
 local Reflexes = require("sei/reflexes")
 local Survivors = require("sei/survivors")
 local Util = require("sei/util")
@@ -313,6 +316,7 @@ function SeiBrain:OnStart()
     self.lastDefendReport = 0
     self.lastDefendThreat = nil
     self.gearTarget = nil
+    self.leader = {}
     if self.tickTask ~= nil then self.tickTask:Cancel() end
     self.tickTask = inst:DoPeriodicTask(TICK_S, function()
         Util.Guard("brain.tick", function()
@@ -336,6 +340,9 @@ function SeiBrain:OnStart()
             if inst.sei ~= nil and not inst.sei.paused then
                 Reflexes.StowDayTorch(inst)
                 self:Defend(now)
+                -- Keep up with the leader (wormholes, boats, rides) and
+                -- notice them turning into a ghost (261212).
+                Leader.Tick(inst, self.leader, now)
                 -- Gear up once per new fight target.
                 local t = inst.components.combat ~= nil and inst.components.combat.target or nil
                 if t ~= nil and t ~= self.gearTarget then

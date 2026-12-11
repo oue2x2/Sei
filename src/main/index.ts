@@ -836,7 +836,7 @@ function closePlaySession(id: string, end: SessionEndProps, failed: boolean): vo
     ...actionSummary,
     ...hostProps,
     // 261104: respawns, deaths and last_death_cause (a game id); 261212:
-    // migrations (followed the host to the other shard).
+    // migrations (followed the host to the other shard) and catchups.
     ...(started.game === 'dontstarve' ? dstLives : {}),
     ...end,
     // 261008: did the companion's goodbye set up a next session (retention).
