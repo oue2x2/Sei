@@ -939,25 +939,48 @@ body unpacks the records (`spawned {carried, caves}`), `onMigrated` emits
 `MOVED_ADDENDUM` (her own line, no greeting). Not a death, not counted
 against MAX_RESPAWNS; `dst-lives.migrations` goes to bot_session_ended. A
 host who never arrives ends the session as GAME_WORLD_NOT_OPEN
-(`world_closed`). A respawn asked for while the host is on no list waits for
+(`world_closed`) and posts `dst-offer-cancel` (so a late host never gets a
+brainless body). A respawn asked for while the host is on no list waits for
 them the same way (`waiting: true` in the reply; the runtime stretches its
 deadline). `DST_CARRY_MAX_ITEMS` mirrors `Carry.MAX_ITEMS`.
+
+Follow safety (review 261212): `irreplaceable` items drop first
+(`DropEverythingWithTag`, as `player_common` does), so no second Chester.
+Packed items are STASHED out of scene on the old shard (`Carry.Stash`,
+key + shard id ride the vitals record as `k`/`f`), never removed up front;
+the new body's `Carry.Unpack` sends shard RPC `sei/carried` (key, restored
+record indexes) and the old shard removes those and drops the rest. No
+confirm in `Carry.STASH_TTL_S` (150 s) or a world shutdown drops them all
+where she stood, so no failure path deletes items (a lost confirm RPC could
+duplicate instead). Save records are sanitized (inf/nan -> 0). A failed
+re-equip falls back to GiveItem, then the ground at the body. The leaving
+shard still lists the host for the 13-frame fade (`_despawning`): the
+helper skips such players in the heartbeat and `Util.FindPlayer`, and main
+keeps the follow offer off the shard in the runtime's `fromShard` for 20 s
+(`avoidShard`/`avoidUntil`, `MIGRATE_AVOID_FROM_MS`, stripped before the
+wire). Dead in the same tick: the deferred follow and Despawn re-check
+`IsDead`, items drop at the corpse. Paused travels as vitals `p`.
 
 **Keeping up with the leader (261212, helper 0.3.4).** `sei/leader.lua`
 runs from the brain tick. Catch-up: the leader is over 30 units away and
 walking has not closed the gap for 8 s (or they are over 64 away, a wormhole
-or teleport, for 2 s), she is not on an order, in a fight or asleep, and
-the leader stands on land: the body is put on walkable ground near them
+or teleport, for 2 s), she is not on an order, in a fight, asleep, fleeing
+or held by a reflex (`reflexHolds` in seibrain: low-health run-away, a light
+to walk to, freezing with a fire in sight; without this she was teleported
+out of the warmth every cooldown), and the leader stands on land: the body is put on walkable ground near them
 (22 units out first, out of their view, with a clear walk in;
 `FindWalkableOffset` with walls blocking) and posts `caughtup`. Never onto
 a boat: while the leader is at sea she waits on land and catches up when
 they land. Ghost: the leader turning into a ghost or coming back posts
-`leaderghost`; fsmWires maps both to reflex events (`CAUGHT_UP_ADDENDUM`,
+`leaderghost`; fsmWires maps both to reflex events (`CAUGHT_UP_ADDENDUM`
+only for the first catch-up in `CAUGHT_UP_TURN_GAP_MS` = 3 min, the rest
+silent,
 `HOST_GHOST_ADDENDUM`, which says how a ghost is revived,
 `HOST_REVIVED_ADDENDUM`). Perception flags a ghost player (`ghost`) and the
 snapshot says "a GHOST, needs reviving". `give` of a reviver (telltale
 heart) to a ghost goes through the ghost's trader like a player's give and
-revives them; anything else is refused with the reason. `catchups` rides
+revives them (the give description mentions it only for helper >= 0.3.4,
+`GHOST_REVIVE_MIN_MOD`); anything else is refused with the reason. `catchups` rides
 `dst-lives` to bot_session_ended.
 
 **Credits:** every reused project is in `CREDITS.md` (linked from the README

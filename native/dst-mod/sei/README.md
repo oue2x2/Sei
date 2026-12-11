@@ -152,8 +152,14 @@ When the player she follows takes stairs or a sinkhole, the body leaves
 with them: the helper packs her inventory, equipment and health / hunger /
 sanity as the game's own save records, despawns her, and the app hands the
 records back in a summon offer that waits for that player on the shard they
-arrive on (up to 120 s). She is not killed and nothing is left on the
-ground. A body told to stay where she is does not follow. The game never
+arrive on (up to 120 s). She is not killed. Irreplaceable items (Eye Bone
+and the like) stay on the ground where she stood, as the game does for a
+player. The rest is not deleted on the old shard until the new body
+confirms it restored them (shard RPC `sei/carried`); if no confirmation
+comes (the host never arrives, Sei stops mid-move, the spawn fails) the
+items drop where she stood after 150 s, or at a world shutdown. A body that
+dies in the same tick does not follow, and a paused body arrives paused.
+A body told to stay where she is does not follow. The game never
 migrates the body itself: the helper swallows the world's player-despawn
 events for her (playerspawner's handler calls a `playercontroller` an
 ownerless body does not have, which stopped the server). Wire details are
@@ -164,9 +170,11 @@ in `../PROTOCOL.md`, section 6.
 The body only walks after the player it follows, so a wormhole, a boat, a
 beefalo ride or a wall used to leave it behind for good. When the player is
 far and walking does not bring her closer (8 s, or 2 s when they are very
-far), and she is not on an order, in a fight or asleep, she reappears on
-walkable ground near them, out of their view when there is room, and walks
-the rest. Never onto a boat: she waits on land and catches up when they
+far), and she is not on an order, in a fight, asleep, fleeing, running
+from a fight on low health, walking to a light or warming at a fire, she
+reappears on walkable ground near them, out of their view when there is
+room, and walks the rest. Only the first catch-up in 3 minutes starts a
+brain turn; the rest (a long beefalo ride) are silent. Never onto a boat: she waits on land and catches up when they
 land. When the player dies she knows they are a ghost, and giving a ghost a
 telltale heart revives them as a player's give does.
 
