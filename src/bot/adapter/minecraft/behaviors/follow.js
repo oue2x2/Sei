@@ -153,9 +153,54 @@ function feetInPortal(bot) {
   return false
 }
 
+/**
+ * The nearest open cell (feet and head clear and not a portal, a solid floor)
+ * within 3 blocks that takes her out of the portal she stands in.
+ * @returns {{x:number,y:number,z:number}|null}
+ */
+export function portalExitCell(bot) {
+  const p = bot.entity?.position
+  if (!p) return null
+  const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z)
+  const open = (b) => b && b.boundingBox === 'empty' && !PORTAL_BLOCKS.includes(b.name) && b.name !== 'lava' && b.name !== 'fire'
+  let best = null
+  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) for (const dy of [0, -1, 1]) {
+    if (!dx && !dz) continue
+    try {
+      const c = new Vec3(fx + dx, fy + dy, fz + dz)
+      const floor = bot.blockAt(c.offset(0, -1, 0))
+      if (!floor || floor.boundingBox !== 'block') continue
+      if (!open(bot.blockAt(c)) || !open(bot.blockAt(c.offset(0, 1, 0)))) continue
+      const d = dx * dx + dz * dz + dy * dy
+      if (!best || d < best.d) best = { x: c.x, y: c.y, z: c.z, d }
+    } catch { /* unloaded */ }
+  }
+  return best ? { x: best.x, y: best.y, z: best.z } : null
+}
+
+/**
+ * Step out of the portal she stands in. While any part of an entity is in a
+ * portal its cooldown keeps restarting, so a companion who arrived and stayed
+ * in the arrival portal could not use it again when the player went back.
+ */
+async function stepOutOfPortal(bot, signal) {
+  if (!feetInPortal(bot)) return 'out'
+  const c = portalExitCell(bot)
+  if (!c) return 'no_exit'
+  await goTo(bot, c.x, c.y, c.z, 0, 5000, signal)
+  return feetInPortal(bot) ? 'still_in' : 'out'
+}
+
 /** Walk into the portal the player used and wait to be moved. */
 async function walkIntoPortal(bot, portalPos, signal) {
   const from = bot.game?.dimension ?? null
+  // Already standing in it (she came through it): out first, let the
+  // cooldown run down, then in.
+  if (feetInPortal(bot)) {
+    await stepOutOfPortal(bot, signal)
+    await sleepMs(1500, signal)
+    if (signal.aborted) return 'aborted'
+  }
   // A portal block has no collision box, so the pathfinder can stand in it.
   await goTo(bot, portalPos.x, portalPos.y, portalPos.z, 0, PORTAL_WALK_MS, signal, { portals: true })
   if (signal.aborted) return 'aborted'
@@ -224,8 +269,11 @@ function lostTick(bot, me, yielding) {
     if (step === 'portal' && lost.portalPos) {
       const r = await walkIntoPortal(bot, lost.portalPos, ctl.signal)
       if (r === 'moved' && _lost === lost) {
-        // Through. She stands in the arrival portal; never walk back into it.
+        // Through. She stands in the arrival portal; never walk back into it,
+        // and step out of it so it can take her back later.
         _lost = { kind: 'arrived', at: Date.now(), pos: null, dim: bot.game?.dimension ?? null, tried: { portal: Date.now() }, doing: 'wait' }
+        await sleepMs(1000, ctl.signal)
+        if (!ctl.signal.aborted) trailLog(`step out of the arrival portal: ${await stepOutOfPortal(bot, ctl.signal)}`)
       }
       return r
     }
