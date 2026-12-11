@@ -180,6 +180,13 @@ export function darkHitNeed(need, caps) {
 }
 
 export const ENTER_DARK_ADDENDUM = 'You just stepped into darkness ({phase}). If you have no torch lit, that is deadly in seconds: lightFire(), craft(torch) + equip(torch), or goTo a fire, this turn.'
+/**
+ * 261212: she followed the host through stairs or a sinkhole (runtime
+ * `bodymoved`). Not a death and not an emergency: one natural line.
+ */
+export const MOVED_ADDENDUM = 'You just followed {player} {where}, and you are standing next to them again.{items}{dark} Say one short line to {player} about it in your own voice, the way you would really react, then carry on with what you two were doing.'
+export const MOVED_DARK = ' It is dark down here, so stay close to a light.'
+
 export const DEATH_ADDENDUM = 'You DIED{cause}. In Don\'t Starve Together an ownerless survivor does not come back as a ghost the player can revive, so this is the end of your body for now: everything you carried dropped where you fell (~{x},{z}). React in character in ONE short say() line (the player will need to summon you again), and if this session left something worth keeping, call remember() in the same turn.'
 // 261104: Sei brings her back (runtime.js + respawn.js). The line is hers,
 // so the prompt gives the facts and the job, never a line to copy.
@@ -187,6 +194,20 @@ export const DEATH_RESPAWNED_ADDENDUM = 'You DIED{cause} and you just came back 
 export const DEATH_FINAL_ADDENDUM = 'You DIED{cause}, and this time you are not coming back this session: {why}. Everything you carried dropped where you fell (around {x},{z}). Say ONE short goodbye to {player} with say(), in your own voice (they can summon you again from Sei later). Call remember() in the same turn with what killed you, and anything else from this session worth keeping.'
 
 const fill = (tpl, vars) => Object.entries(vars).reduce((s, [k, v]) => s.split(`{${k}}`).join(String(v ?? '')), tpl)
+
+function movedAddendum(data) {
+  const expected = Number(data?.expected) || 0
+  const carried = Number(data?.carried) || 0
+  const items = expected <= 0 ? ''
+    : carried >= expected ? ' Everything you carried came along.'
+      : ` ${expected - carried} of the things you carried did not make it.`
+  return fill(MOVED_ADDENDUM, {
+    player: data?.player || 'the player',
+    where: data?.caves ? 'down into the caves' : 'back up to the surface',
+    items,
+    dark: data?.caves ? MOVED_DARK : '',
+  })
+}
 
 /**
  * The adapter's eventAddendum: the ONLY source of DST event prose.
@@ -227,6 +248,7 @@ export function eventAddendum(event, data, opts = {}) {
       if (data?.survivalKind === 'alert') return fill(ALERT_ADDENDUM, { text: data?.alertText ?? label, hint: alertHint(data?.alert) }).trim()
       if (data?.survivalKind === 'dark') return fill(caps ? SURVIVAL_DARK_CAPS : SURVIVAL_DARK, { phase: data?.phase ?? 'night' })
       if (data?.survivalKind === 'ate') return fill(SURVIVAL_ATE, { item: data?.item ?? 'food' })
+      if (data?.survivalKind === 'moved') return movedAddendum(data)
       return fill(SURVIVAL_RETREAT, { label })
     }
     if (kind === 'player') return fill(ATTACKED_ADDENDUM_PLAYER, { label })

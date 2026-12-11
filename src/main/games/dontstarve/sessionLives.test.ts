@@ -11,6 +11,14 @@ describe('createDstLivesReporter', () => {
     expect(r.take('c1')).toEqual({ respawns: 0, deaths: 0 });
   });
 
+  it('261212: carries migrations when there were any', () => {
+    const r = createDstLivesReporter();
+    r.note('c1', { type: 'dst-lives', respawns: 0, deaths: 0, migrations: 2 });
+    expect(r.take('c1')).toEqual({ respawns: 0, deaths: 0, migrations: 2 });
+    r.note('c1', { type: 'dst-lives', respawns: 0, deaths: 0, migrations: 0 });
+    expect(r.take('c1')).toEqual({ respawns: 0, deaths: 0 });
+  });
+
   it('drops anything that is not shape (a player name as the cause, bad numbers)', () => {
     const r = createDstLivesReporter();
     r.note('c1', { type: 'dst-lives', respawns: 1, deaths: 2, lastDeathCause: 'Steve the Player' });

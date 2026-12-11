@@ -175,6 +175,9 @@ describe('createDstWatcher with a caves world (two shards)', () => {
     expect(dstOfferShard('', [emptyMaster, caves])).toBe('caves');
     expect(dstOfferShard('KU_x', [caves])).toBeNull();
     expect(dstOfferShard('', [])).toBeNull();
+    // strict (a follow between shards, 261212): only the player's shard.
+    expect(dstOfferShard('KU_b', [master, caves], true)).toBe('caves');
+    expect(dstOfferShard('KU_x', [master, caves], true)).toBeNull();
   });
 });
 

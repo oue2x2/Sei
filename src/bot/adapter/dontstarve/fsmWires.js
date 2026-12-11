@@ -25,6 +25,9 @@
 //   death       -> onDying       the moment she dies: in-flight turns of the
 //                                dead body are dropped (orchestrator noteDeath)
 //   bodydied    -> onDeath       (P1) emitted by the RUNTIME, not the mod
+//   bodymoved   -> onAttacked    attackerKind 'reflex', survivalKind 'moved'
+//                                (P1) emitted by the RUNTIME (261212): she
+//                                followed the host to the other shard
 //                                (261104): after the respawn (or, for her last
 //                                death, right away), with the cause, where her
 //                                items dropped and what happens next (detail)
@@ -157,6 +160,20 @@ export function wireLinkEvents(link, handlers, opts) {
     })
   })
 
+  const onBodyMoved = safe('onBodyMoved', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: 'the trip',
+      attackerKind: 'reflex',
+      survivalKind: 'moved',
+      player: p.player ? String(p.player) : null,
+      caves: p.caves === true,
+      carried: Number.isFinite(p.carried) ? p.carried : 0,
+      expected: Number.isFinite(p.expected) ? p.expected : 0,
+      count: 1,
+    })
+  })
+
   const onSpawned = safe('onSpawn', () => { handlers.onSpawn?.() })
 
   const onPhase = safe('onPhase', (p) => {
@@ -176,6 +193,7 @@ export function wireLinkEvents(link, handlers, opts) {
   link.on('enterdark', onEnterDark)
   link.on('death', onDying)
   link.on('bodydied', onBodyDied)
+  link.on('bodymoved', onBodyMoved)
   link.on('spawned', onSpawned)
   link.on('phase', onPhase)
   link.on('playerjoined', onPlayerJoined)
@@ -188,6 +206,7 @@ export function wireLinkEvents(link, handlers, opts) {
     link.off('enterdark', onEnterDark)
     link.off('death', onDying)
     link.off('bodydied', onBodyDied)
+    link.off('bodymoved', onBodyMoved)
     link.off('spawned', onSpawned)
     link.off('phase', onPhase)
     link.off('playerjoined', onPlayerJoined)

@@ -99,13 +99,17 @@ export function isDstMasterShard(hb: DstHeartbeat): boolean {
  * does not list, e.g. mid-migration, gets the old portal spawn there). Never
  * a secondary shard the player is not on: with no master shard heard from,
  * null, and the offer waits for one (or expires).
+ * `strict` (261212, a body following its host to the other shard): only the
+ * shard listing the player, else null and the offer waits for them to
+ * arrive (the host is mid-migration: on no shard's list for a while).
  * Pure; exported for the tests.
  */
-export function dstOfferShard(nearUserid: string, fresh: readonly ShardBeat[]): string | null {
+export function dstOfferShard(nearUserid: string, fresh: readonly ShardBeat[], strict = false): string | null {
   if (fresh.length === 0) return null;
   if (nearUserid) {
     const withPlayer = fresh.find((s) => s.hb.players.some((p) => p.userid === nearUserid));
     if (withPlayer) return withPlayer.key;
+    if (strict) return null;
   } else {
     const occupied = fresh.find((s) => s.hb.players.length > 0);
     if (occupied) return occupied.key;
@@ -205,7 +209,7 @@ export function createDstWatcher(opts: DstWatcherOptions = {}): DstWatcher {
         offers.delete(id);
         continue;
       }
-      if (dstOfferShard(o.nearUserid, fresh) !== key) continue;
+      if (dstOfferShard(o.nearUserid, fresh, o.strict === true) !== key) continue;
       offers.delete(id);
       return o;
     }
@@ -222,7 +226,7 @@ export function createDstWatcher(opts: DstWatcherOptions = {}): DstWatcher {
     emitIfChanged();
     const offer = takeOffer(key);
     if (!offer) return { ok: true, app: DST_HELLO_APP };
-    const { expiresAt: _drop, ...wire } = offer;
+    const { expiresAt: _drop, strict: _strict, ...wire } = offer;
     const where = isDstMasterShard(parsed.data) ? 'master shard' : `${parsed.data.caves ? 'cave' : 'secondary'} shard`;
     log(`handing summon of ${wire.prefab} "${wire.name}" to the world, ${where} (bot port ${wire.botPort})`);
     return { ok: true, app: DST_HELLO_APP, summon: wire };

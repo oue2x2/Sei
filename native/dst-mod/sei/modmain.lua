@@ -235,7 +235,8 @@ end
 -- companion has no playercontroller (Klei adds it in OnSetOwner), so the
 -- server crashed if SHE was the one (the headless sweep's self-migrate case). Her
 -- own ones are swallowed here and handled as a plain despawn (or ignored,
--- for a migration: she stays where she is).
+-- for a migration: she stays where she is). The host's migration is the
+-- cue for her to follow them to the other shard.
 local DESPAWN_EVENTS = {
     ms_playerdespawn = true,
     ms_playerdespawnanddelete = true,
@@ -253,6 +254,9 @@ local function guardPlayerDespawnEvents(world)
                     pcall(function() require("sei/companion").Despawn("removed by the world") end)
                 end
                 return
+            end
+            if event == "ms_playerdespawnandmigrate" then
+                pcall(function() require("sei/companion").OnPlayerMigrating(data) end)
             end
         end
         return push(self, event, data, ...)

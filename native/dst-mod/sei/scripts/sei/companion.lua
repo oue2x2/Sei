@@ -11,6 +11,8 @@
 -- carries would vanish with it) and removes the entity inside pcall: the
 -- ownerless OnRemoveEntity path is one of the M3 spikes. If Remove throws,
 -- the fallback parks the body far away with its brain stopped.
+-- A follow to the other shard (261212) packs the inventory instead
+-- (sei/carry.lua) and the new body there unpacks it.
 
 local Net = require("sei/net")
 local Util = require("sei/util")
@@ -19,6 +21,7 @@ local Perception = require("sei/perception")
 local Commands = require("sei/commands")
 local Survivors = require("sei/survivors")
 local Reflexes = require("sei/reflexes")
+local Carry = require("sei/carry")
 
 local Companion = {}
 
@@ -66,8 +69,18 @@ function Companion.Summon(offer)
         fight = true,
         flee = nil,
         paused = false,
+        -- 261212: Sei re-summons her beside the host on the other
+        -- shard when the host she follows takes stairs or a sinkhole.
+        shardFollow = offer.shardFollow == true,
     }
     Companion.inst = inst
+    -- What the body carried on the shard it came from (a follow).
+    local carried = 0
+    if type(offer.carry) == "table" then
+        local restored, lost = Carry.Unpack(inst, offer.carry)
+        carried = restored
+        if lost > 0 then print("[sei] carry: " .. tostring(lost) .. " items did not come back") end
+    end
     -- A survivor's stategraph (SGwilson) has no "doattack" handler: players
     -- swing through the ATTACK action. The brain's ChaseAndAttack (and the
     -- attack command) call combat:TryAttack, which only pushes "doattack",
@@ -103,12 +116,38 @@ function Companion.Summon(offer)
         world = TheNet.GetServerName ~= nil and TheNet:GetServerName() or "",
         near = near ~= nil and near.userid or "",
         mod = require("sei/version"),
+        carried = carried,
+        caves = TheWorld:HasTag("cave"),
     })
     return inst
 end
 
---- Remove the body. Safe to call twice.
-function Companion.Despawn(reason)
+--- 261212: the host she follows is leaving this shard (stairs, sinkhole,
+--- a cave-to-surface warp). Called from the world event guard in modmain
+--- with the migrate event's data, before the host's entity goes.
+function Companion.OnPlayerMigrating(data)
+    local inst = Companion.inst
+    if inst == nil or not inst:IsValid() or inst.sei == nil or not inst.sei.shardFollow then return end
+    local who = data ~= nil and data.player or nil
+    if who == nil or who == inst or who ~= inst.sei.follow then return end
+    if inst.components.health ~= nil and inst.components.health:IsDead() then return end
+    local move = {
+        userid = who.userid or "",
+        name = who.name or "",
+        worldid = data.worldid ~= nil and tostring(data.worldid) or "",
+        from = TheShard ~= nil and tostring(TheShard:GetShardId()) or "",
+    }
+    print("[sei] " .. tostring(move.name) .. " is leaving for shard " .. move.worldid .. ", the body follows")
+    -- Next tick: this runs inside the migrator's event push.
+    TheWorld:DoTaskInTime(0, function()
+        if Companion.inst == inst then Companion.Despawn("followed host", { migrate = move }) end
+    end)
+end
+
+--- Remove the body. Safe to call twice. opts.migrate (a follow to the
+--- other shard): pack what she carries into the `despawned` event instead
+--- of dropping it.
+function Companion.Despawn(reason, opts)
     local inst = Companion.inst
     Companion.inst = nil
     -- Every teardown step is guarded (260909): Despawn also runs from inside
@@ -132,12 +171,26 @@ function Companion.Despawn(reason)
     pcall(function() inst:ClearBufferedAction() end)
     if inst.components.locomotor ~= nil then pcall(function() inst.components.locomotor:Stop() end) end
     if inst.components.combat ~= nil then pcall(function() inst.components.combat:SetTarget(nil) end) end
+    local gone = { reason = tostring(reason or "") }
+    if opts ~= nil and opts.migrate ~= nil then
+        gone.migrate = opts.migrate
+        step("Carry.Pack", function()
+            local recs, items = Carry.Pack(inst)
+            if recs == nil then
+                print("[sei] carry: dropping instead (" .. tostring(items) .. ")")
+                return
+            end
+            gone.carry = recs
+            Carry.Remove(inst, items)
+        end)
+    end
     if inst.components.inventory ~= nil then
         pcall(function() inst.components.inventory:DropEverything() end)
     end
     -- Tell the runtime before the transport goes; the POST is async and the
-    -- callback may never fire, which is fine.
-    step("Events.Post", function() Events.Post("despawned", { reason = tostring(reason or "") }) end)
+    -- callback may never fire, which is fine. One event for a follow too
+    -- (two POSTs can arrive in either order).
+    step("Events.Post", function() Events.Post("despawned", gone) end)
     local ok, err = pcall(function() inst:Remove() end)
     if ok then print("[sei] despawned (" .. tostring(reason or "") .. "): body removed") end
     if not ok then

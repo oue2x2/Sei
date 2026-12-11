@@ -5,9 +5,10 @@
  *
  *   {type:'dst-listen'}        the runtime's loopback listener is up (first
  *                              summon) or it wants a new body (respawn,
- *                              261104): hand {port, token, ...} to the
- *                              module's watcher. A respawn waits for main's
- *                              answer, {type:'dst-respawn-offer', ok, ...}.
+ *                              261104; follow across shards, 261212): hand
+ *                              {port, token, ...} to the module's watcher. A
+ *                              respawn or a move waits for main's answer,
+ *                              {type:'dst-respawn-offer', ok, reason, ...}.
  *   {type:'dst-offer-cancel'}  the runtime stopped while an offer was queued.
  *
  * Returns true when the message was one of these (the caller stops there).
@@ -39,15 +40,17 @@ export async function handleDstPortMessage(a: DstPortGlueArgs): Promise<boolean>
   };
   try {
     const msg = DstListenMessageSchema.parse(a.data);
-    answers = msg.respawn === true;
+    answers = msg.respawn === true || msg.migrate === true;
     const res = await a.module?.setSummonOffer?.(a.characterId, {
       port: msg.port,
       token: msg.token,
       respawn: msg.respawn,
       nearUserid: msg.nearUserid,
+      migrate: msg.migrate,
+      carry: msg.carry,
     });
-    // A respawn waits on this answer (no host = the session ends as
-    // DST_BODY_DIED instead of a body at the portal).
+    // A respawn or a move waits on this answer (no host = the session ends
+    // instead of a body at the portal).
     if (answers) answer(res ?? { ok: false, reason: 'no_world' });
   } catch (err) {
     a.warn(`dst-listen handoff failed for ${a.characterId}: ${(err as Error).message}`);
