@@ -60,7 +60,8 @@ export const PACKAGE_SIGNED_ENTRIES = ['Sei.exe', 'Squirrel.exe'] as const;
  * tar.exe instead (native commands still run under CLM), one entry per
  * folder, and throws (no verdict) on anything it cannot account for: tar
  * missing or failing, an entry listed twice, a name with wildcard or `..`,
- * or a folder that does not hold exactly that one file.
+ * a folder that does not hold exactly that one file, or an entry that
+ * extracts as a link (it could point the check at some other signed file).
  */
 export const AUTHENTICODE_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -120,6 +121,7 @@ try {
         $dest = Join-Path $dir $e
         $got = @(Get-ChildItem -LiteralPath $dir -Recurse -File)
         if ($got.Count -ne 1 -or -not (Test-Path -LiteralPath $dest -PathType Leaf)) { throw "tar did not extract exactly $e" }
+        if ((Get-Item -LiteralPath $dest -Force).LinkType) { throw "the package entry $e is a link" }
         $items += @{ name = ($e -split '/')[-1]; path = $dest }
       }
     } finally { Pop-Location }
