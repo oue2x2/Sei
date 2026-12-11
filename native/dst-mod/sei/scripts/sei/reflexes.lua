@@ -379,11 +379,13 @@ function Reflexes.NeedsLight(inst)
 end
 
 --- The nearest awake, burning light that is not the body's own, within
---- radius: where the seek-light node walks.
+--- radius: where the seek-light node walks. A player's ghost glows but
+--- lights nobody: standing beside one at night kept the seek-light node
+--- succeeding forever (no torch made, every order starved).
 function Reflexes.NearestLight(inst, radius)
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, bestd = nil, math.huge
-    for _, v in ipairs(TheSim:FindEntities(x, y, z, radius, { "lightsource" })) do
+    for _, v in ipairs(TheSim:FindEntities(x, y, z, radius, { "lightsource" }, { "playerghost" })) do
         local own = v == inst or v.entity:GetParent() == inst
         if not own and v.Light ~= nil and v.Light:IsEnabled() and v.entity:IsAwake() then
             local d = Util.DistXZ(inst, v)
