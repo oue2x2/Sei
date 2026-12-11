@@ -183,4 +183,26 @@ describe('trackDeaths: bag changes without a hit', () => {
     expect(death).toHaveBeenCalledTimes(1)
     expect(death.mock.calls[0][0].lost).toEqual([{ item: 'bread', n: 10 }, { item: 'stone_pickaxe', n: 1 }])
   })
+
+  it('follows a bag that mineflayer creates after the tracker starts (at login)', () => {
+    vi.useFakeTimers()
+    const bot = makeBot([])
+    delete bot.inventory // mineflayer injects it once the version is known
+    const death = vi.fn()
+    bot.on('sei:death', death)
+    trackDeaths(bot, { logger: {} })
+    bot.inventory = Object.assign(new EventEmitter(), { items: () => bot._items })
+    bot.emit('login')
+    bot._items = [{ name: 'bread', count: 10 }]
+    bot.inventory.emit('updateSlot')
+    vi.advanceTimersByTime(300)
+    bot._items = []
+    bot.inventory.emit('updateSlot')
+    bot.health = 0
+    bot.emit('death')
+    bot.health = 20
+    bot.emit('spawn')
+    vi.advanceTimersByTime(1000)
+    expect(death.mock.calls[0][0].lost).toEqual([{ item: 'bread', n: 10 }])
+  })
 })

@@ -175,9 +175,23 @@ export function trackDeaths(bot, opts = {}) {
 
   bot.on('health', onHealth)
   bot.on('death', onDeath)
-  const inv = bot.inventory
-  try { inv?.on?.('updateSlot', onSlot) } catch {}
+  // mineflayer injects its inventory plugin only once the server version is
+  // known, after this runs at createBot, so bot.inventory may not exist yet:
+  // attach now if it does, else at login / spawn.
+  let inv = null
+  const attachInv = () => {
+    const cur = bot.inventory
+    if (!cur || cur === inv) return
+    try { inv?.off?.('updateSlot', onSlot) } catch {}
+    inv = cur
+    try { inv.on?.('updateSlot', onSlot) } catch {}
+  }
+  attachInv()
+  bot.on('login', attachInv)
+  bot.on('spawn', attachInv)
   return function dispose() {
+    try { bot.off?.('login', attachInv) } catch {}
+    try { bot.off?.('spawn', attachInv) } catch {}
     try { inv?.off?.('updateSlot', onSlot) } catch {}
     if (slotTimer) { clearTimeout(slotTimer); slotTimer = null }
     try { bot.off?.('health', onHealth) } catch {}
