@@ -47,6 +47,8 @@ export function lostItems(before, after) {
 import { noteLostWeapon, lostWeaponDrop } from './weaponSelect.js'
 
 const OWN_DEATH_TEXT_MS = 10_000
+/** A burst of bag slot updates is over after this long without another. */
+export const CARRIED_SETTLE_MS = 250
 // 261031 (pass 33): deaths within this window are counted on the death turn.
 export const RECENT_DEATHS_MS = 10 * 60_000
 
@@ -76,6 +78,21 @@ export function trackDeaths(bot, opts = {}) {
   const onHealth = () => {
     if (!(bot.health > 0)) return
     carried = inventoryTally(bot)
+  }
+  // 261212 (MC sweep): items that came in without a hit (a pickup, a craft,
+  // a gift) were missing from `carried`, and the server clears the bag
+  // before the fatal health packet arrives. A one-hit death (a fall, lava,
+  // an explosion, /kill) right after collecting things was reported as "You
+  // were not carrying anything, so nothing dropped" with a full bag lying on
+  // the ground. The tally now also follows the bag, but only once a burst of
+  // slot updates has settled: the death's own clearing burst never lands.
+  let slotTimer = null
+  const onSlot = () => {
+    if (slotTimer) clearTimeout(slotTimer)
+    slotTimer = setTimeout(() => {
+      slotTimer = null
+      if (bot.health > 0 && !pending) carried = inventoryTally(bot)
+    }, CARRIED_SETTLE_MS)
   }
 
   let pending = null // { pos, dim, carried, diedAt, timers[] }
@@ -137,6 +154,7 @@ export function trackDeaths(bot, opts = {}) {
     // Nether death respawns in the Overworld).
     let dim = null
     try { dim = bot.game?.dimension ?? null } catch { /* dim stays null */ }
+    if (slotTimer) { clearTimeout(slotTimer); slotTimer = null }
     const live = inventoryTally(bot)
     const had = live.size > 0 ? live : carried
     if (pending) { for (const t of pending.timers) clearTimeout(t); try { bot.off?.('spawn', pending.onSpawn) } catch {} }
@@ -157,7 +175,11 @@ export function trackDeaths(bot, opts = {}) {
 
   bot.on('health', onHealth)
   bot.on('death', onDeath)
+  const inv = bot.inventory
+  try { inv?.on?.('updateSlot', onSlot) } catch {}
   return function dispose() {
+    try { inv?.off?.('updateSlot', onSlot) } catch {}
+    if (slotTimer) { clearTimeout(slotTimer); slotTimer = null }
     try { bot.off?.('health', onHealth) } catch {}
     try { bot.off?.('death', onDeath) } catch {}
     if (pending) {

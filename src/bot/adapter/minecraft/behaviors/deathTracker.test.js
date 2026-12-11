@@ -157,3 +157,30 @@ describe('trackDeaths', () => {
     expect(death).not.toHaveBeenCalled()
   })
 })
+
+// 261212 (MC sweep): things that came into the bag without a hit, then a
+// one-hit death (/kill, a fall, lava) whose clearing burst lands first.
+describe('trackDeaths: bag changes without a hit', () => {
+  it('reports what was picked up since the last hit', () => {
+    vi.useFakeTimers()
+    const bot = makeBot([])
+    bot.inventory = Object.assign(new EventEmitter(), { items: () => bot._items })
+    const death = vi.fn()
+    bot.on('sei:death', death)
+    trackDeaths(bot, { logger: {} })
+    bot.emit('health') // full health, empty bag
+    bot._items = [{ name: 'bread', count: 10 }, { name: 'stone_pickaxe', count: 1 }]
+    bot.inventory.emit('updateSlot')
+    vi.advanceTimersByTime(300)
+    // The death: the server clears the bag, then the health packet says 0.
+    bot._items = []
+    bot.inventory.emit('updateSlot')
+    bot.health = 0
+    bot.emit('death')
+    bot.health = 20
+    bot.emit('spawn')
+    vi.advanceTimersByTime(1000)
+    expect(death).toHaveBeenCalledTimes(1)
+    expect(death.mock.calls[0][0].lost).toEqual([{ item: 'bread', n: 10 }, { item: 'stone_pickaxe', n: 1 }])
+  })
+})
