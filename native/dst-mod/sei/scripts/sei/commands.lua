@@ -318,11 +318,18 @@ local function buildNext(inst, cmd)
         end
         local walk, arrived = walkTo(inst, cmd, proto, 3, proto.prefab)
         if not arrived then return walk end
-        local ok = builder:UsePrototyper(proto, true)
-        if not ok or not builder:KnowsRecipe(recipe) then
-            Commands.Finish(inst, cmd, false, "could not learn " .. cmd.recipe .. " at " .. proto.prefab)
+        -- A player learns a recipe by crafting it at the machine (the menu's
+        -- MakeRecipe unlocks it once built); KnowsRecipe stays false until
+        -- then. The old check asked KnowsRecipe right after UsePrototyper, so
+        -- every recipe she had not made before failed with "could not learn"
+        -- even with all the ingredients (found by the headless DST sweep, 261212).
+        builder:UsePrototyper(proto, true)
+        pcall(function() builder:EvaluateTechTrees() end)
+        if CanPrototypeRecipe ~= nil and not CanPrototypeRecipe(recipe.level, builder.accessible_tech_trees) then
+            Commands.Finish(inst, cmd, false, "the " .. proto.prefab .. " cannot make " .. cmd.recipe .. "; it needs a better machine")
             return nil
         end
+        cmd.state.learn = true
     end
     if not builder:HasIngredients(recipe) then
         local need = {}
@@ -355,7 +362,15 @@ local function buildNext(inst, cmd)
         pt = Vector3(cmd.pos.x, 0, cmd.pos.z)
     end
     local b = BufferedAction(inst, nil, ACTIONS.BUILD, nil, pt or inst:GetPosition(), cmd.recipe, recipe.build_distance)
-    b:AddSuccessAction(function() Commands.Finish(inst, cmd, true, "built " .. cmd.recipe) end)
+    b:AddSuccessAction(function()
+        if cmd.state.learn then
+            pcall(function()
+                builder:ActivateCurrentResearchMachine(recipe)
+                builder:UnlockRecipe(recipe.name)
+            end)
+        end
+        Commands.Finish(inst, cmd, true, "built " .. cmd.recipe)
+    end)
     b:AddFailAction(function() Commands.Finish(inst, cmd, false, "could not build " .. cmd.recipe .. (cmd.state.failreason and (": " .. cmd.state.failreason) or "")) end)
     return b
 end
