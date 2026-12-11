@@ -77,6 +77,18 @@ const COUNTER_KEYS = [
   'llm_rate_limited',
   // 261210 (pass 79): loops that ended quiet and held the next idle tick.
   'quiet_holds',
+  // 261212: the followed player left her view (how), and the catch-up steps
+  // follow took (bot behaviors/ownerTrail.js); trail_found = back in view.
+  'owner_lost',
+  'owner_lost_portal',
+  'owner_lost_far',
+  'owner_lost_died',
+  'owner_lost_vanished',
+  'trail_portal',
+  'trail_walk',
+  'trail_teleport',
+  'trail_no_way',
+  'trail_found',
 ] as const;
 
 const count = z.number().int().nonnegative().catch(0);

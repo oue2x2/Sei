@@ -12,7 +12,7 @@ vi.mock('./climbOut.js', () => ({
   pitInfo: (...a) => pitInfo(...a),
   MIN_PIT_DEPTH: 2,
 }))
-vi.mock('./pathfind.js', () => ({ goTo: vi.fn(async () => 'reached'), protectBuiltBlocks: (b, m) => m }))
+vi.mock('./pathfind.js', () => ({ goTo: vi.fn(async () => 'reached'), protectBuiltBlocks: (b, m) => m, avoidPortals: () => {} }))
 vi.mock('mineflayer-pathfinder', () => {
   class GoalFollow { constructor(entity, range) { this.entity = entity; this.range = range } }
   class Movements { constructor() { this.allowSprinting = true } }

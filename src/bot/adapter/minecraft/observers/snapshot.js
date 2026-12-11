@@ -18,7 +18,8 @@ import { CRITICAL_HP, attackRunState, attackInFlightSuffix, lowHpFacts } from '.
 import { setHandles, HANDLE_TTL_MS } from './targeting.js'
 import { getCraftableEntries } from './craftable.js'
 import { craftShortLine } from '../behaviors/craft.js'
-import { getFollowTargetLabel, getFollowStuckInfo } from '../behaviors/follow.js'
+import { getFollowTargetLabel, getFollowStuckInfo, getFollowLostInfo } from '../behaviors/follow.js'
+import { lostOwnerText } from '../behaviors/ownerTrail.js'
 import { nextMilestone, readProgressionState, recipeNote, pickaxeLine, furnaceLine } from './progression.js'
 // 260513-wkd: centralised in_flight line rendering. Helper preserves the
 // em-dash + y=<currentY> channels byte-stable; only the elapsed
@@ -674,7 +675,17 @@ export function composeSnapshot(bot, opts = {}) {
         const age = d && Number.isFinite(d.at) ? Date.now() - d.at : NaN
         if (age >= 0 && age <= OWNER_DEATH_NOTE_MS) died = ` They died ${agoText(age)}${d.text ? ` (${d.text})` : ''}.`
       } catch { /* leave it out */ }
-      lines.push(`owner ${pinUsername}: out of view — position unknown (to reach them call follow; if they are not loaded, ask them to come closer or share coords — do NOT guess a destination)${died}`)
+      // 261212: while follow mode has lost them, say how they left and what
+      // the trail is doing about it (behaviors/ownerTrail.js).
+      let lost = null
+      try {
+        const following = getFollowTargetLabel()
+        if (following && (following === pinUsername || following === owner?.username)) lost = getFollowLostInfo()
+      } catch { lost = null }
+      const lostText = lost ? lostOwnerText(lost) : null
+      lines.push(lostText
+        ? `owner ${pinUsername}: ${lostText}${died}`
+        : `owner ${pinUsername}: out of view — position unknown (to reach them call follow; if they are not loaded, ask them to come closer or share coords — do NOT guess a destination)${died}`)
       if (died) markOwnerDeathShown(bot)
     }
   }

@@ -31,6 +31,7 @@ import { forgeHandshakeEnabled, installForgeHandshake, sampleWorldNames } from '
 import { fabricSyncEnabled, installFabricRegistrySync } from './fabricRegistrySync.js'
 import { markBoot } from '../../bootTiming.js'
 import { sessionActionStats } from '../../brain/actionStats.js'
+import { trackCommandAccess } from './behaviors/ownerTrail.js'
 
 /**
  * Extract human-readable text from mineflayer kick/disconnect reasons,
@@ -632,6 +633,9 @@ export function createBotInstance({
   markBoot('create_bot')
   const bot = createBot(botOpts)
   markBoot('bot_created')
+  // 261212: whether this world lets her /tp (follow's last-resort catch-up).
+  // The command tree arrives during login, before 'spawn'.
+  try { trackCommandAccess(bot) } catch {}
   try { bot.once('login', () => markBoot('login')) } catch {}
   // 261124: split bot_created -> login (1.20.2+ only; older versions have no
   // configuration state, so both stay unstamped). `configuration` = the login
@@ -754,7 +758,7 @@ export function createBotInstance({
       safeStart('startReflex', () => startReflex(bot, config))
       safeStart('startSurvival', () => startSurvival(bot, config))
       safeStart('startGaze', () => startGaze(bot, config))
-      safeStart('startFollow', () => startFollow(bot, config))
+      safeStart('startFollow', () => startFollow(bot, config, { logger }))
       // 260725: a reconnect while the player has the game paused must come
       // back frozen, not quietly resume trailing/evading on the fresh bot.
       safeStart('applyWorldPause', () => applyWorldPause(bot))
@@ -776,7 +780,7 @@ export function createBotInstance({
       safeStart('startAutoArmor(respawn)', () => startAutoArmor(bot, { logger }))
       safeStart('startSurvival(respawn)', () => startSurvival(bot, config))
       safeStart('startGaze(respawn)', () => startGaze(bot, config))
-      safeStart('startFollow(respawn)', () => startFollow(bot, config))
+      safeStart('startFollow(respawn)', () => startFollow(bot, config, { logger }))
       safeStart('applyWorldPause(respawn)', () => applyWorldPause(bot))
     }
   })

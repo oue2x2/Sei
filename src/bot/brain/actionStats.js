@@ -408,6 +408,24 @@ export function createActionStats({ now = () => Date.now(), unansweredMs = UNANS
     /** 261210 (pass 79): a loop ended quiet, so the next idle tick waits (QUIET_LOOP_HOLD_MS). */
     noteQuietHold() { bump('quiet_holds') },
     noteStuck() { bump('stuck') },
+    /**
+     * 261212: the player she follows left her view (follow.js), by how:
+     * 'portal' | 'out_of_range' | 'died' | 'vanished'. Counts only.
+     */
+    noteOwnerLost(kind) {
+      bump('owner_lost')
+      const k = { portal: 'portal', out_of_range: 'far', died: 'died', vanished: 'vanished' }[kind]
+      if (k) bump(`owner_lost_${k}`)
+    },
+    /**
+     * 261212: a catch-up step for that lost player: 'portal', 'walk_last_seen'
+     * / 'walk_spawn' (walk), 'teleport', 'no_way' (nothing she can do), or
+     * 'found' (back in view after a loss).
+     */
+    noteTrailStep(step) {
+      const k = { portal: 'portal', walk_last_seen: 'walk', walk_spawn: 'walk', teleport: 'teleport', no_way: 'no_way', found: 'found' }[step]
+      if (k) bump(`trail_${k}`)
+    },
     noteDeath() { bump('deaths') },
     /**
      * 261111: the Minecraft connection dropped after spawn. `cls` is the

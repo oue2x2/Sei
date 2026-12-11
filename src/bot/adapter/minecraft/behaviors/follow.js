@@ -1,7 +1,9 @@
 import pkg from 'mineflayer-pathfinder'
+import { Vec3 } from 'vec3'
 import { sessionActionStats } from '../../../brain/actionStats.js'
 import { climbOut, escapeUp, pitInfo, MIN_PIT_DEPTH } from './climbOut.js'
-import { goTo, protectBuiltBlocks } from './pathfind.js'
+import { goTo, protectBuiltBlocks, avoidPortals } from './pathfind.js'
+import { PORTAL_BLOCKS, portalAt, classifyLoss, nextStep, DEATH_RECENT_MS, PORTAL_WALK_MS, PORTAL_WAIT_MS, LAST_SEEN_WALK_MS } from './ownerTrail.js'
 const { pathfinder, Movements, goals } = pkg
 
 /**
@@ -16,6 +18,8 @@ export function followMovements(bot) {
   m.allowSprinting = false
   // 261016: the trail tunnels after the player, but not through a build.
   protectBuiltBlocks(bot, m)
+  // 261212: trailing past a portal must not carry her through it.
+  avoidPortals(bot, m)
   return m
 }
 
@@ -71,6 +75,184 @@ function cancelClimb() {
   _climb = null
 }
 
+// 261212 (MC mechanics sweep): a followed player who left her view (portal,
+// fast travel, teleport, death) and the catch-up step running for it. See
+// ownerTrail.js.
+let _lost = null // null | { kind, at, pos, dim, portalName, portalPos, tried, doing }
+let _catchup = null // null | AbortController
+const _trailBots = new WeakSet()
+let _logger = null
+const trailLog = (m) => { try { _logger?.info?.(`[sei/follow] ${m}`) } catch {} }
+
+function cancelCatchup() {
+  if (_catchup) { try { _catchup.abort() } catch {} }
+  _catchup = null
+}
+
+/** The followed player's entity left her entity table: remember how. */
+function onEntityGone(bot, e) {
+  if (_bot !== bot || !_target || _target.kind !== 'player') return
+  if (!e || e.username !== _target.username) return
+  const goneAt = e.position?.clone?.() ?? null
+  const selfAt = bot.entity?.position ?? null
+  let portal = null
+  try { portal = portalAt(bot, goneAt) } catch { portal = null }
+  const death = bot._seiOwnerDeath
+  const diedRecently = !!(death && Number.isFinite(death.at) && Date.now() - death.at <= DEATH_RECENT_MS)
+  _lost = {
+    kind: classifyLoss({ goneAt, selfAt, portal, diedRecently }),
+    at: Date.now(),
+    pos: goneAt,
+    dim: bot.game?.dimension ?? null,
+    portalName: portal?.name ?? null,
+    portalPos: portal?.pos ?? null,
+    tried: {},
+    doing: 'wait',
+  }
+  try { sessionActionStats.noteOwnerLost(_lost.kind) } catch {}
+  trailLog(`lost ${_target.username}: ${_lost.kind}${portal ? ` (${portal.name})` : ''}`)
+}
+
+/**
+ * Follow info for the snapshot while the followed player is out of view:
+ * null when they are in view (or nobody is followed).
+ */
+export function getFollowLostInfo() {
+  if (!_target || _target.kind !== 'player' || !_lost) return null
+  return {
+    kind: _lost.kind,
+    sinceSec: Math.max(0, Math.round((Date.now() - _lost.at) / 1000)),
+    pos: _lost.pos,
+    dim: _lost.dim,
+    portalName: _lost.portalName,
+    doing: _catchup ? (_lost.doing ?? 'wait') : (_lost.doing === 'no_way' ? 'no_way' : 'wait'),
+  }
+}
+
+const sleepMs = (ms, signal) => new Promise((resolve) => {
+  const t = setTimeout(resolve, ms)
+  signal?.addEventListener?.('abort', () => { clearTimeout(t); resolve() }, { once: true })
+})
+
+/** Resolves true once her dimension differs from `from` (or false at the deadline). */
+async function waitDimensionChange(bot, from, ms, signal) {
+  const end = Date.now() + ms
+  while (Date.now() < end && !signal.aborted) {
+    if ((bot.game?.dimension ?? null) !== from) return true
+    await sleepMs(250, signal)
+  }
+  return (bot.game?.dimension ?? null) !== from
+}
+
+function feetInPortal(bot) {
+  const p = bot.entity?.position
+  if (!p) return false
+  for (const dy of [0, 1]) {
+    try { if (PORTAL_BLOCKS.includes(bot.blockAt(p.offset(0, dy, 0))?.name)) return true } catch {}
+  }
+  return false
+}
+
+/** Walk into the portal the player used and wait to be moved. */
+async function walkIntoPortal(bot, portalPos, signal) {
+  const from = bot.game?.dimension ?? null
+  // A portal block has no collision box, so the pathfinder can stand in it.
+  await goTo(bot, portalPos.x, portalPos.y, portalPos.z, 0, PORTAL_WALK_MS, signal, { portals: true })
+  if (signal.aborted) return 'aborted'
+  if ((bot.game?.dimension ?? null) !== from) return 'moved'
+  const center = new Vec3(portalPos.x + 0.5, portalPos.y + 0.5, portalPos.z + 0.5)
+  if (!bot.entity?.position || bot.entity.position.distanceTo(center) > 3.5) return 'cant_reach'
+  // Step in: face the portal cell and walk until the feet are in it.
+  try { bot.pathfinder?.setGoal?.(null) } catch {}
+  const stepEnd = Date.now() + 3000
+  while (Date.now() < stepEnd && !signal.aborted) {
+    if (feetInPortal(bot)) break
+    try { await bot.lookAt(center, true) } catch {}
+    bot.setControlState('forward', true)
+    await sleepMs(150, signal)
+  }
+  bot.setControlState('forward', false)
+  if (signal.aborted) return 'aborted'
+  return (await waitDimensionChange(bot, from, PORTAL_WAIT_MS, signal)) ? 'moved' : 'not_moved'
+}
+
+/** /tp to the followed player (worlds that let her use commands). */
+async function teleportTo(bot, username, signal) {
+  const from = bot.entity?.position?.clone?.()
+  const dim = bot.game?.dimension ?? null
+  let moved = false
+  const onMove = () => { moved = true }
+  bot.once?.('forcedMove', onMove)
+  try { bot.chat(`/tp ${bot.username} ${username}`) } catch { return 'failed' }
+  const end = Date.now() + 4000
+  while (Date.now() < end && !signal.aborted && !moved) {
+    if ((bot.game?.dimension ?? null) !== dim) { moved = true; break }
+    const p = bot.entity?.position
+    if (from && p && p.distanceTo(from) > 4) { moved = true; break }
+    await sleepMs(200, signal)
+  }
+  try { bot.removeListener?.('forcedMove', onMove) } catch {}
+  return moved ? 'moved' : 'not_moved'
+}
+
+/** One catch-up step for a lost followed player (see ownerTrail.js nextStep). */
+function lostTick(bot, me, yielding) {
+  const username = _target.username
+  // Logged off: nothing to chase; the trail resumes when they rejoin.
+  if (!bot.players?.[username]) { _lost = null; cancelCatchup(); return }
+  if (!_lost) _lost = { kind: 'unknown', at: Date.now(), pos: null, dim: bot.game?.dimension ?? null, tried: {}, doing: 'wait' }
+  if (_catchup) { if (yielding) cancelCatchup(); return }
+  if (yielding) return
+  const step = nextStep(_lost, {
+    dim: bot.game?.dimension ?? null,
+    now: Date.now(),
+    canTeleport: bot._seiCanTeleport === true,
+    hasSpawn: !!bot.spawnPoint,
+  })
+  _lost.doing = step
+  if (step === 'wait') return
+  if (step === 'no_way') {
+    if (!_lost.noWayNoted) { _lost.noWayNoted = true; try { sessionActionStats.noteTrailStep('no_way') } catch {} }
+    return
+  }
+  _lost.tried[step] = Date.now()
+  try { sessionActionStats.noteTrailStep(step) } catch {}
+  const ctl = new AbortController()
+  _catchup = ctl
+  const lost = _lost
+  const run = async () => {
+    if (step === 'portal' && lost.portalPos) {
+      const r = await walkIntoPortal(bot, lost.portalPos, ctl.signal)
+      if (r === 'moved' && _lost === lost) {
+        // Through. She stands in the arrival portal; never walk back into it.
+        _lost = { kind: 'arrived', at: Date.now(), pos: null, dim: bot.game?.dimension ?? null, tried: { portal: Date.now() }, doing: 'wait' }
+      }
+      return r
+    }
+    if (step === 'walk_last_seen' && lost.pos) {
+      return goTo(bot, lost.pos.x, lost.pos.y, lost.pos.z, 3, LAST_SEEN_WALK_MS, ctl.signal, { xz: true })
+    }
+    if (step === 'walk_spawn' && bot.spawnPoint) {
+      const sp = bot.spawnPoint
+      return goTo(bot, sp.x, sp.y, sp.z, 3, LAST_SEEN_WALK_MS, ctl.signal, { xz: true })
+    }
+    if (step === 'teleport') return teleportTo(bot, username, ctl.signal)
+    return 'skipped'
+  }
+  trailLog(`catch-up: ${step}`)
+  run()
+    .catch((e) => `error: ${e?.message ?? e}`)
+    .then((r) => trailLog(`catch-up ${step}: ${r}`))
+    .finally(() => {
+      if (_catchup === ctl) _catchup = null
+      try { bot.clearControlStates?.() } catch {}
+      // The walk swapped in goTo's movements; the trail puts its own back.
+      _movementsOwed = true
+      _lastProgressAt = Date.now()
+      _stuck = null
+    })
+}
+
 /** The follow tick is climbing out of a hole right now. */
 export function isFollowClimbing() {
   return _climb != null
@@ -83,6 +265,8 @@ export function setFollowTarget(t) {
   _lastPos = null
   _lastProgressAt = Date.now()
   cancelClimb()
+  cancelCatchup()
+  _lost = null
   _climbFailedAt = 0
   if (t == null) { _target = null; return }
   if (t.kind === 'player' && typeof t.username === 'string') {
@@ -129,8 +313,9 @@ function resolveTargetEntity() {
  * they finish. follow.js itself does not consume the signal — the registry
  * handler owns the long-running lifecycle.
  */
-export function startFollow(bot, config, { keepMovements = false } = {}) {
+export function startFollow(bot, config, { keepMovements = false, logger = null } = {}) {
   _bot = bot
+  if (logger) _logger = logger
   // Resolve the minecraft adapter slice — the caller passes the top-level
   // config, but follow_range lives at config.adapter.minecraft.follow_range.
   // Without this resolution we silently pass `undefined` to GoalFollow and
@@ -155,6 +340,14 @@ export function startFollow(bot, config, { keepMovements = false } = {}) {
   // to recompute paths each tick. We only re-install when the pathfinder is
   // idle and our goal isn't currently set — this yields naturally to any
   // LLM-issued movement action (goTo, dig, etc.) without an explicit pause.
+  if (!_trailBots.has(bot) && typeof bot.on === 'function') {
+    _trailBots.add(bot)
+    bot.on('entityGone', (e) => { try { onEntityGone(bot, e) } catch {} })
+  }
+  // A respawn or a dimension change re-runs startFollow: a catch-up walk
+  // from before it is stale.
+  cancelCatchup()
+
   clearInterval(_interval)
   _interval = setInterval(() => {
     // 260725 play/pause: the body is frozen, so do not re-install the follow
@@ -163,11 +356,26 @@ export function startFollow(bot, config, { keepMovements = false } = {}) {
     // so a long pause never surfaces as a bogus stuck report on resume.
     // A climb out of a hole stops too (261016 review): left running, its
     // staircase kept digging and its scaffold kept jumping through the pause.
-    if (bot._seiPaused) { cancelClimb(); _stuck = null; _lastPos = null; _lastProgressAt = Date.now(); return }
+    if (bot._seiPaused) { cancelClimb(); cancelCatchup(); _stuck = null; _lastPos = null; _lastProgressAt = Date.now(); return }
     if (!_target) { _stuck = null; _lastPos = null; return }
     const ent = resolveTargetEntity()
     const me = bot?.entity
-    if (!ent || !me) return // target or self not loaded — can't assess progress
+    if (!me) return // self not loaded
+    if (!ent) {
+      // 261212: the followed player is out of view: catch up (ownerTrail.js).
+      if (_target.kind === 'player') {
+        const busy = bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat || bot._seiHoldPosition > 0
+        try { lostTick(bot, me, !!busy) } catch {}
+      }
+      return
+    }
+    if (_lost) {
+      // Back in view: the trail takes over again.
+      try { sessionActionStats.noteTrailStep('found') } catch {}
+      trailLog(`${_target.username} back in view after ${Math.round((Date.now() - _lost.at) / 1000)}s`)
+      _lost = null
+      cancelCatchup()
+    }
     // Re-install the follow goal when the pathfinder has gone idle (yields to
     // any LLM-issued movement without an explicit pause). Also yield while a
     // reflex creeper-flee owns the goal (bot._seiReflexActive, Plan 01 mutex):
@@ -273,6 +481,7 @@ export function startFollow(bot, config, { keepMovements = false } = {}) {
  */
 export function pauseFollow() {
   cancelClimb()
+  cancelCatchup()
   clearInterval(_interval)
   _interval = null
   _stuck = null
@@ -281,6 +490,8 @@ export function pauseFollow() {
 
 export function stopFollow() {
   cancelClimb()
+  cancelCatchup()
+  _lost = null
   clearInterval(_interval)
   _interval = null
   _target = null
