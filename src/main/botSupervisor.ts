@@ -63,7 +63,7 @@ import { readPendingPlanFor } from './homeNextStep';
 import { loadConfig as loadUserConfig } from './configStore'; // UserConfig for bot init
 import { paths } from './paths';
 import { createLogRouter, type LogRouter } from './logRouter';
-import { bootPhaseProps, type SummonFailureInfo, type SummonPhase } from './diagnostics';
+import { bootPhaseProps, fabricSyncProps, type SummonFailureInfo, type SummonPhase } from './diagnostics';
 import { goodbyeGame, noteCompanionGoodbye } from './sessionGoodbye';
 import { facesEnabled } from './facepack/facepackDev';
 import { emitFaceCue } from './facepack/faceEvents';
@@ -454,6 +454,18 @@ export interface BotSupervisorOptions {
    * instead of a bot that joins and does nothing.
    */
   emitHardStop: (info: CreditsHardStopEvent, ctx?: CreditWallContext) => void;
+  /**
+   * 261207 (T643a) persona moderation: may this character use Sei cloud?
+   * Consulted next to cloudOverLimit before forking a CLOUD bot; false =
+   * refused (the popup was already raised). Fails open. Wired to
+   * cloud/personaModeration.personaCloudAllowed; optional for tests.
+   */
+  personaAllowed?: (characterId: string) => Promise<boolean>;
+  /**
+   * 261207 (T643a): the proxy refused a live bot's persona (lifecycle error
+   * CLOUD_PERSONA_FLAGGED). Records the verdict and raises the popup.
+   */
+  onPersonaFlagged?: (characterId: string, reason: string | null) => void;
   /**
    * Voice calls (260705): is a voice call currently open for this character?
    * Read on summon-ready so a bot that spawns MID-call (the launch()-from-a-
@@ -992,6 +1004,8 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
       stdoutTail?: string;
       /** 260929: the class this failure was reported as before reclassification. */
       reclassifiedFrom?: string;
+      /** 261203: the bot's Fabric registry sync outcome (lifecycle error). */
+      fabricSync?: unknown;
     }): void;
   }
 
@@ -1016,6 +1030,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
             stderrTail: partial.stderrTail ?? '',
             stdoutTail: partial.stdoutTail ?? '',
             ...(partial.reclassifiedFrom ? { reclassifiedFrom: partial.reclassifiedFrom } : {}),
+            ...(partial.fabricSync !== undefined ? { fabricSync: partial.fabricSync } : {}),
             durationMs: Date.now() - startedAtMs,
             backend: reporter.backend,
             ...(reporter.botName ? { botName: reporter.botName } : {}),
@@ -1144,6 +1159,13 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         opts.emitHardStop({ reason: 'depleted' }, { surface: 'game', trigger: 'summon_gate', game });
         sendStatus({ kind: 'idle', characterId });
         throw new Error('CLOUD_CREDITS_DEPLETED');
+      }
+      // 261207 (T643a): a character whose persona is flagged never plays on
+      // Sei cloud. personaAllowed raised the popup; nothing is forked.
+      if (opts.personaAllowed && !(await opts.personaAllowed(characterId))) {
+        logger.warn('[sei/sup] summon blocked: persona flagged on cloud, not forking the bot');
+        sendStatus({ kind: 'idle', characterId });
+        throw new Error('CLOUD_PERSONA_FLAGGED');
       }
     } else {
       // 260703 hard guard: local (BYOK) mode must NEVER fall back to the cloud
@@ -1804,10 +1826,11 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         clearTimeout(summonTimer);
         // 260926: the success-side boot breakdown (character_summoned).
         try {
-          opts.onSummonReady?.(
-            characterId,
-            bootPhaseProps({ attemptStartMs: startedAtMs, forkAtMs, marks: session.bootMarks ?? {} }),
-          );
+          opts.onSummonReady?.(characterId, {
+            ...bootPhaseProps({ attemptStartMs: startedAtMs, forkAtMs, marks: session.bootMarks ?? {} }),
+            // 261203 (T615): did this join need the Fabric registry sync.
+            ...(game === 'minecraft' ? fabricSyncProps(data.fabricSync) : {}),
+          });
         } catch { /* diagnostics must never break a summon */ }
         // Voice calls (260705): if the player has a call open with this
         // character (it launch()ed into the world mid-call), apply the mode
@@ -1873,6 +1896,7 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
           stderrTail: tails.stderr,
           stdoutTail: tails.stdout,
           ...(reclassifiedFrom ? { reclassifiedFrom } : {}),
+          ...(data.fabricSync !== undefined ? { fabricSync: data.fabricSync } : {}),
         });
         summonReject(new Error(`${data.error}: ${data.message}`));
       }
@@ -1896,6 +1920,16 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
         // posts {type:'stop'}, waits STOP_TIMEOUT_MS, then child.kill(). It
         // no-ops if the bot already exited (session gone). Fire-and-forget.
         void _stop(characterId, STOP_TIMEOUT_MS);
+      }
+      // 261207 (T643a): the proxy refused this bot's persona. The bot latched
+      // and leaves on its own; record the verdict, raise the popup, and drive
+      // the same authoritative drain as the credits path.
+      if (data.type === 'error' && data.error === 'CLOUD_PERSONA_FLAGGED') {
+        logger.warn('[sei/sup] proxy refused the persona mid-session, stopping the bot');
+        try {
+          opts.onPersonaFlagged?.(characterId, typeof data.message === 'string' ? data.message : null);
+        } catch { /* best-effort */ }
+        void _stop(characterId, STOP_TIMEOUT_MS, 'persona_flagged');
       }
       // A 429 arrived MID-SESSION and the bot latched, leaving the world quietly
       // (no in-game chat). 260724: the daily-dollar spend bucket is gone, so
@@ -2623,6 +2657,8 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
             'LAN_NOT_OPEN: refused before fork, no open LAN world was detected at summon time.',
           CLOUD_CREDITS_DEPLETED:
             'CLOUD_CREDITS_DEPLETED: refused before fork, the cloud credit balance is below the playable minimum.',
+          CLOUD_PERSONA_FLAGGED:
+            'CLOUD_PERSONA_FLAGGED: refused before fork, the character persona is flagged for Sei cloud.',
           DAILY_LIMIT_REACHED:
             'DAILY_LIMIT_REACHED: refused before fork, the daily play limit window is still active.',
           PREFERRED_NAME_MISSING:

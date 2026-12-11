@@ -14,7 +14,8 @@
  * specific the reason for looking, the more it deserves the turn.
  *
  *   'user'  the player spoke. Being spoken to and ignored is the one failure
- *           they definitely notice, so it preempts anything and ignores
+ *           they definitely notice, so it preempts anything, including an
+ *           older user turn still running (261204), and ignores
  *           MIN_SPEAK_GAP_MS.
  *   'start' the share just opened, once per session. Below 'user' rather than
  *           equal to it, so a player who says something while the first look
@@ -62,7 +63,7 @@ import { accountSwitchingError, beginSessionStart, trackScopedWrite } from '../p
 import { playSummaryText } from '../chat/playSummary';
 import { readKnowledgeForPrompt } from '../knowledge/knowledgeStore';
 import { companionLanguageFor } from '../companionLanguage';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import * as chatStore from '../chat/chatStore';
 import { classifyUsageLimit, raiseUsageLimitPopup } from '../chat/usageLimit';
 import { reportNextStepNotRun, startPlayerEndNextStep } from '../playerEndNextStep';
@@ -776,8 +777,8 @@ async function harvestClip(s: Session): Promise<string | null> {
 async function readMemoryTail(characterId: string): Promise<string> {
   try {
     const raw = await readFile(path.join(paths.memoryDir(characterId), 'MEMORY.md'), 'utf8');
-    return humanizeMemoryStamps(
-      raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES),
+    return withoutForgetNote(
+      humanizeMemoryStamps(raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES)),
     );
   } catch {
     return '';
@@ -886,7 +887,13 @@ export async function handleTick(tick: BackseatTick): Promise<BackseatTickOutcom
 
   if (s.inflight) {
     const running = s.inflightKind ?? 'idle';
-    if (PRIORITY[tick.kind] <= PRIORITY[running]) {
+    // 261204: a newer player line also takes over from an older one still
+    // being answered. It used to be dropped as "equal priority", unsaved and
+    // unanswered, which is how a sentence the mic split at a pause ("so..."
+    // then "what do I do here") got an answer to its first half only. The
+    // older line is already in the transcript, so the new turn reads both.
+    const newerUserLine = isUser && running === 'user';
+    if (!newerUserLine && PRIORITY[tick.kind] <= PRIORITY[running]) {
       slog(s, `tick ${label} dropped (${running} turn in flight)`);
       return 'dropped';
     }
@@ -1051,7 +1058,7 @@ async function onCreditWall(s: Session, err: unknown, fromUser: boolean): Promis
   if (classifyUsageLimit(err) !== 'depleted') return;
   s.creditWallUntil = Date.now() + CREDIT_WALL_BACKOFF_MS;
   if (s.creditWallReported && !fromUser) return;
-  const reason = await raiseUsageLimitPopup(err, 'backseat');
+  const reason = await raiseUsageLimitPopup(err, 'backseat', s.characterId);
   if (reason !== 'depleted' || s.creditWallReported) return;
   s.creditWallReported = true;
   slog(s, 'credit wall: screen ticks rest, the player can still talk');

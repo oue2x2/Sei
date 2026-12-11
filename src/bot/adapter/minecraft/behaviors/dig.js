@@ -4,7 +4,7 @@ import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
 import { goTo, stopPathfinderDig, dropWalkOpts } from './pathfind.js'
 import { equipBestTool, harvestNote } from './toolSelect.js'
 import { firstLine, truncate } from '../../../brain/errStrings.js'
-import { lowOnAir, surfaceForAir, airLevel } from './air.js'
+import { lowOnAir, surfaceForAir, airLevel, isWaterBlock } from './air.js'
 
 export const DEFAULT_TIMEOUT_MS = 8000
 // Hard ceiling on the derived timeout below. Anything that needs longer than
@@ -255,11 +255,23 @@ export async function digAction(args, bot, config) {
       // stands in it, and walking after it meant pathing into a 1x1 hole
       // with the player at the bottom.
       if (config?.noDropWalk === true) return `dug ${blockName}${harvest ? '' : harvestNote(blockName)}`
+      // 261207 (quality pass 77): an item in water floats up instead of
+      // falling. The scan went on down through the water to the lake bed, so
+      // she swam down after a drop that was rising away from her (12-07
+      // scorecard gather_craft-01: the stone dug under water never reached
+      // the bag). It now stops at water, and a dug cell that filled with
+      // water is walked to as it is.
       try {
         let ly = dropPos.y
-        for (let i = 0; i < 12; i++) {
+        let wetCell = false
+        // (The water may not have flowed in yet: water right above counts.)
+        try {
+          wetCell = isWaterBlock(bot.blockAt?.(new Vec3(dropPos.x, dropPos.y, dropPos.z))) ||
+            isWaterBlock(bot.blockAt?.(new Vec3(dropPos.x, dropPos.y + 1, dropPos.z)))
+        } catch {}
+        for (let i = 0; i < 12 && !wetCell; i++) {
           const below = bot.blockAt?.(new Vec3(dropPos.x, ly - 1, dropPos.z))
-          if (!below || !/^(air|cave_air|void_air|water)$/.test(below.name)) break
+          if (!below || !/^(air|cave_air|void_air)$/.test(below.name) || isWaterBlock(below)) break
           ly--
         }
         // Range 1 is close enough for auto-pickup (the pickup box reaches a

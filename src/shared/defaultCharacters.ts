@@ -20,7 +20,7 @@
  *     pre-0.4 `is_default:true` local copy into the owned/public World shape,
  *     after which cache-on-demand refreshes it from the cloud row like anything
  *     else, and
- *   - the renderer's fresh-onboarding Sui seed (260728 — OnboardingScreen adds
+ *   - the renderer's fresh-onboarding Sui seed (260728 — the onboarding scene adds
  *     Sui to the new user's party via chars:add-to-library), which is why this
  *     module lives in src/shared rather than src/main.
  */

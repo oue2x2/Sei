@@ -60,14 +60,20 @@ import {
   recheckAfterRepairHold,
   sendRepairFailed,
   sendRepairProgress,
+  startUpdaterBackend,
 } from './updater';
 import { applyPendingAtLaunch } from './velopackUpdater';
 import { handOffRepairAtLaunch, initVelopackRepair, scheduleVelopackRepair } from './velopackRepair';
-import { openSafeModeWindow, safeModeWindow } from './safeMode/safeModeWindow';
 import { IpcChannel } from '../shared/ipc';
 import { isSeilinkHostLaunch } from './seilink/host/hostArgs';
+import { deferUntilRendererReady, type DeferredBackend } from './updaterDefer';
 
 markStartup('boot_entry');
+
+// Declared before the top-level await below: start() suspends on the app
+// import, and the ready handler that sets it runs during it (TDZ).
+/** The deferred updater backend's trigger, set on ready (deferUpdaterBackend). */
+let updaterBackend: DeferredBackend | null = null;
 
 // A SeiLink room host launch (main spawns this same binary with --seilink-host to draw the
 // companion's room as wallpaper, seilink/host/) is its own small program: no app name or
@@ -131,7 +137,6 @@ async function start(): Promise<void> {
   // count this launch's updater signals. Exits when a repair is installing.
   initVelopackRepair({ safeMode: boot.mode === 'safe' });
 
-  setSafeWindowGetter(safeModeWindow);
   // A failed start (bootstrap threw, the renderer died or never loaded)
   // starts Sei again in a fresh process; the boot guard then picks normal or
   // safe mode from the count. Safe mode never shares a process with the app
@@ -150,6 +155,7 @@ async function start(): Promise<void> {
     if (!isMainWindowSender(e.sender)) return;
     noteRendererReady();
     flushUpdatePushes();
+    updaterBackend?.rendererReady();
   });
 
   if (boot.mode === 'safe') {
@@ -163,7 +169,8 @@ async function start(): Promise<void> {
   // and gets the same answer. Never throws.
   noteLaunch(app.getPath('userData'), app.getVersion());
   // The updater goes first on ready; the app's own ready handler (registered
-  // by the import below) runs after it.
+  // by the import below) runs after it. Its backend (electron-updater's module
+  // graph) loads once the window is up instead (deferUpdaterBackend, T614).
   void app.whenReady().then(() => {
     markStartup('ready');
     try {
@@ -172,12 +179,14 @@ async function start(): Promise<void> {
         channelReady: profileScopeReady,
         holdPushes: true,
         startupNotices: false,
+        deferBackend: true,
       });
     } catch (err) {
       log(`updater init failed (${(err as Error)?.name ?? 'Error'})`);
     }
     scheduleRepair();
     markStartup('updater_started');
+    deferUpdaterBackend();
   });
   markStartup('app_import_start');
   try {
@@ -226,6 +235,29 @@ function recordFailedStartsForCrashAnalytics(unfinished: { at: number; appVersio
   });
 }
 
+/**
+ * 261203 (T614, launch speed): electron-updater's module graph (~160 files)
+ * used to load synchronously on ready, in front of the app's ready handler
+ * and so in front of the main window: ~1.0 s p50 / 3.2 s p90 between `ready`
+ * and `updater_started` on Windows 0.7.1, ~75 ms on Linux. It now loads a
+ * short while after the main window's renderer has mounted, or on a fallback
+ * timer (updaterDefer.ts). The startup check (it already waited for the
+ * profile scope) goes with it. A manual check or the channel toggle before
+ * then loads the backend on demand (updater.ts ensureAutoUpdater).
+ */
+function deferUpdaterBackend(): void {
+  updaterBackend = deferUntilRendererReady((why) => {
+    markStartup('updater_deferred_start');
+    try {
+      startUpdaterBackend();
+    } catch (err) {
+      log(`updater backend failed to start (${(err as Error)?.name ?? 'Error'})`);
+    }
+    markStartup('updater_deferred_done');
+    log(`updater backend started (${why})`);
+  });
+}
+
 /** The self-repair reports through the updater's own pushes (progress, ready, error). */
 function scheduleRepair(): void {
   try {
@@ -243,6 +275,13 @@ function scheduleRepair(): void {
 function startSafeMode(reason: SafeModeReason): void {
   log(`safe mode (${reason})`);
   app.on('window-all-closed', () => app.quit());
+  // 261204 (T623): the safe-mode screen (safeMode/, page copy in five
+  // languages) is only ever needed here, so it loads here instead of in the
+  // entry's static graph, which every normal launch evaluates before
+  // boot_entry. Started now so it loads while Electron gets ready; a failed
+  // load still leaves the updater running below.
+  const safeModeScreen = import('./safeMode/safeModeWindow');
+  safeModeScreen.catch(() => {});
   void app.whenReady().then(async () => {
     // Windows Velopack: a staged update that never got applied is applied
     // now instead, exactly as a normal start would.
@@ -259,6 +298,9 @@ function startSafeMode(reason: SafeModeReason): void {
     }
     scheduleRepair();
     try {
+      const { openSafeModeWindow, safeModeWindow } = await safeModeScreen;
+      // The updater talks to the safe-mode screen once it is up (bootContext updaterWindow).
+      setSafeWindowGetter(safeModeWindow);
       await openSafeModeWindow(reason);
     } catch (err) {
       log(`safe-mode window failed (${(err as Error)?.name ?? 'Error'})`);

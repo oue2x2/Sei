@@ -21,12 +21,23 @@ import { getCharacter, patchCharacter } from '../characterStore';
 import { CHAT_TIMEOUT_MS } from './sdk';
 // The multi-provider LLM layer (china-compat W1). Anthropic (cloud-proxy and
 // local BYOK) rides the exact old SDK path inside it, streaming included.
-import { buildLlmProvider } from '../llm';
+import { activeLlmVision, buildLlmProvider } from '../llm';
+import {
+  attachCapability,
+  attachmentBlocks,
+  attachmentNote,
+  normalizeUploads,
+  refOf,
+  type ChatAttachmentUpload,
+} from '../../shared/chatAttachments';
 import { classifyUsageLimit, raiseUsageLimitPopup } from './usageLimit';
+import { personaCloudAllowed } from '../cloud/personaModeration';
+import type { PersonaSurface } from '../../shared/personaModeration';
 import {
   buildSystemBlocks,
   markLastMessageCached,
   appendUncachedTail,
+  appendUncachedBlocks,
   clockTailNote,
   chatSurfaceTools,
   SELF_LAUNCH_GAMES,
@@ -35,7 +46,7 @@ import { isWebTool, webToolsFor, splitTextAroundServerSearch, replyTextOf, merge
 import { getChatWebSession, resolveWebSearchSettings } from '../llm/webSearchSettings';
 import type { LlmCallParams, LlmMessage, LlmProvider, LlmResult, LlmToolDef } from '../llm/types';
 import type { UserConfig } from '../../shared/characterSchema';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, memoryEntries, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import { isSilenceFiller } from '../../bot/brain/silenceFiller.js';
 import { normalizeNextStep, nextStepMemoryLine, normalizePlayerLine, parsePlanGameField, PLAN_GAMES } from '../../bot/brain/nextStep.js';
 import { callGreetingNote, voiceIdleNote } from '../../bot/brain/promptLibrary.js';
@@ -169,6 +180,23 @@ const MAX_HOPS = 6;
  * on purpose: their results change what the reply should say.
  */
 export const NO_FOLLOW_UP_TOOLS: ReadonlySet<string> = new Set(['remember']);
+
+/**
+ * sei#62: what a web tool call looked up, for ChatMessage.lookup: the query of
+ * a search(), or the page of a visit() (a result letter resolved to its URL
+ * through the session, since "a" means nothing in a later turn).
+ */
+export function lookupLabel(
+  name: string,
+  input: Record<string, unknown>,
+  ws: { refs?: Map<string, { url?: string }> },
+): string {
+  if (name === 'search') return String(input.query ?? '').trim().slice(0, 200);
+  const ref = String(input.ref ?? '').trim();
+  const label = ref.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  const resolved = ws.refs?.get(label)?.url;
+  return (resolved ?? ref).slice(0, 200);
+}
 
 /**
  * 261130 (T595): did a launch() go ahead into exactly the world state the
@@ -414,15 +442,19 @@ async function appendTurnRow(characterId: string, msg: ChatMessage): Promise<voi
   await chatStore.appendMessage(characterId, msg);
 }
 
-async function readMemoryTail(characterId: string): Promise<string> {
+async function readMemoryTail(characterId: string): Promise<{ text: string; savedAt: Array<{ at: number; text: string }> }> {
   try {
     const raw = await readFile(path.join(paths.memoryDir(characterId), 'MEMORY.md'), 'utf8');
+    const tail = raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES);
     // Stamps render local-time for the model (the file stays UTC ISO on disk):
     // the prompt clock is local, and ISO-vs-local is how "two weeks ago" got
-    // misread as "a few days ago". See humanizeMemoryStamps.
-    return humanizeMemoryStamps(raw.length <= MEMORY_BUDGET_BYTES ? raw : raw.slice(-MEMORY_BUDGET_BYTES));
+    // misread as "a few days ago". See humanizeMemoryStamps. `savedAt` (the raw
+    // stamps and the entry text) marks the transcript where a note was saved,
+    // quoting it (toMessages).
+    // withoutForgetNote: chat offers no forget() (pass 72).
+    return { text: withoutForgetNote(humanizeMemoryStamps(tail)), savedAt: memoryEntries(tail) };
   } catch {
-    return '';
+    return { text: '', savedAt: [] };
   }
 }
 
@@ -790,15 +822,31 @@ async function prepareChatTurn(
     voicePeers?: string[];
     /** Cap the transcript to the last N rows (voice calls, see VOICE_RECENT_CAP). */
     recentCap?: number;
+    /**
+     * 261207 (T643a) persona moderation: which surface this turn is for, and
+     * whether a refusal shows the popup (false for a turn the player did not
+     * start). Default: 'call' on a call, else 'chat', with the popup.
+     */
+    persona?: { surface: PersonaSurface; notify: boolean };
   },
 ) {
   const character = await getCharacter(characterId);
   if (!character) return null;
+  // 261207 (T643a): the backstop for every chat-family turn (text, call
+  // lines, greetings, first meeting, WorldLink lines). A flagged persona on
+  // Sei cloud never gets a turn; the IPC entry points refuse earlier.
+  if (
+    !(await personaCloudAllowed(character, opts.persona?.surface ?? (opts.voiceCall ? 'call' : 'chat'), {
+      notify: opts.persona?.notify ?? true,
+    }))
+  ) {
+    return null;
+  }
   const config = await loadConfig();
   // Watermark-based context (260702): every not-yet-summarized message verbatim
   // (50-99 between folds) + the rolling summary. Pure read — the batch fold runs
   // in the background AFTER the reply (see foldIfDue).
-  const [{ summary, history, base }, memory, knowledge] = await Promise.all([
+  const [{ summary, history, base }, { text: memory, savedAt: memorySavedAt }, knowledge] = await Promise.all([
     readChatContext(characterId),
     readMemoryTail(characterId),
     readKnowledgeForPrompt(characterId).catch(() => ''),
@@ -864,7 +912,7 @@ async function prepareChatTurn(
   const windowed = opts.recentCap
     ? history.slice(voiceWindowStart(history, base ?? 0, opts.recentCap, VOICE_WINDOW_STEP))
     : history;
-  const messages = toMessages(windowed);
+  const messages = toMessages(windowed, { memorySavedAt });
   // Voice calls append this after markLastMessageCached (appendUncachedTail).
   const clockNote = opts.voiceCall === true ? clockTailNote() : '';
   return { character, config, system, messages, punctuation, clockNote, facePalette, room };
@@ -929,7 +977,15 @@ async function persistReplies(
   characterId: string,
   replyText: string,
   punctuation: 'casual' | 'deliberate' = 'casual',
-  opts?: { voice?: boolean; rememberCalled?: boolean; truncated?: boolean; local?: boolean; desktop?: boolean },
+  opts?: {
+    voice?: boolean;
+    rememberCalled?: boolean;
+    truncated?: boolean;
+    local?: boolean;
+    desktop?: boolean;
+    /** sei#62: the web lookup whose results this reply was written from (first row only). */
+    lookup?: ChatMessage['lookup'];
+  },
 ): Promise<ChatMessage[]> {
   const now = Date.now();
   // Loop/cut-off guard first (tidyReply): repeated sentences and a max_tokens
@@ -976,6 +1032,7 @@ async function persistReplies(
     ...(opts?.voice ? { voice: true } : {}),
     // A WorldLink desktop bubble → hidden in the chat UI too (see ChatMessage.desktop).
     ...(opts?.desktop ? { desktop: true } : {}),
+    ...(opts?.lookup && i === 0 ? { lookup: opts.lookup } : {}),
   }));
   // Face cues go out BEFORE the replies return, so the renderer holds them
   // when the bubble is shown or its clip starts. No-op with the flag off.
@@ -1000,6 +1057,8 @@ async function sendChatMessageImpl(
      * (the call's) but gains `typed`, so the chat still shows it. The reply is
      * spoken and stays hidden. */
     typed?: boolean;
+    /** T630: composer attachments. Typed chat only: dropped on a call. */
+    attachments?: ChatAttachmentUpload[];
   },
   deps: ChatDeps,
 ): Promise<ChatSendResult> {
@@ -1016,12 +1075,21 @@ async function sendChatMessageImpl(
     if (!character) throw new Error('Character not found');
     const config = await loadConfig();
 
+    // T630: attachments ride typed chat only (a call turn is spoken and has
+    // no composer tray). Re-validated here; only the reference is persisted.
+    const uploads = args.voiceCall === true ? [] : normalizeUploads(args.attachments);
+    const attachmentRefs = uploads.map(refOf);
+    // An attachments-only message whose files all failed main's checks has
+    // nothing left to say; never persist an empty row.
+    if (!args.text && uploads.length === 0) throw new Error('Nothing to send');
+
     const userMsg: ChatMessage = {
       id: randomUUID(),
       role: 'user',
       text: args.text,
       ts: Date.now(),
       ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+      ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
       // Sent during a live call → a call row (the reply is spoken). Hidden in
       // the chat UI when it was a transcribed utterance; a TYPED line stays
       // visible (261124: it is not a caption, and hiding it made the
@@ -1045,10 +1113,12 @@ async function sendChatMessageImpl(
       // framing (deliverSeiChat) from the "Sei chat / NOT in the game" wrapper
       // to in-game voice delivery.
       const voice = args.voiceCall === true;
+      // T630: the live game takes text only; attachments become their note.
+      const routedText = [args.text.trim(), attachmentNote(attachmentRefs)].filter(Boolean).join(' ');
       if (
         deps.routeToBot(args.characterId, {
           from,
-          text: args.text,
+          text: routedText,
           voice,
           ...(voice && args.interrupted ? { interrupted: args.interrupted } : {}),
         })
@@ -1131,6 +1201,29 @@ async function sendChatMessageImpl(
     appendUncachedTail(messages, roomChangeTurnNote(args.characterId, prep.room), editorNote, prep.clockNote);
     mark?.('prompt_built_ms');
     const llm = await llmReady;
+    // T630: this turn's attachments, after the cache breakpoint. Capability is
+    // main's own reading, from the same source Backseat and Draw! gate on
+    // (activeLlmVision); a kind the model cannot take is named instead.
+    if (uploads.length) {
+      const vision = await activeLlmVision();
+      const cap = attachCapability({ vision, provider: llm.backend === 'cloud-proxy' ? null : llm.kind });
+      appendUncachedBlocks(messages, attachmentBlocks(uploads, cap));
+      // Shape only: how many, which kinds, which model family; never names or contents.
+      const kinds = [...new Set(uploads.map((u) => u.kind))].sort().join(',');
+      const unread = uploads.filter((u) => (u.kind === 'image' && !cap.images) || (u.kind === 'pdf' && !cap.pdf)).length;
+      void loadAnalytics()
+        .then(({ capture }) =>
+          capture('chat_attachment_sent', {
+            character_id: args.characterId,
+            count: uploads.length,
+            kinds,
+            model_family: llm.backend === 'cloud-proxy' ? 'cloud' : llm.kind,
+            unread,
+            dropped: (args.attachments?.length ?? 0) - uploads.length,
+          }),
+        )
+        .catch(() => {});
+    }
     if (editorNote && args.voiceCall === true) await appendCallPicture(args.characterId, prep.room, llm, messages);
 
     // Voice calls (260706): STREAM the reply so TTS can start on sentence 1 while
@@ -1178,6 +1271,23 @@ async function sendChatMessageImpl(
     let replyTimingSent = false;
     /** 261125: the turn's first streamed reply token was stamped (reply_latency chat phase). */
     let sawFirstToken = false;
+    /**
+     * sei#62: web lookups whose results came back since the last line went
+     * out. The next companion line carries them (ChatMessage.lookup), so in
+     * later turns toMessages shows the results arriving before it, and a
+     * "let me check" with no lookup behind it reads differently in history.
+     */
+    const pendingLookup = { queries: [] as string[], pages: [] as string[] };
+    const takeLookup = (): ChatMessage['lookup'] | undefined => {
+      if (!pendingLookup.queries.length && !pendingLookup.pages.length) return undefined;
+      const l = {
+        queries: [...pendingLookup.queries],
+        ...(pendingLookup.pages.length ? { pages: [...pendingLookup.pages] } : {}),
+      };
+      pendingLookup.queries.length = 0;
+      pendingLookup.pages.length = 0;
+      return l;
+    };
     /** `moreAfter`: text of this same reply is ALREADY known to follow. */
     const emitStreamedBubble = async (raw: string, moreAfter: boolean): Promise<void> => {
       // The silence-filler and peer-impersonation drops stay VOICE-scoped
@@ -1193,6 +1303,7 @@ async function sendChatMessageImpl(
         .filter((p) => p.text && !(isVoice && (isSilenceFiller(p.text) || isNoteLeak(p.text, false))));
       for (let i = 0; i < parts.length; i++) {
         const b = parts[i].text;
+        const lookup = takeLookup();
         const msg: ChatMessage = {
           id: randomUUID(),
           role: 'companion',
@@ -1201,6 +1312,7 @@ async function sendChatMessageImpl(
           // Spoken on a live call → hidden in the chat UI, even when it
           // answers a line the player typed on the call.
           ...(args.voiceCall === true ? { voice: true } : {}),
+          ...(lookup ? { lookup } : {}),
         };
         streamedReplies.push(msg);
         await appendTurnRow(args.characterId, msg);
@@ -1312,6 +1424,8 @@ async function sendChatMessageImpl(
             }
           }
         : undefined;
+      // sei#62: the follow-up request that carries the tool results.
+      if (hop > 0) console.log(`[sei/chat] continuation char=${args.characterId.slice(0, 8)} hop=${hop} sending tool results`);
       // #9 — abortable: a follow-up send aborts this signal.
       const res = await llm.call({
         maxTokens: replyMaxTokens(tools),
@@ -1356,7 +1470,9 @@ async function sendChatMessageImpl(
       console.log(
         `[sei/chat] turn char=${args.characterId.slice(0, 8)} hop=${hop} voice=${isVoice} ` +
           `${Date.now() - t0}ms in=${u?.input_tokens ?? '?'} out=${u?.output_tokens ?? '?'} ` +
-          `cacheRead=${u?.cache_read_input_tokens ?? 0} cacheWrite=${u?.cache_creation_input_tokens ?? 0}`,
+          `cacheRead=${u?.cache_read_input_tokens ?? 0} cacheWrite=${u?.cache_creation_input_tokens ?? 0} ` +
+          // sei#62: stage and outcome of the tool round trip, never content.
+          `tools=${tools.length} tool_uses=${res.content.filter((b) => b.type === 'tool_use').length} stop=${res.stopReason ?? '?'}`,
       );
       // 260909: a server-side web search that ran long stops with pause_turn.
       // Push the assistant content back verbatim and call again to finish.
@@ -1378,6 +1494,17 @@ async function sendChatMessageImpl(
         if (split.searched && !isStreaming && typeof deps.emitReply === 'function') {
           if (split.before) await emitStreamedBubble(split.before, split.after.length > 0);
           replyText = split.after;
+        }
+      }
+      // sei#62: a server-side web_search (Anthropic sessions) is a real lookup
+      // too; its queries mark the line written after it, the same as a client
+      // search(). Typed path only: on a call the answer was already streamed
+      // out before the search blocks were known.
+      if (!isStreaming) {
+        for (const b of res.content as Array<{ type: string; name?: string; input?: unknown }>) {
+          if (b.type !== 'server_tool_use' || b.name !== 'web_search') continue;
+          const q = String((b.input as { query?: unknown } | null)?.query ?? '').trim().slice(0, 200);
+          if (q && !pendingLookup.queries.includes(q)) pendingLookup.queries.push(q);
         }
       }
 
@@ -1425,6 +1552,9 @@ async function sendChatMessageImpl(
       /** 261104 SeiLink: look() pictures for a provider that takes them beside the tool_results. */
       const lookImages: RoomImage[] = [];
       let lookImageSent = false;
+      /** sei#62 diagnostics: web tools this hop that returned results, and that errored or threw. */
+      let webOk = 0;
+      let webFailed = 0;
       for (const toolUse of toolUses) {
         let note: string;
         if (toolUse.name === LOOK_TOOL_NAME) {
@@ -1528,10 +1658,17 @@ async function sendChatMessageImpl(
           // tell the player honestly instead of inventing an answer.
           try {
             const ws = await webSessionFor();
-            const r = await ws.runTool(toolUse.name, (toolUse.input ?? {}) as Record<string, unknown>, { signal: ctrl.signal });
+            const input = (toolUse.input ?? {}) as Record<string, unknown>;
+            const r = await ws.runTool(toolUse.name, input, { signal: ctrl.signal });
             note = r.content;
             if (r.is_error) toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note, is_error: true });
-            else toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note });
+            else {
+              toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note });
+              const what = lookupLabel(toolUse.name, input, ws);
+              if (what) (toolUse.name === 'search' ? pendingLookup.queries : pendingLookup.pages).push(what);
+            }
+            if (r.is_error) webFailed++;
+            else webOk++;
             console.log(
               `[sei/chat] ${toolUse.name} char=${args.characterId.slice(0, 8)} ${r.is_error ? 'error' : `${note.length} chars`}` +
                 (ws.lastProvider ? ` via ${ws.lastProvider}` : ''),
@@ -1539,6 +1676,7 @@ async function sendChatMessageImpl(
             continue;
           } catch (err) {
             if (ctrl.signal.aborted) throw err;
+            webFailed++;
             console.warn(`[sei/chat] ${toolUse.name} failed: ${(err as Error).message}`);
             note = `${toolUse.name} failed. Tell the player you could not look it up right now.`;
           }
@@ -1550,6 +1688,11 @@ async function sendChatMessageImpl(
         toolResults.push({ type: 'tool_result', tool_use_id: toolUse.id, content: note });
       }
       messages.push({ role: 'user', content: lookResultContent(toolResults, lookImages) });
+      if (webOk || webFailed) {
+        console.log(
+          `[sei/chat] web tools char=${args.characterId.slice(0, 8)} hop=${hop} ok=${webOk} failed=${webFailed}`,
+        );
+      }
 
       // Double-goodbye guard (260706): the quit/end_call tool notes tell the model
       // to "say goodbye if you have not already". If it ALREADY spoke this turn,
@@ -1617,6 +1760,7 @@ async function sendChatMessageImpl(
             truncated,
             local: llm.backend === 'local',
             rememberCalled: replyRememberCalled,
+            lookup: takeLookup(),
           })
         : [];
 
@@ -1654,7 +1798,7 @@ async function sendChatMessageImpl(
   } catch (err) {
     // Usage limit (260730): a 402/429 from the proxy raises the HardStopModal
     // instead of hiding behind the generic "sorry" fallback.
-    void raiseUsageLimitPopup(err, args.voiceCall === true ? 'voice' : 'chat');
+    void raiseUsageLimitPopup(err, args.voiceCall === true ? 'voice' : 'chat', args.characterId);
     // Interrupt/supersede surfaces as a typed sentinel so the renderer can tell
     // it apart from a real failure (and NOT show the "sorry" fallback).
     if (isAbortError(err) || ctrl.signal.aborted || superseded()) {
@@ -1928,7 +2072,7 @@ async function sendVoiceGreetingTurnImpl(
     // Superseded by a real message (or a real failure) — the greeting is
     // best-effort either way; the call works without it.
     if (!isAbortError(err)) {
-      void raiseUsageLimitPopup(err, 'voice');
+      void raiseUsageLimitPopup(err, 'voice', characterId);
       console.warn(`[sei] voice greeting turn failed: ${(err as Error).message}`);
     }
     return [];
@@ -2082,7 +2226,7 @@ async function sendCompanionVoiceTurnImpl(
   } catch (err) {
     if (!isAbortError(err)) {
       // Usage limit (260730): raise the popup; useVoiceStore hangs up on it.
-      void raiseUsageLimitPopup(err, 'voice');
+      void raiseUsageLimitPopup(err, 'voice', characterId);
       console.warn(`[sei] companion voice turn failed: ${(err as Error).message}`);
     }
     return [];
@@ -2194,7 +2338,7 @@ async function sendVoiceIdleTurnImpl(
     return { messages: spoken, ...(endCall ? { endCall: true } : {}) };
   } catch (err) {
     if (!isAbortError(err)) {
-      void raiseUsageLimitPopup(err, 'voice');
+      void raiseUsageLimitPopup(err, 'voice', characterId);
       console.warn(`[sei] voice idle turn failed: ${(err as Error).message}`);
     }
     return { messages: [] };
@@ -2418,7 +2562,16 @@ export const DESKTOP_LINE_NOTES = {
  * she has no room right now (a game surface), or when she stays silent.
  */
 /** Why a desktop line came back null (analytics, seilink_poke / idle counts). */
-export type DesktopLineSkip = 'busy' | 'no_room' | 'silence' | 'aborted' | 'error' | 'rate_limited' | 'depleted';
+export type DesktopLineSkip =
+  | 'busy'
+  | 'no_room'
+  | 'silence'
+  | 'aborted'
+  | 'error'
+  | 'rate_limited'
+  | 'depleted'
+  /** 261207 (T643a): her persona is flagged for Sei cloud (no cloud line). */
+  | 'persona_flagged';
 
 async function sendDesktopLineTurnImpl(
   characterId: string,
@@ -2439,10 +2592,23 @@ async function sendDesktopLineTurnImpl(
     return null;
   };
   if (inflight.has(characterId)) return skip('busy');
+  // 261207 (T643a): a flagged persona gets no cloud line. A poke is the
+  // player's, so it shows the popup; an idle or room-reaction line does not.
+  // Checked here (the verdict is stored, so this is a file-backed lookup)
+  // so the skip reads persona_flagged, not no_room.
+  if (!(await personaCloudAllowed(characterId, 'worldlink', { notify: kind === 'poke' }))) {
+    return skip('persona_flagged');
+  }
   const ctrl = new AbortController();
   inflight.set(characterId, ctrl);
   try {
-    const prep = await prepareChatTurn(characterId, { openWorldDetected: false, inGame: false, recentCap: VOICE_RECENT_CAP });
+    const prep = await prepareChatTurn(characterId, {
+      openWorldDetected: false,
+      inGame: false,
+      recentCap: VOICE_RECENT_CAP,
+      // Already checked above; the backstop stays quiet.
+      persona: { surface: 'worldlink', notify: false },
+    });
     if (!prep || !prep.room) return skip('no_room');
     const { system, messages } = prep;
     markLastMessageCached(messages);

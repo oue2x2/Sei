@@ -1,7 +1,7 @@
 /**
  * Source-contract tests for OnboardApp's W6 local-mode onboarding
  * (260817, china-compat). Repo convention (no @testing-library/react):
- * grep-style checks over the source, mirroring AuthChoiceScreen.test.tsx.
+ * grep-style checks over the source.
  *
  * Invariants under test:
  *   1. CLOUD PATH UNTOUCHED — runCloudSetup still saves the cloud config,

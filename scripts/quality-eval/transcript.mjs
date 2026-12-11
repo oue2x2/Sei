@@ -217,7 +217,7 @@ export function renderTimeline(sess) {
       case 'player': out.push(`${ts} ${playerName}: ${e.text}`); break
       case 'line': {
         const it = sess.items.find((i) => i.id === e.id)
-        out.push(`${ts} [${e.id}] ${companion} says: ${e.text}${it?.undelivered ? '   (this line never appeared in chat)' : ''}${it?.auto ? '   (sent by the bot code, not her say tool)' : ''}`)
+        out.push(`${ts} [${e.id}] ${companion} says: ${e.text}${it?.undelivered ? '   (this line never appeared in chat)' : ''}${it?.auto ? '   (sent by the bot code, not the say tool)' : ''}`)
         break
       }
       case 'chat_out': if (!e.folded) out.push(`${ts} ${companion} chat (not from say): ${e.text}`); break
@@ -226,7 +226,7 @@ export function renderTimeline(sess) {
       case 'silence': out.push(`${ts} [${e.id}] SILENCE: ${e.text}`); break
       case 'private': out.push(`${ts}   (${companion} private note, player cannot see: ${e.text})`); break
       case 'snapshot': out.push(`${ts}   (${companion}'s sensors: ${e.text})`); break
-      case 'sensed': out.push(`${ts}   (what ${companion}'s sensors showed her as she spoke: ${e.text})`); break
+      case 'sensed': out.push(`${ts}   (what ${companion}'s sensors showed when ${companion} spoke: ${e.text})`); break
       case 'world': out.push(`${ts}   (world: ${e.text})`); break
       case 'event': out.push(`${ts}   (event: ${e.text})`); break
       default: break

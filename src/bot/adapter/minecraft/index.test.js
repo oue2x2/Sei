@@ -140,6 +140,48 @@ describe('adapter.eventAddendum reads the weapon state when the turn is written'
   })
 })
 
+// 261204 (quality pass 74, reworked): at critical health the hit and defend
+// texts state her real state (health, who holds the weapon, what food can do)
+// and send her to fight what is on her or the player, at the player's side.
+describe('adapter.eventAddendum reads her health when the turn is written', () => {
+  it('a hit and a threat on the player at 5 hp state who holds the weapon and keep her with the player', async () => {
+    const alex = { id: 2, username: 'Alex', type: 'player', position: { x: 1, y: 64, z: 0 }, heldItem: null }
+    const bot = {
+      chat: vi.fn(), username: 'sei', health: 5, food: 20,
+      entity: { position: { x: 0, y: 64, z: 0 } },
+      players: { Alex: { username: 'Alex', entity: alex } }, _seiOwnerNames: ['alex'],
+      inventory: { items: () => [{ name: 'stone_sword', count: 1 }, { name: 'bread', count: 3 }] },
+    }
+    const adapter = createMinecraftAdapter({ bot, config: { adapter: { minecraft: {} } } })
+    const hit = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'hostile_mob' })
+    expect(hit).toContain('you are at 5 health, two hits from dying.')
+    expect(hit).toContain('You hold the stone_sword and Alex is holding nothing, so the fighting is yours to do.')
+    expect(hit).toContain('Fight it with attackEntity while it is on you or on Alex')
+    expect(hit).toContain('Your food bar is full, so eating does nothing right now')
+    expect(hit).not.toContain('will not swing')
+    expect(hit).not.toContain('your reflexes swing back')
+    expect(hit).not.toMatch(/\{\w+\}/)
+    const threat = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'defend', threat: true, count: 2, ownerLabel: 'Alex', distance: 6, ownerDistance: 3, ownerHp: 14 })
+    expect(threat).toContain('You are at 5 health yourself')
+    expect(threat).toContain('They are at 14 hp.')
+    expect(threat).toContain("Stay at Alex's side")
+    expect(threat).toContain('so the fighting is yours to do')
+    expect(threat).not.toMatch(/\{\w+\}/)
+    const held = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'defend', ownerLabel: 'Alex', distance: 4, engaged: true })
+    expect(held).toContain('attackEntity fights a mob on Alex or on you at any health')
+    expect(held).not.toMatch(/\{\w+\}/)
+    // A hungry bar with food in the bag: she eats by herself.
+    bot.food = 15
+    expect(adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'hostile_mob' })).toContain('Your food bar is at 15/20 and you carry bread')
+    // The player holding a sword: no "yours to do".
+    alex.heldItem = { name: 'iron_sword' }
+    const both = adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'hostile_mob' })
+    expect(both).toContain('You hold the stone_sword and Alex is holding iron_sword.')
+    bot.health = 15
+    expect(adapter.eventAddendum('sei:attacked', { attackerLabel: 'zombie', attackerKind: 'hostile_mob' })).toContain('your reflexes swing back')
+  })
+})
+
 // 261128 (quality pass 68): shelter reports its stage on the in_flight line.
 describe('progressActions', () => {
   it('build, gather, shelter and a cuboid dig report progress', () => {

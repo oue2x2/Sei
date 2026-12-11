@@ -13,23 +13,10 @@
 import { surfaceErrorClass } from '../surfaceErrorClass';
 import { loadAnalytics } from '../lazyAnalytics';
 
-/** Which synthesis path the failed line was on. */
-export type TtsProvider =
-  /** Sei's cloud voices through the proxy (api.sei.gg/tts/speech). */
-  | 'sei_cloud'
-  /** "Sei voices" on the ChatGPT plan (proxy, on-device fallback). */
-  | 'sei_voices'
-  /** ElevenLabs direct with the user's (or the dev) key. */
-  | 'elevenlabs_key'
-  /** Fish Audio as the local engine (user's key). */
-  | 'fish'
-  /** Fish Audio picked on a cloud account. */
-  | 'fish_cloud'
-  /** On-device voice packs (Fast / Kokoro). */
-  | 'local'
-  /** BYOK on the ElevenLabs engine with no key and no local pack. */
-  | 'unconfigured'
-  | 'unknown';
+// TtsProvider lives in shared/ttsEngine (the renderer names it too, for
+// read-aloud's chat_broadcast_spoken).
+import type { TtsProvider } from '../../shared/ttsEngine';
+export type { TtsProvider };
 
 /**
  * pre_audio: the request failed before the first audio byte (stream path).

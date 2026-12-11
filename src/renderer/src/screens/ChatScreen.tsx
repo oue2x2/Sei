@@ -65,7 +65,22 @@ import {
   SendIcon,
   CopyIcon,
   ReplyIcon,
+  PaperclipIcon,
+  SpeakerIcon,
+  SpeakerOffIcon,
+  FileIcon,
 } from '../components/icons';
+import { chatBroadcast } from '../lib/voice/chatBroadcastSpeaker';
+import { readAloudActive } from '../lib/voice/chatBroadcast';
+import { prepareAttachments, rejectReasonOrder, type AttachSource } from '../lib/chatAttachmentsClient';
+import {
+  CHAT_ATTACH_MAX_COUNT,
+  TEXT_DOC_EXTENSIONS,
+  attachCapability,
+  type AttachRejectReason,
+  type ChatAttachmentRef,
+  type ChatAttachmentUpload,
+} from '@shared/chatAttachments';
 import { IdTag } from '../components/IdTag';
 import { CHAT_TEXT_MAX, chatRowHidden, type ChatMessage, type ChatReplyRef, type UserProfile } from '@shared/ipc';
 import type { Character } from '@shared/characterSchema';
@@ -204,6 +219,89 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // T630 (issue #60): "Read replies aloud". Off by default, a sticky app
+  // setting (UserConfig.chat_read_aloud). The broadcast speaks only the chat
+  // that is open, so this screen owns its target; leaving or switching stops
+  // playback, and so does a call starting (the call speaks for itself).
+  const readAloudSaved = useUiStore((s) => s.chatReadAloud);
+  const readAloudNotice = useUiStore((s) => s.chatReadAloudNotice);
+  // 261207: never Sei's cloud voices (no TTS metering yet). Main answers
+  // whether this companion's route costs Sei nothing (own key, on-device);
+  // where it does not, the toggle is hidden and a saved "on" stays inert.
+  // Asked again on companion / voice change and when the window regains
+  // focus (a backend or key change happens on other screens). Main also
+  // refuses a cloud line on its own (voice:chat-tts).
+  const [readAloudRoute, setReadAloudRoute] = useState<{ id: string; allowed: boolean } | null>(null);
+  const voiceKey = character?.metadata?.voiceId ?? '';
+  useEffect(() => {
+    let live = true;
+    const ask = (): void => {
+      void sei
+        .voiceChatReadAloudRoute({ characterId, wanted: useUiStore.getState().chatReadAloud })
+        .then((r) => {
+          if (live) setReadAloudRoute({ id: characterId, allowed: r.allowed });
+        })
+        .catch(() => {
+          if (live) setReadAloudRoute({ id: characterId, allowed: false });
+        });
+    };
+    ask();
+    window.addEventListener('focus', ask);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', ask);
+    };
+  }, [characterId, voiceKey, readAloudSaved]);
+  const readAloudAllowed = readAloudRoute?.id === characterId && readAloudRoute.allowed;
+  const readAloud = readAloudActive(readAloudSaved, readAloudRoute?.id === characterId ? readAloudRoute : null);
+  useEffect(() => {
+    chatBroadcast.setEnabled(readAloud);
+  }, [readAloud]);
+  useEffect(() => {
+    chatBroadcast.setTarget(characterId);
+    return () => chatBroadcast.setTarget(null);
+  }, [characterId]);
+  useEffect(() => {
+    if (onCall) chatBroadcast.stop('call');
+  }, [onCall]);
+  useEffect(() => {
+    if (!readAloudNotice) return;
+    const id = window.setTimeout(() => useUiStore.getState().setChatReadAloudNotice(null), 8000);
+    return () => window.clearTimeout(id);
+  }, [readAloudNotice]);
+  const toggleReadAloud = (): void => {
+    const on = !useUiStore.getState().chatReadAloud;
+    useUiStore.getState().setChatReadAloud(on);
+    useUiStore.getState().setChatReadAloudNotice(null);
+    sei.track('chat_broadcast_toggled', { on });
+    void sei
+      .getConfig()
+      .then((cfg) => sei.saveConfig({ ...cfg, chat_read_aloud: on }))
+      .catch(() => {
+        /* preference still applies for this session */
+      });
+  };
+
+  // T630: attachments waiting in the composer (prepared, payload included).
+  const [attachments, setAttachments] = useState<ChatAttachmentUpload[]>([]);
+  const [attachReject, setAttachReject] = useState<AttachRejectReason | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const attachBusy = useRef(false);
+  useEffect(() => {
+    setAttachments([]);
+    setAttachReject(null);
+  }, [characterId]);
+  useEffect(() => {
+    if (!attachReject) return;
+    const id = window.setTimeout(() => setAttachReject(null), 6000);
+    return () => window.clearTimeout(id);
+  }, [attachReject]);
+  // Same capability source Backseat gates on (main's llm:capability push).
+  const llmVision = useUiStore((s) => s.llmVision);
+  const llmProvider = useUiStore((s) => s.llmProvider);
+  const attachCap = attachCapability({ vision: llmVision, provider: llmProvider });
   // Product call (261116): opened from a double click on her on the desktop: the composer takes focus.
   useEffect(() => {
     const take = (): void => {
@@ -366,13 +464,20 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
     const text = draft.trim();
     // #9 — sending while a reply is in flight is allowed: it interrupts the
     // in-flight LLM call (main aborts + supersedes) and sends this instead.
-    if (!text) return;
+    // T630: a message may be attachments alone.
+    const files = attachments;
+    if (!text && files.length === 0) return;
     // #9 — the quote travels as structured metadata (rendered in-chat + fed to
     // the model), so the message text itself stays clean.
     const ref = replyTo ?? undefined;
     setDraft('');
     setReplyTo(null);
-    void send(characterId, text, ref, undefined, { typed: true });
+    setAttachments([]);
+    setAttachReject(null);
+    void send(characterId, text, ref, undefined, {
+      typed: true,
+      ...(files.length ? { attachments: files } : {}),
+    });
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -496,6 +601,80 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
   const gameSurface = getGameSurface(surfaceGame);
   const gameSurfaceName = botGameName(surfaceGame);
   const gameOpen = chessReplayOpen || chessOpen || mcDashOpen || mcLaunchOpen;
+
+  // T630: attachments are a text-chat feature. On a call, with a game open,
+  // or while she is in a world (the message goes to the in-game bot) they are
+  // off, and the paperclip says why.
+  const attachOff = onCall || gameOpen || online;
+  const addFiles = async (list: FileList | File[] | null | undefined, source: AttachSource): Promise<void> => {
+    const files = Array.from(list ?? []);
+    if (!files.length || attachOff || attachBusy.current) return;
+    attachBusy.current = true;
+    try {
+      const { added, rejected } = await prepareAttachments(files, attachments, attachCap, source);
+      if (added.length) setAttachments((prev) => [...prev, ...added].slice(0, CHAT_ATTACH_MAX_COUNT));
+      setAttachReject(rejectReasonOrder(rejected));
+      if (added.length) inputRef.current?.focus();
+    } finally {
+      attachBusy.current = false;
+    }
+  };
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+    const files = Array.from(e.clipboardData?.files ?? []);
+    if (!files.length || attachOff) return;
+    // Files on the clipboard (a screenshot, a copied file): attach them and
+    // keep any text part out of the box.
+    e.preventDefault();
+    void addFiles(files, 'paste');
+  };
+  const hasFiles = (e: React.DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+  const onDragOver = (e: React.DragEvent<HTMLDivElement>): void => {
+    if (!hasFiles(e) || attachOff) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!dragOver) setDragOver(true);
+  };
+  const onDragLeave = (e: React.DragEvent<HTMLDivElement>): void => {
+    // Only when the pointer leaves the column, not when it crosses a child.
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  };
+  const onDrop = (e: React.DragEvent<HTMLDivElement>): void => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDragOver(false);
+    void addFiles(e.dataTransfer.files, 'drop');
+  };
+  const attachAccept = [
+    ...(attachCap.images ? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] : []),
+    ...(attachCap.pdf ? ['application/pdf', '.pdf'] : []),
+    'text/*',
+    ...TEXT_DOC_EXTENSIONS.map((x) => `.${x}`),
+  ].join(',');
+  const attachTitle = attachOff
+    ? t('Attachments are off during calls and games')
+    : attachCap.images
+      ? t('Attach files')
+      : `${t('Attach files')}\n${t("This model can't see images")}`;
+  const rejectCopy = (r: AttachRejectReason): string => {
+    switch (r) {
+      case 'no_vision':
+        return t("This model can't see images");
+      case 'no_pdf':
+        return t("This model can't read PDFs yet. Paste the text or attach a text file instead.");
+      case 'count':
+        return t('Up to {count} attachments per message', { count: CHAT_ATTACH_MAX_COUNT });
+      case 'total':
+        return t('Those files are too large together. Try fewer or smaller ones.');
+      case 'size':
+        return t('That file is too large. Images can be up to 10 MB, documents up to 2 MB.');
+      case 'type':
+        return t('That file type is not supported.');
+      default:
+        return t('That file could not be read.');
+    }
+  };
+
 
   // Unified end control (260721): every surface ends from GameSurface's
   // bottom-right "x", through its existing end path. `confirmGameEnd` gates
@@ -728,7 +907,19 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
             />
           ) : null}
 
-          <div className={styles.chatCol} aria-hidden={chatHidden}>
+          <div
+            className={styles.chatCol}
+            aria-hidden={chatHidden}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+          >
+          {dragOver ? (
+            <div className={styles.dropOverlay} aria-hidden="true">
+              <PaperclipIcon size={22} />
+              <span>{t('Drop files to attach')}</span>
+            </div>
+          ) : null}
 
         {/* ── Message list ── */}
         <div
@@ -843,7 +1034,8 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
                     </button>
                     <span className={styles.timestamp}>{fmtTimestamp(m.ts)}</span>
                   </div>
-                  <div className={styles.msgText}>{m.text}</div>
+                  {m.text ? <div className={styles.msgText}>{m.text}</div> : null}
+                  {m.attachments?.length ? <MessageAttachments items={m.attachments} /> : null}
                   {m.clip ? <ClipCard clip={m.clip} /> : null}
                 </div>
                 {rowActions(m)}
@@ -853,6 +1045,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
                 <span aria-hidden="true" />
                 <div className={styles.msgText}>
                   {m.text}
+                  {m.attachments?.length ? <MessageAttachments items={m.attachments} /> : null}
                   {m.clip ? <ClipCard clip={m.clip} /> : null}
                 </div>
                 {rowActions(m)}
@@ -902,7 +1095,66 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
               {t('Copied to clipboard')}
             </div>
           ) : null}
+          {attachReject ? (
+            <div className={styles.composerNote} role="status">
+              {rejectCopy(attachReject)}
+            </div>
+          ) : readAloudNotice && readAloudAllowed ? (
+            <div className={styles.composerNote} role="status">
+              {readAloudNotice}
+            </div>
+          ) : null}
+          {attachments.length ? (
+            <div className={styles.attachRow}>
+              {attachments.map((a) => (
+                <div key={a.id} className={styles.attachChip} title={a.name}>
+                  {a.kind === 'image' && a.thumb ? (
+                    <img className={styles.attachThumb} src={a.thumb} alt={a.name} />
+                  ) : (
+                    <span className={styles.attachFile}>
+                      <FileIcon size={14} />
+                      <span className={styles.attachName}>{a.name}</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.attachRemove}
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                    aria-label={t('Remove {name}', { name: a.name })}
+                    title={t('Remove {name}', { name: a.name })}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <div className={styles.composer} data-tutorial="composer">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={attachAccept}
+              className={styles.fileInput}
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                // Reset so picking the same file again still fires change.
+                e.target.value = '';
+                void addFiles(files, 'picker');
+              }}
+            />
+            <button
+              type="button"
+              className={styles.composerIconBtn}
+              onClick={() => fileInputRef.current?.click()}
+              disabled={attachOff || attachments.length >= CHAT_ATTACH_MAX_COUNT}
+              aria-label={t('Attach files')}
+              title={attachTitle}
+            >
+              <PaperclipIcon size={18} />
+            </button>
             <textarea
               ref={inputRef}
               className={styles.input}
@@ -917,6 +1169,7 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
                 if (useBackseatStore.getState().sharingFor === characterId) backseatCapture()?.armUserGrid();
               }}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
               placeholder={t('Message {name}…', { name: companionName })}
               // 260705: mirror the chat:send Zod cap — an over-limit paste would
               // otherwise be rejected pre-persist and show unfixable "try again" copy.
@@ -924,7 +1177,19 @@ export function ChatScreen({ characterId }: ChatScreenProps): React.ReactElement
               rows={1}
               aria-label={t('Message {name}', { name: companionName })}
             />
-            {draft.trim() !== '' ? (
+            {readAloudAllowed ? (
+              <button
+                type="button"
+                className={readAloud ? `${styles.composerIconBtn} ${styles.composerIconOn}` : styles.composerIconBtn}
+                onClick={toggleReadAloud}
+                aria-pressed={readAloud}
+                aria-label={t('Read replies aloud')}
+                title={t('Read replies aloud')}
+              >
+                {readAloud ? <SpeakerIcon size={18} /> : <SpeakerOffIcon size={18} />}
+              </button>
+            ) : null}
+            {draft.trim() !== '' || attachments.length > 0 ? (
               <button
                 type="button"
                 className={styles.sendBtn}
@@ -1067,6 +1332,25 @@ const SKELETON_ROWS: ReadonlyArray<{ lead: boolean; width: string }> = [
   { lead: false, width: '58%' },
   { lead: true, width: '44%' },
 ];
+
+/** T630: what a message carried: image thumbnails and file chips. Only the
+ * small stored thumbnail and the name are kept on the row, never the file. */
+function MessageAttachments({ items }: { items: ChatAttachmentRef[] }): React.ReactElement {
+  return (
+    <div className={styles.msgAttachments}>
+      {items.map((a) =>
+        a.kind === 'image' && a.thumb ? (
+          <img key={a.id} className={styles.msgThumb} src={a.thumb} alt={a.name} title={a.name} />
+        ) : (
+          <span key={a.id} className={styles.msgFile} title={a.name}>
+            <FileIcon size={14} />
+            <span className={styles.attachName}>{a.name}</span>
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
 
 function ChatSkeleton(): React.ReactElement {
   return (

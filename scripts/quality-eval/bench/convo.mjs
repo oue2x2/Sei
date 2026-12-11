@@ -16,7 +16,9 @@
 // then `after` ms more (default 3000), capped at `max` ms (default 20000).
 // `wait` instead holds a fixed time (used mid-task, so the next line lands
 // while an action is still running). `cmd` runs console commands just before
-// the line; `move` walks the player first.
+// the line; `move` walks the player first. {name} in a line is what the
+// player calls the companion ("sui" for Sui), so a rotating character is
+// greeted by its own name.
 import { S, P, Y, tree, tp, zombie } from './arena.mjs'
 
 export const CONVO = [
@@ -26,7 +28,7 @@ export const CONVO = [
     world: [...tree(184, -4), ...tree(186, 4), ...tree(191, 0), ...tree(181, 9), ...tree(192, -9)],
     start: (c) => [tp(c.bot, S, { x: 184, y: Y, z: 0 }), tp(c.playerName, P, S)],
     lines: [
-      { say: 'hey sui', needs: 'reply' },
+      { say: 'hey {name}', needs: 'reply' },
       { say: 'whats up, what are you doing', needs: 'reply' },
       { say: 'can you get some wood? like 6 logs', needs: 'order', wait: 9000 },
       { say: 'nice', needs: 'none', wait: 6000 },

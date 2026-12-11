@@ -7,6 +7,10 @@
  * — a renderer-local AbortController can't reach the child process running
  * fabric-installer.
  */
+// 261207 (T651): first, so the preload_start launch phase is stamped before
+// the rest of the preload evaluates (preloadStart.ts).
+import './preloadStart';
+import { markPreloadDone } from './launchMarks';
 import { contextBridge, ipcRenderer as rawIpcRenderer } from 'electron';
 import type { FaceCue } from '../shared/facepack';
 import {
@@ -45,11 +49,22 @@ import type { SeilinkAvailability, SeilinkHostStatus, SeilinkOpenEditor } from '
 import type { SeilinkEditorEvent } from '../shared/seilinkTogether';
 import type { AnimaStatus } from '../shared/anima';
 import type { AvatarLibraryView } from '../shared/avatarLibrary';
+import type { PersonaBlockedEvent } from '../shared/personaModeration';
 import { unwrapIpcRejection } from '../shared/ipcError';
 import { createGatedIpc } from './mainReadyGate';
+import { rendererMarkName } from '../shared/firstViewMarks';
 
 // 261123: calls wait until main has registered its handlers (mainReadyGate.ts).
-const ipcRenderer = createGatedIpc(rawIpcRenderer, IpcChannel.app.ipcReady);
+// 261205 (T627): the gate opening is the renderer's ipc_ready launch phase, a
+// performance mark on the page's timeline (the renderer reads it for
+// app_first_view, renderer lib/rendererMarks.ts).
+const ipcRenderer = createGatedIpc(rawIpcRenderer, IpcChannel.app.ipcReady, () => {
+  try {
+    performance.mark(rendererMarkName('ipc_ready'));
+  } catch {
+    /* timing only */
+  }
+});
 
 /** 261123: main's process start (epoch ms) for the boot splash, from `--sei-process-start=` (windowChrome.ts). */
 function launchStartedAtFromArgv(argv: readonly string[]): number | undefined {
@@ -317,6 +332,8 @@ const api: RendererApi = {
 
   // Voice calls (260705)
   voiceTts: (args) => ipcRenderer.invoke(IpcChannel.voice.tts, args),
+  voiceChatTts: (args) => ipcRenderer.invoke(IpcChannel.voice.chatTts, args),
+  voiceChatReadAloudRoute: (args) => ipcRenderer.invoke(IpcChannel.voice.chatReadAloudRoute, args),
   voiceTtsStream: (args) => ipcRenderer.invoke(IpcChannel.voice.ttsStream, args),
   onVoiceTtsChunk(cb) {
     const handler = (_e: Electron.IpcRendererEvent, push: Parameters<typeof cb>[0]) => cb(push);
@@ -477,6 +494,9 @@ const api: RendererApi = {
   seilinkAvailability: () => ipcRenderer.invoke(IpcChannel.seilink.availability),
   seilinkLoginItemGet: () => ipcRenderer.invoke(IpcChannel.seilink.loginItemGet),
   seilinkLoginItemSet: (enabled, surface) => ipcRenderer.invoke(IpcChannel.seilink.loginItemSet, { enabled, surface }),
+  seilinkDisplayChoices: () => ipcRenderer.invoke(IpcChannel.seilink.displayChoices),
+  seilinkDisplayChoose: (key) => ipcRenderer.invoke(IpcChannel.seilink.displayChoose, key),
+  seilinkDisplayPickerShown: () => ipcRenderer.send(IpcChannel.seilink.displayPickerShown),
   onSeilinkAvailability: (cb) => {
     const handler = (_e: Electron.IpcRendererEvent, a: SeilinkAvailability) => cb(a);
     ipcRenderer.on(IpcChannel.seilink.availabilityChanged, handler);
@@ -600,6 +620,10 @@ const api: RendererApi = {
   exportData: () => ipcRenderer.invoke(IpcChannel.auth.exportData),
   resendVerification: (args) => ipcRenderer.invoke(IpcChannel.auth.resendVerification, args),
   verifyEmailCode: (args) => ipcRenderer.invoke(IpcChannel.auth.verifyEmailCode, args),
+  requestEmailCode: (args) => ipcRenderer.invoke(IpcChannel.auth.emailCodeRequest, args),
+  verifyEmailLogin: (args) => ipcRenderer.invoke(IpcChannel.auth.emailCodeVerify, args),
+  completeEmailSignup: (args) => ipcRenderer.invoke(IpcChannel.auth.emailSignupComplete, args),
+  cancelEmailSignup: () => ipcRenderer.invoke(IpcChannel.auth.emailSignupCancel),
   sendPasswordReset: (args) => ipcRenderer.invoke(IpcChannel.auth.sendPasswordReset, args),
   updatePassword: (args) => ipcRenderer.invoke(IpcChannel.auth.updatePassword, args),
   setCaptchaToken: (token: string | null) =>
@@ -668,6 +692,14 @@ const api: RendererApi = {
     const handler = (_e: Electron.IpcRendererEvent, info: CreditsHardStopEvent): void => cb(info);
     ipcRenderer.on(IpcChannel.credits.hardStop, handler);
     return () => ipcRenderer.off(IpcChannel.credits.hardStop, handler);
+  },
+  checkPersonaDraft: (draft) => ipcRenderer.invoke(IpcChannel.moderation.checkPersona, draft),
+  personaLabelState: (id) => ipcRenderer.invoke(IpcChannel.moderation.labelState, id),
+  personaAppeal: (id) => ipcRenderer.invoke(IpcChannel.moderation.appeal, id),
+  onPersonaBlocked(cb: (ev: PersonaBlockedEvent) => void) {
+    const handler = (_e: Electron.IpcRendererEvent, ev: PersonaBlockedEvent): void => cb(ev);
+    ipcRenderer.on(IpcChannel.moderation.personaBlocked, handler);
+    return () => ipcRenderer.off(IpcChannel.moderation.personaBlocked, handler);
   },
   creditsHardStopPending: () => ipcRenderer.invoke(IpcChannel.credits.hardStopPending),
   creditsHardStopAck: () => ipcRenderer.invoke(IpcChannel.credits.hardStopAck),
@@ -881,3 +913,5 @@ function withCleanRejections<T extends object>(target: T): T {
 }
 
 contextBridge.exposeInMainWorld('sei', withCleanRejections(api));
+// 261207 (T651): launch timing, the bridge is exposed (launchMarks.ts).
+markPreloadDone();

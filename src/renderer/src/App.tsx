@@ -20,7 +20,7 @@
  *         (LoadingScreen 1.6s floor) + §Interaction Contracts → Theme toggle.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { sei } from './lib/ipcClient';
 import { profileSetUp } from './lib/profileSetUp';
 import { effectiveAvatarMode } from '@shared/characterSchema';
@@ -45,7 +45,6 @@ import { beginSeilinkTour } from './lib/seilink/seilinkTour';
 import { useDataStore, subscribeIpc } from './lib/stores/useDataStore';
 import { MacosWindow } from './components/MacosWindow';
 import { IconRail } from './components/IconRail';
-import { OnboardingScreen } from './screens/OnboardingScreen';
 import { OnboardApp, type OnboardResult } from './onboard/OnboardApp';
 import { SuiPrefsScene } from './onboard/SuiPrefsScene';
 import { TutorialOverlay } from './components/tutorial/TutorialOverlay';
@@ -115,11 +114,13 @@ import { handleScopeEnding, resetAccountScopedState } from './lib/scopeReset';
 import { waitForAuthScope } from './lib/authBoot';
 import { resolveBootRoute } from './lib/bootRoute';
 import { reportFirstView, timeAuthWait } from './lib/firstView';
+import { markRenderer } from './lib/rendererMarks';
 import { BootSplash } from './components/BootSplash';
-import { AuthChoiceScreen } from './screens/AuthChoiceScreen';
 import { AcceptToSModal } from './components/AcceptToSModal';
 import { OfflineRetryModal } from './components/OfflineRetryModal';
 import { HardStopModal } from './components/HardStopModal';
+import { PersonaFlaggedModal } from './components/PersonaFlaggedModal';
+import { personaPopupNamesCharacter, usePersonaModerationStore } from './lib/stores/usePersonaModerationStore';
 import { SetNewPasswordModal } from './components/SetNewPasswordModal';
 import { MigrateLocalCharsModal } from './components/MigrateLocalCharsModal';
 import { ImportLocalProfileModal, PARTY_FULL_LINE } from './components/ImportLocalProfileModal';
@@ -154,6 +155,8 @@ export function App(): React.ReactElement {
   useEffect(() => {
     try { sei.rendererReady?.(); } catch { /* older bridge */ }
   }, []);
+  // 261205 (T627): launch timing, React's first commit of the shell (lib/rendererMarks.ts).
+  useLayoutEffect(() => markRenderer('shell_commit'), []);
   // 261123: launch timing, the first view after the boot splash (lib/firstView.ts).
   useEffect(() => {
     if (view.kind === 'loading') return;
@@ -681,6 +684,28 @@ export function App(): React.ReactElement {
     return sei.onScopeEnding?.(() => handleScopeEnding());
   }, []);
 
+  // 261207 (T643a) persona moderation: main refused a cloud interaction with
+  // a flagged character and ended its sessions. Show the popup and close the
+  // game panels main just ended (the voice store drops it from a call, and
+  // leaves the call screen when that was a solo call). Away from that
+  // character's own screen (a group call, WorldLink) the popup names it.
+  useEffect(() => {
+    return sei.onPersonaBlocked?.((ev) => {
+      const named = personaPopupNamesCharacter(
+        ev,
+        useUiStore.getState().view,
+        useVoiceStore.getState().participants,
+      );
+      usePersonaModerationStore.getState().showBlocked(ev, { named });
+      try {
+        if (useChessStore.getState().games[ev.characterId]) void useChessStore.getState().end(ev.characterId);
+      } catch { /* keep going */ }
+      try {
+        if (useDrawStore.getState().games[ev.characterId]) void useDrawStore.getState().end(ev.characterId);
+      } catch { /* keep going */ }
+    });
+  }, []);
+
   useEffect(() => {
     return sei.onScopeChanged((ev) => {
       scopeChangesRef.current += 1;
@@ -727,6 +752,8 @@ export function App(): React.ReactElement {
           useUiStore.getState().setCallBackdropPrefs(cfg.call_backdrop ?? {});
           // Sticky chat side-panel visibility (default shown).
           useUiStore.getState().setChatPanelHidden(cfg.chat_panel_hidden === true);
+          // T630: read replies aloud in text chat (default off).
+          useUiStore.getState().setChatReadAloud(cfg.chat_read_aloud === true);
           // Product analytics opt-out (default OFF = analytics on).
           useUiStore.getState().setAnalyticsOptOut(cfg.analytics_opt_out === true);
           // Custom app background (Theme section, 260724).
@@ -946,6 +973,7 @@ export function App(): React.ReactElement {
         // Load persisted config + theme
         try {
           const cfg = await sei.getConfig();
+          markRenderer('config');
           if (cancelled) return false;
           onboardedName = (cfg.preferred_name ?? '').trim();
           skinPending = cfg.skin_setup_pending === true;
@@ -985,6 +1013,8 @@ export function App(): React.ReactElement {
           useUiStore.getState().setCallBackdropPrefs(cfg.call_backdrop ?? {});
           // Sticky chat side-panel visibility (default shown).
           useUiStore.getState().setChatPanelHidden(cfg.chat_panel_hidden === true);
+          // T630: read replies aloud in text chat (default off).
+          useUiStore.getState().setChatReadAloud(cfg.chat_read_aloud === true);
           // Product analytics opt-out (default OFF = analytics on). Without this
           // seed the store's `false` default made the Settings toggle show ON
           // even when the profile's config.json had analytics_opt_out: true
@@ -1005,6 +1035,7 @@ export function App(): React.ReactElement {
         } catch {
           // Stores stay empty; screens render the empty-state.
         }
+        markRenderer('characters');
 
         // Seed the library-state store (removed_default_ids). Best-effort.
         try {
@@ -1012,6 +1043,7 @@ export function App(): React.ReactElement {
         } catch {
           // Empty Set is a safe default — no defaults hidden.
         }
+        markRenderer('hydrated');
         return !cancelled;
       };
       if (!(await hydrate())) return;
@@ -1033,11 +1065,12 @@ export function App(): React.ReactElement {
       } catch {
         // No warnings surfaced; default state already false.
       }
+      markRenderer('warnings');
 
       // ── Pitfall A8 routing (Phase 10) ─────────────────────────────────
       //   session.bin OK            → kind:'home' (signed-in path)
-      //   no session, api_key.bin OK → AuthChoice; Continue Locally → home
-      //   no session, no api_key.bin → AuthChoice; Continue Locally → onboarding
+      //   no session                 → the onboarding scene (its sign-in
+      //                                card when the profile is set up)
       //
       // The auth state comes from main's snapshot below (261029). The store's
       // mirror alone was not enough: it defaults to `local` and main's first
@@ -1061,24 +1094,30 @@ export function App(): React.ReactElement {
         isCancelled: () => cancelled,
       });
       if (dest === null) return;
+      markRenderer('route');
       if (dest === 'home') {
         // Signed in and onboarded: a tour quit mid-way resumes at its step,
         // else home on the Home tab.
-        if (!(await resumeSavedTutorial())) {
+        const resumed = await resumeSavedTutorial();
+        markRenderer('navigate');
+        if (!resumed) {
           useUiStore.getState().setHomeTab('home');
           navigate({ kind: 'home' });
         }
       } else if (dest === 'skin-setup') {
+        markRenderer('navigate');
         navigate({ kind: 'skin-setup' });
       } else if (dest === 'signin') {
         // Signed-out profile that HAS onboarded: the scene mounted directly
         // at its sign-in panel (260729; replaced AuthChoice). No cutscene —
         // a local BYOK launch stays one "Continue locally" click.
+        markRenderer('navigate');
         navigate({ kind: 'onboard', signin: true });
       } else {
         // A fresh install, or a signed-in account that has not onboarded yet
         // (260603): the Sui onboarding scene (260728), which skips its
         // sign-in step when a session is already live.
+        markRenderer('navigate');
         navigate({ kind: 'onboard' });
       }
     })();
@@ -1096,7 +1135,7 @@ export function App(): React.ReactElement {
   // ── Auth-state transitions driven by the Supabase auth-event push
   //    (initAuthState → onAuthState). We don't await any IPC ourselves.
   //
-  //    Upward (local → signed_in): land on home from auth-choice/loading.
+  //    Upward (local → signed_in): the sign-in surfaces route themselves.
   //    Downward (signed_in → local): BL-04 fix — sign-out from Settings or a
   //    successful delete-account flips authState to 'local' but the user was
   //    parked on the Settings view, whose Account panel is now hidden,
@@ -1120,12 +1159,9 @@ export function App(): React.ReactElement {
     if (authState.kind === 'signed_in' && prev !== null && prev !== 'signed_in') {
       setHomeTab('home');
     }
-    // 261029 review: not from 'loading'. The boot routing picks the first
-    // view (it waits for main's state), and jumping home from here raced it:
-    // a signed-in account with no profile yet belongs in onboarding.
-    if (authState.kind === 'signed_in' && view.kind === 'auth-choice') {
-      navigate({ kind: 'home' });
-    } else if (
+    // Signed-in landings are routed by the boot routing and the sign-in
+    // surfaces (261029: jumping home from here raced the boot routing).
+    if (
       authState.kind === 'local' &&
       view.kind === 'settings' &&
       prev === 'signed_in'
@@ -1254,8 +1290,6 @@ export function App(): React.ReactElement {
   // hairline can span the full width (including under the macOS traffic lights)
   // when there's no rail to read as continuous chrome on the left.
   const railHidden =
-    view.kind === 'onboarding' ||
-    view.kind === 'auth-choice' ||
     view.kind === 'skin-setup' ||
     // 260703 procgen — the unique-companion flow is a full-page ritual surface
     // (like onboarding), so the rail is hidden.
@@ -1388,32 +1422,6 @@ export function App(): React.ReactElement {
                 a custom background is active, like the rest of the chrome. */}
             <div style={elbowStyle}>
               <main style={mainStyle}>
-                {view.kind === 'auth-choice' && (
-                  <AuthChoiceScreen
-                    onChooseLocal={() => {
-                      // Pitfall A8: api_key.bin OK → home (already onboarded);
-                      // else onboarding step 0. An onboarded local user with
-                      // skin setup still pending resumes the dedicated step.
-                      void (async () => {
-                        try {
-                          const hasKey = await sei.hasApiKey();
-                          if (!hasKey) { navigate({ kind: 'onboarding', isReonboard: false }); return; }
-                          const cfg = await sei.getConfig();
-                          if (cfg.skin_setup_pending) { navigate({ kind: 'skin-setup' }); return; }
-                          navigate({ kind: 'home' });
-                        } catch {
-                          navigate({ kind: 'onboarding', isReonboard: false });
-                        }
-                      })();
-                    }}
-                  />
-                )}
-                {view.kind === 'onboarding' && (
-                  <OnboardingScreen
-                    isReonboard={view.isReonboard}
-                    signedIn={authState.kind === 'signed_in'}
-                  />
-                )}
                 {view.kind === 'skin-setup' && <SkinSetupScreen />}
                 {view.kind === 'home' && <CharactersScreen />}
                 {view.kind === 'awaken' && <AwakenScreen />}
@@ -1448,13 +1456,11 @@ export function App(): React.ReactElement {
               <MiniTile />
               {/*
                 LogsBar — quick task 260508-mun item 5. Hidden during
-                onboarding and auth-choice (pre-app surfaces).
+                skin setup (a pre-app surface).
                 ui-A7: ALSO hidden unless the user has explicitly flipped
                 the Settings → Show developer console toggle.
               */}
               {devConsoleVisible &&
-              view.kind !== 'onboarding' &&
-              view.kind !== 'auth-choice' &&
               view.kind !== 'skin-setup' ? (
                 <LogsBar />
               ) : null}
@@ -1624,6 +1630,8 @@ export function App(): React.ReactElement {
         hardStopActive when the cloud-proxy backend is active anyway).
       */}
       <HardStopModal />
+      {/* 261207 (T643a): the persona moderation popup (save check + refused interaction). */}
+      <PersonaFlaggedModal />
       {/*
         Password-reset (recovery) prompt. Mounts when a reset link has landed a
         recovery session (passwordRecovery flag, set by the auth:password-recovery

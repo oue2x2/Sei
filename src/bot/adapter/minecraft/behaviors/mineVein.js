@@ -38,9 +38,9 @@ import mcDataLib from 'minecraft-data'
 import { resolveTerm } from '../loose-terms.js'
 import { goTo as realGoTo, waitForReflexClear, dropWalkOpts } from './pathfind.js'
 import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig, AIR_STOP_PREFIX } from './dig.js'
-import { lowOnAir, surfaceForAir, isUnderwaterBlock } from './air.js'
+import { lowOnAir, surfaceForAir } from './air.js'
 import { noteUnreachable } from './unreachable.js'
-import { pickBlock } from './blockPick.js'
+import { pickBlock, isWetBlock } from './blockPick.js'
 import { inventoryCounts, gained, stepToDrop as realStepToDrop } from './pickup.js'
 import { droppedItemName } from '../observers/entities.js'
 import { givenDropFor } from '../observers/givenDrops.js'
@@ -77,8 +77,6 @@ const MAX_CYCLES = 3
 export const MAX_AIR_BREAKS = 2
 // The anchor pick scores this many nearest hits (swept ones are skipped).
 const ANCHOR_CANDIDATES = 64
-// An under-water block scores as this much farther: in practice dry first.
-const UNDERWATER_PENALTY_M = 1000
 // A make-up round (drops lost) takes blocks at most this far below her feet
 // and this far off on the flat.
 const MAKEUP_MAX_DOWN = 2
@@ -150,6 +148,15 @@ async function sweepDrops(bot, goTo, signal, sleep = (ms) => new Promise(r => se
       if (signal?.aborted) return
     }
   }
+}
+
+/**
+ * 261207 (quality pass 77): the result when every `name` in range is under
+ * water (blockPick.js isWetBlock). Shared with dig({block}).
+ */
+export function underWaterText(name, maxDistance, pos) {
+  const where = pos ? ` (the nearest at ${pos.x},${pos.y},${pos.z})` : ''
+  return `the only ${name} within ${maxDistance}m is under water${where}. Mining it means swimming down, running out of air and losing the drops in the water, so you left it. Look for ${name} on dry land instead: find it farther off, or explore away from the water`
 }
 
 /** Item names a block drops (minecraft-data), [] when unknown or none. */
@@ -257,6 +264,11 @@ export async function gatherAction(args, bot, config, _deps) {
   const visited = new Set()
   const key = (x, y, z) => `${x},${y},${z}`
   let skippedUnreachable = 0
+  // 261207 (quality pass 77): by name, blocks under water are left alone
+  // (blockPick.js isWetBlock). The first one the pick fell back to, and how
+  // many of a vein were left for being under water.
+  let wetAnchor = null
+  let wetSkipped = 0
 
   // Resolve the next anchor: the block find would answer (blockPick.js)
   // among those whose component we have not already swept.
@@ -287,11 +299,18 @@ export async function gatherAction(args, bot, config, _deps) {
         // 261108 (quality pass 47): a block NOT under water first. A river
         // bed is often the nearest stone, and digging it means floating in
         // the water at a fraction of the speed until the air runs out (02-B
-        // drowned that way). Under-water blocks only when nothing dry is in
-        // range.
-        penalty: (h) => (isUnderwaterBlock(bot, h) ? UNDERWATER_PENALTY_M : 0),
+        // drowned that way). pickBlock scores every block that way since
+        // pass 77, and says when nothing dry was in range (`wet`).
       })
     } catch { pick = { none: 'empty' } }
+    // 261207 (quality pass 77): only blocks under water are left. Gathering
+    // them went the same way every time (12-07 scorecard gather_craft-01
+    // A19: "gathered 0/5", two swims up for air, the one dug drop lost in
+    // the water), so a gather by name stops here and says so.
+    if (pick.pos && pick.wet) {
+      wetAnchor ??= new Vec3(pick.pos.x, pick.pos.y, pick.pos.z)
+      return null
+    }
     // 261015: blocks an earlier walk or dig could not reach (this call or a
     // recent one) are not worth a 6s walk again; count them once and never
     // look at them again this call.
@@ -381,9 +400,17 @@ export async function gatherAction(args, bot, config, _deps) {
         const dy = bp ? entry.p.y - bp.y : 0
         const dz = bp ? entry.p.z - bp.z : 0
         const d = bp ? Math.hypot(dx, dy, dz) : 0
-        if (entry.wet ??= isUnderwaterBlock(bot, entry.p)) {
+        if (entry.wet ??= isWetBlock(bot, entry.p)) {
           if (d < bestWetD) { bestWetD = d; nextWet = entry }
         } else if (d < bestD) { bestD = d; nextEntry = entry }
+      }
+      // 261207 (quality pass 77): by name, the part of a vein that runs under
+      // water is left (a shore vein runs on under the lake). An explicit x,y,z
+      // vein is still mined, dry blocks first.
+      if (!nextEntry && nextWet && !coordMode) {
+        for (const entry of positions) if (!entry.done && entry.wet) { entry.done = true; wetSkipped++ }
+        tick()
+        return dug
       }
       nextEntry ??= nextWet
       if (!nextEntry) return dug
@@ -486,6 +513,9 @@ export async function gatherAction(args, bot, config, _deps) {
     if (!anchor && wideMatching) {
       matching = wideMatching
       anchor = nextAnchor()
+    }
+    if (!anchor && wetAnchor) {
+      return `gathered 0/${want} ${args.name}: ${underWaterText(args.name, args.maxDistance ?? 32, wetAnchor)}`
     }
     if (!anchor && skippedUnreachable) {
       return `gathered 0/${want} ${args.name}: every ${args.name} nearby (${skippedUnreachable}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one`
@@ -606,6 +636,8 @@ export async function gatherAction(args, bot, config, _deps) {
   let note = ''
   if (progress.noHarvest) {
     note = ` (stopped: ${blockName} drops nothing unless you hold the right tool, and you have none that can harvest it. Craft the right pickaxe first)`
+  } else if ((exhausted || progress.dug === 0) && have < want && (wetAnchor || wetSkipped)) {
+    note = ` (the rest of the ${blockName} within ${args.maxDistance ?? 32}m is under water, and mining it means swimming down and running out of air. Look for more on dry land)`
   } else if (exhausted && have < want) {
     note = skippedUnreachable
       ? ` (no more ${blockName} reachable nearby; skipped ${skippedUnreachable} you could not reach recently)`

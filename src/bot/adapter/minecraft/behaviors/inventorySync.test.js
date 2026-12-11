@@ -92,7 +92,7 @@ describe('craft waits for the server', () => {
     })
     const res = await craftAction({ item: 'crafting_table' }, bot, {})
     expect(bot.craft).toHaveBeenCalledTimes(2)
-    expect(res).toMatch(/^crafted 1 crafting_table; it is in your inventory/)
+    expect(res).toMatch(/^crafted 1 crafting_table, used up 4 oak_planks; it is in your inventory/)
     expect(bot.inventory.counts.get(id('crafting_table'))).toBe(1)
   })
 
@@ -108,7 +108,7 @@ describe('craft waits for the server', () => {
   it('a craft that sticks is reported once, with no retry', async () => {
     const bot = craftBot({ oak_log: 1 }, async (b, recipe, reps) => apply(b, recipe, reps))
     const res = await craftAction({ item: 'oak_planks', count: 4 }, bot, {})
-    expect(res).toBe('crafted 4 oak_planks')
+    expect(res).toBe('crafted 4 oak_planks, used up 1 oak_log')
     expect(bot.craft).toHaveBeenCalledTimes(1)
   })
 })

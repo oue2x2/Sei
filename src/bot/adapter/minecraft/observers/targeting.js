@@ -1,8 +1,9 @@
 // src/observers/targeting.js — handle table + targeting resolvers (D-25/D-35)
 import { Vec3 } from 'vec3'
 import mcDataLib from 'minecraft-data'
-import { isDeadEntity } from './entities.js'
+import { isDeadEntity, recentLossByName } from './entities.js'
 import { HOSTILE_MOBS } from '../behaviors/hostiles.js'
+import { hasClearLineOfSight } from './lineOfSight.js'
 
 export const HANDLE_TTL_MS = 10_000
 
@@ -145,10 +146,73 @@ export function resolveEntity(args, bot) {
 // observed bug where killing the immediate threat made the next swing call
 // chase the next-nearest hostile across the map. Players are excluded from
 // the bound (player follow shouldn't break if they walk away).
-const NAMED_ENTITY_MAX_DIST = 16
+export const NAMED_ENTITY_MAX_DIST = 16
+
+// 261202 (field report f385bd4a, "kill the skeletons" -> "there are none"):
+// past NAMED_ENTITY_MAX_DIST a name lookup still finds a mob of that name the
+// bot can see, out to this range. It matches the snapshot's entity radius and
+// find's default, and roughly how far out a player can make out a mob. The
+// server streams monsters at least this far on default settings, so this is
+// the honest "as far as you can sense" figure the not-found result quotes.
+export const NAMED_ENTITY_TRACK_RANGE = 64
+
+// Points on a mob the far lookup aims a sight ray at (fraction of its height
+// from the feet). A mob the player can see is often only partly in view from
+// where she stands (legs under a leaf canopy, head over a ridge).
+const SIGHT_AIMS = [0.85, 0.5, 0.15]
+// The far lookup tests sight on at most this many of the nearest candidates.
+const SIGHT_CHECK_MAX = 8
+
+function knownEntityName(bot, name) {
+  if (!name) return false
+  if (bot?.registry?.entitiesByName?.[name]) return true
+  for (const e of Object.values(bot?.entities ?? {})) {
+    if (e && !e.username && String(e.name ?? '').toLowerCase() === name) return true
+  }
+  return false
+}
+
+/**
+ * True when `name` is a mob id the game knows (registry, or a live entity of
+ * that name). Null when there is no registry to check against.
+ */
+export function isKnownEntityName(bot, name) {
+  if (knownEntityName(bot, name)) return true
+  return bot?.registry?.entitiesByName ? false : null
+}
+
+/**
+ * Normalize a model-supplied mob name to an entity id: lower case, no
+ * `minecraft:` prefix, spaces to underscores ("wither skeleton"), and a plural
+ * to its singular when only the singular is a known id ("skeletons",
+ * "endermen", "wolves"). Unknown names come back cleaned but otherwise as is.
+ */
+export function normalizeEntityName(name, bot) {
+  const n = String(name ?? '').toLowerCase().trim().replace(/^minecraft:/, '').replace(/[\s-]+/g, '_')
+  if (!n || knownEntityName(bot, n)) return n
+  const singulars = []
+  if (n.endsWith('men')) singulars.push(`${n.slice(0, -3)}man`)
+  if (n.endsWith('ves')) singulars.push(`${n.slice(0, -3)}f`)
+  if (n.endsWith('ies')) singulars.push(`${n.slice(0, -3)}y`)
+  if (n.endsWith('es')) singulars.push(n.slice(0, -2))
+  if (n.endsWith('s')) singulars.push(n.slice(0, -1))
+  for (const s of singulars) if (knownEntityName(bot, s)) return s
+  return n
+}
+
+/** Some part of the mob (head, middle or feet) is in her sight, terrain and fluids only. */
+export function inSightAnyPart(bot, e, maxRange = NAMED_ENTITY_TRACK_RANGE) {
+  for (const aimFrac of SIGHT_AIMS) {
+    try {
+      if (hasClearLineOfSight(bot, e, { maxRange: maxRange + 4, stepsPerBlock: 2, entitiesOcclude: false, aimFrac })) return true
+    } catch { return false }
+  }
+  return false
+}
 
 function resolveEntityByName(name, bot) {
-  const want = String(name).toLowerCase()
+  const raw = String(name).toLowerCase()
+  const want = normalizeEntityName(name, bot)
   const me = bot.entity
   // 261012 (pass 4a): a hostile asked for by name goes to the one threatening
   // the player first. See pickHostileForOwner.
@@ -156,10 +220,10 @@ function resolveEntityByName(name, bot) {
     const forOwner = pickHostileForOwner(bot, (e) => (e.name ?? '').toLowerCase() === want)
     if (forOwner) return forOwner
   }
-  return bot.nearestEntity((e) => {
+  const near = bot.nearestEntity((e) => {
     const n = (e?.name ?? '').toLowerCase()
     const u = (e?.username ?? '').toLowerCase()
-    if (n !== want && u !== want) return false
+    if (n !== want && u !== raw) return false
     if (isDeadEntity(bot, e)) return false
     if (u) return true   // username match: don't apply distance cap
     if (!me?.position || !e?.position) return true
@@ -169,6 +233,14 @@ function resolveEntityByName(name, bot) {
       return true
     }
   }) ?? null
+  if (near) return near
+  // 261202: nothing of that name within 16 blocks. Go for the nearest one she
+  // can see out to NAMED_ENTITY_TRACK_RANGE, unless one of that name died or
+  // vanished next to her moments ago: then this call was written about that
+  // one (the chase-after-a-kill bug above), and the result says so instead.
+  try { if (recentLossByName(bot, want)) return null } catch { /* fall through */ }
+  const far = nearestNamedEntityBeyondBound(want, bot)
+  return far?.inSight ? far.entity : null
 }
 
 /**
@@ -178,13 +250,17 @@ function resolveEntityByName(name, bot) {
  * name lookup refused them, and the turn was spent finding that out. The
  * bound stays (it stops a chase across the map after a kill); the result now
  * says where the nearest one is so the model can decide to go after it.
- * @returns {{ entity:any, distance:number }|null}
+ *
+ * 261202: searches out to NAMED_ENTITY_TRACK_RANGE and prefers the nearest
+ * one she can see (`inSight: true`). When none of them is in sight it returns
+ * the nearest one with `inSight: false` (in a cave, behind a hill).
+ * @returns {{ entity:any, distance:number, inSight:boolean }|null}
  */
-export function nearestNamedEntityBeyondBound(name, bot, maxDist = 48) {
+export function nearestNamedEntityBeyondBound(name, bot, maxDist = NAMED_ENTITY_TRACK_RANGE) {
   const want = String(name ?? '').toLowerCase()
   const me = bot?.entity
   if (!want || !me?.position) return null
-  let best = null
+  const found = []
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e || e === me || e.username || !e.position) continue
     if ((e.name ?? '').toLowerCase() !== want) continue
@@ -192,9 +268,14 @@ export function nearestNamedEntityBeyondBound(name, bot, maxDist = 48) {
     let d
     try { d = e.position.distanceTo(me.position) } catch { continue }
     if (!Number.isFinite(d) || d > maxDist) continue
-    if (!best || d < best.distance) best = { entity: e, distance: d }
+    found.push({ entity: e, distance: d })
   }
-  return best
+  if (!found.length) return null
+  found.sort((a, b) => a.distance - b.distance)
+  for (const f of found.slice(0, SIGHT_CHECK_MAX)) {
+    if (inSightAnyPart(bot, f.entity, maxDist)) return { ...f, inSight: true }
+  }
+  return { ...found[0], inSight: false }
 }
 
 // ── Owner-aware hostile targeting (261012, quality pass 4a) ─────────────────

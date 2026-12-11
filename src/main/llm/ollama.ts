@@ -14,6 +14,7 @@ import { modelVision } from '../../shared/llmCatalog';
 import type { LlmCallParams, LlmProvider, LlmResult, LlmToolUse } from './types';
 import { requestDeadline, timeoutOr } from './timeout';
 import { chooseOllamaNumCtx, estimateOllamaPromptTokens } from './ollamaContext';
+import { extractTextToolCalls, ollamaToolArguments, parseOllamaChatBody } from './ollamaResponse';
 import {
   anthropicToOllamaMessages,
   anthropicToolsToOpenAITools,
@@ -74,6 +75,15 @@ export function flattenToolTurns(messages: Array<Record<string, unknown>>): Arra
 }
 
 /**
+ * sei#62: appended to the system prompt when the model cannot take tools, so a
+ * prompt that describes search() and the other tools does not lead it to
+ * claim it used them. Exported for tests.
+ */
+export const NO_TOOLS_PROMPT_NOTE =
+  '\n\nNote: this model cannot use tools in Sei, so you cannot search the web, open a page, or call any other tool right now. ' +
+  'Do not say you looked something up or did any of those things. If they ask for something that needs a lookup, tell them you cannot check it right now and answer only from what you already know, saying when you are not sure.';
+
+/**
  * Ollama's 404 for a model it does not have ("model \"x\" not found, try
  * pulling it first"). A bare "404 page not found" is a wrong base URL, not a
  * missing model. Exported for the capability check.
@@ -91,6 +101,15 @@ function ollamaUnreachableError(baseUrl: string, cause: unknown): Error {
   });
 }
 
+/**
+ * sei#62: tool names for the diagnostics line, comma separated. A called name
+ * comes from the model, so anything that is not a plain identifier is logged
+ * as `?` and never as the text the model wrote. Exported for tests.
+ */
+export function toolNamesForLog(names: readonly string[]): string {
+  return names.map((n) => (/^[A-Za-z0-9_.-]{1,64}$/.test(n) ? n : '?')).join(',');
+}
+
 export function createOllamaProvider(opts: {
   model: string;
   baseUrl?: string;
@@ -103,6 +122,12 @@ export function createOllamaProvider(opts: {
   async function call(p: LlmCallParams): Promise<LlmResult> {
     let systemText = flattenSystem(p.system);
     if (p.toolChoice) systemText += forcedToolPromptNote(p.toolChoice.name);
+    const tools = anthropicToolsToOpenAITools(p.tools);
+    const toolsKey = `${baseUrl}|${model}`;
+    // sei#62: a model already known to refuse tools gets none, but the prompt
+    // above still describes search() and visit(). Say plainly that they are
+    // not there, so the model does not answer as if it had used them.
+    if (tools && NO_TOOLS_MODELS.has(toolsKey) && !p.toolChoice) systemText += NO_TOOLS_PROMPT_NOTE;
     const body: Record<string, unknown> = {
       model,
       stream: false,
@@ -126,8 +151,6 @@ export function createOllamaProvider(opts: {
       },
     };
     const messages = anthropicToOllamaMessages(p.messages, systemText);
-    const tools = anthropicToolsToOpenAITools(p.tools);
-    const toolsKey = `${baseUrl}|${model}`;
     if (tools && !NO_TOOLS_MODELS.has(toolsKey)) {
       body.tools = tools;
       body.messages = messages;
@@ -178,7 +201,9 @@ export function createOllamaProvider(opts: {
           NO_TOOLS_MODELS.add(toolsKey);
           console.warn(`[sei] ollama ${model}: model does not support tools; retrying without them`);
           delete body.tools;
-          body.messages = flattenToolTurns(messages);
+          body.messages = flattenToolTurns(
+            p.toolChoice ? messages : anthropicToOllamaMessages(p.messages, systemText + NO_TOOLS_PROMPT_NOTE),
+          );
           errText = null;
           resp = await send();
         }
@@ -204,30 +229,44 @@ export function createOllamaProvider(opts: {
       }
       throw new Error(`ollama API ${resp.status}: ${text.slice(0, 500)}`);
     }
-    const data = (await resp.json()) as {
-      message?: { content?: unknown; thinking?: unknown; tool_calls?: Array<Record<string, unknown>> };
-      done_reason?: string | null;
-    };
-    const msg = data?.message ?? {};
-    let text = typeof msg.content === 'string' ? msg.content : '';
+    // sei#62: read the body as text and merge NDJSON chunks when the server
+    // streamed anyway (tool_calls ride an early chunk, done_reason the last).
+    const data = parseOllamaChatBody(await resp.text());
+    const msg = data.message;
+    let text = msg.content;
     // Diagnostic for the failure mode `think: false` exists to prevent: if a
     // model still reasons and the reply came back empty, say so in the log
     // instead of letting the turn vanish as a silent "no reply".
-    if (!text.trim() && typeof msg.thinking === 'string' && msg.thinking.trim()) {
+    if (!text.trim() && msg.thinking.trim()) {
       console.warn(
         `[sei] ollama ${model}: empty reply with ${msg.thinking.length} chars of thinking ` +
-          `(done_reason=${data?.done_reason ?? '?'}); the token budget went to reasoning`,
+          `(done_reason=${data.done_reason ?? '?'}); the token budget went to reasoning`,
       );
     }
     let toolUses: LlmToolUse[] = [];
-    for (const call of msg.tool_calls ?? []) {
-      // Ollama's arguments arrive as an OBJECT (not a JSON string like OpenAI).
-      const fn = (call?.function ?? {}) as { name?: string; arguments?: unknown };
-      const input =
-        fn.arguments && typeof fn.arguments === 'object'
-          ? (fn.arguments as Record<string, unknown>)
-          : {};
-      toolUses.push({ id: (call?.id as string) ?? `toolu_${randomUUID()}`, name: fn.name ?? '', input });
+    for (const call of msg.tool_calls) {
+      // Ollama's arguments arrive as an OBJECT; a JSON string is accepted too.
+      const fn = call?.function ?? {};
+      toolUses.push({
+        id: typeof call?.id === 'string' && call.id ? call.id : `toolu_${randomUUID()}`,
+        name: typeof fn.name === 'string' ? fn.name : '',
+        input: ollamaToolArguments(fn.arguments),
+      });
+    }
+    // sei#62: a tool call the server did not parse comes back as `<tool_call>`
+    // markup in the reply text. Run it as the call it is (offered tools only)
+    // and keep the markup out of the reply.
+    const sentTools = Array.isArray(body.tools) ? (body.tools as unknown[]).length : 0;
+    let textToolCalls = 0;
+    if (toolUses.length === 0 && text.includes('<tool_call>')) {
+      const offered = new Set(sentTools ? (p.tools ?? []).map((t) => t.name) : []);
+      const leaked = extractTextToolCalls(text, offered);
+      text = leaked.text;
+      textToolCalls = leaked.calls.length;
+      for (const c of leaked.calls) toolUses.push({ id: `toolu_${randomUUID()}`, name: c.name, input: c.input });
+      if (leaked.found > leaked.calls.length) {
+        console.warn(`[sei] ollama ${model}: ${leaked.found - leaked.calls.length} tool call(s) in the reply text could not be read`);
+      }
     }
     if (p.toolChoice && toolUses.length === 0 && text) {
       const input = parseToolJsonFallback(text);
@@ -236,6 +275,16 @@ export function createOllamaProvider(opts: {
         text = '';
       }
     }
+    // Stage and outcome only (sei#62): never the prompt, reply or tool input.
+    // Tool NAMES are listed so offered vs called is visible in a user's log
+    // (sei#62 follow-up, 261209); arguments never are.
+    const offeredNames = (p.tools ?? []).map((t) => t.name);
+    console.log(
+      `[sei] ollama call model=${model} tools_offered=${tools?.length ?? 0} tools_sent=${sentTools} ` +
+        `tool_calls=${msg.tool_calls.length} text_tool_calls=${textToolCalls} chunks=${data.chunks} ` +
+        `done_reason=${data.done_reason ?? '?'} reply=${text.trim() ? 'text' : 'empty'} ` +
+        `offered=[${toolNamesForLog(sentTools ? offeredNames : [])}] called=[${toolNamesForLog(toolUses.map((u) => u.name))}]`,
+    );
     const trimmed = text.trim();
     if (p.onTextDelta && trimmed) await p.onTextDelta(trimmed);
     return {
@@ -243,7 +292,7 @@ export function createOllamaProvider(opts: {
       toolUses,
       text: trimmed,
       usage: normalizeOllamaUsage(data),
-      stopReason: toolUses.length > 0 ? 'tool_use' : normalizeOllamaStopReason(data?.done_reason),
+      stopReason: toolUses.length > 0 ? 'tool_use' : normalizeOllamaStopReason(data.done_reason),
     };
   }
 

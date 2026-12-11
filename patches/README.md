@@ -20,6 +20,15 @@ upstream work onto the versions pinned in `package-lock.json`:
 Live-verified against vanilla 26.1, 26.2, 26.3 and 1.21.1 servers with
 `scripts/mc-version-smoke.mjs` (spawn, chat, pathfinding, dig, inventory, craft, place, follow).
 
+### Sei-only hunk: direct palette width (261203)
+
+`prismarine-chunk+1.41.0` also decodes direct (global) block and biome palettes with the bit width
+the server sent instead of one computed from minecraft-data, and allows up to 31 bits. A Fabric
+world the bot joins through registry sync (`src/bot/adapter/minecraft/fabricRegistrySync.js`) has
+more block states than vanilla: 1.21.11 with Biomes O' Plenty sends 16-bit sections where vanilla
+uses 15. This hunk is not upstream; keep it (or upstream it) when the version patches below are
+dropped. Covered by `fabricRegistrySync.test.js` ("chunk palette width").
+
 ### Known data gap: 26.3 materials (261111)
 
 The 26.3 entry reuses `pc/26.2/materials.json`, which is keyed by 26.2 numeric item ids; 26.3
@@ -45,7 +54,7 @@ releases, keep this hunk (or upstream it) even after the 26.x hunks go.
 
 Once minecraft-data, minecraft-protocol, mineflayer, prismarine-chunk and prismarine-physics
 publish versions listing 26.2 and 26.3, bump them in `packs/minecraft/package.json`, delete the
-matching `*.patch` files here, run `npm install`, and re-run the smoke script against a 26.2 and
+matching `*.patch` files here (except the palette-width hunk above), run `npm install`, and re-run the smoke script against a 26.2 and
 a 26.3 server. `patch-package` can be dropped from devDependencies when this folder is empty.
 
 ### Related: wizard profile cap

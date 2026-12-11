@@ -84,7 +84,7 @@ import {
   type RunnerConfig,
 } from './velopackRepairRunner';
 import { downloadSetup, freeBytes, setupUnchanged } from './velopackSetupFetch';
-import { checkSigned } from './velopackVerify';
+import { checkSigned, signatureFailureProps } from './velopackVerify';
 import { powerShellEnv, powerShellExe } from './winPowerShell';
 
 const DEFAULT_FEED = 'https://dl.sei.gg/velopack';
@@ -596,10 +596,11 @@ async function runRepair(reason: string): Promise<void> {
     const m = decision.target;
     log(`repair ${decision.attempt}: installing ${m.version} (${m.channel}) over ${lay.paths.root}`);
 
-    const fail = (stage: string, cls: string, detail: string) => {
+    // extra: shape-only fields (the signature check's sig_class / check_ms / ps_lang).
+    const fail = (stage: string, cls: string, detail: string, extra?: Record<string, string | number | undefined>) => {
       log(`repair ${decision.ok ? decision.attempt : 0} failed at ${stage}: ${detail}`);
-      ciMark('repair-failed', { stage, class: cls, detail: detail.slice(0, 200) });
-      report({ phase: 'failed', stage, class: cls, attempt: decision.ok ? decision.attempt : 0, mode: mode() });
+      ciMark('repair-failed', { stage, class: cls, detail: detail.slice(0, 200), ...extra });
+      report({ phase: 'failed', stage, class: cls, attempt: decision.ok ? decision.attempt : 0, mode: mode(), ...extra });
       void failedMessage().then((m) => deps?.failed(m));
       release(`failed at ${stage}`);
     };
@@ -633,7 +634,8 @@ async function runRepair(reason: string): Promise<void> {
     const sig = await checkSigned([file]);
     ciMark('repair-signature', { ok: sig.ok, skipped: 'skipped' in sig, reason: sig.ok ? undefined : sig.reason });
     if (!sig.ok) {
-      fail('signature', 'signature', `setup signature: ${sig.reason}`);
+      if (sig.detail) log(`signature check: ${sig.detail}`);
+      fail('signature', 'signature', `setup signature: ${sig.reason}`, signatureFailureProps(sig));
       await removeDir(tmp);
       return;
     }

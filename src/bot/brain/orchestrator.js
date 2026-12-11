@@ -321,6 +321,15 @@ export const IDLE_SAY_GAP_MS = 0
  * @param {number} [args.gapMs=IDLE_SAY_GAP_MS]
  * @returns {boolean} true = suppress, false = allow
  */
+/**
+ * 261206 (quality pass 76): a turn of her own with nothing to answer (an
+ * idle tick or a loop end), so a line said on it is one she started.
+ * @param {string|null|undefined} triggerEvent
+ */
+export function isStartedTrigger(triggerEvent) {
+  return triggerEvent === 'sei:idle' || triggerEvent === 'idle' || triggerEvent === 'sei:loop_end'
+}
+
 export function shouldSuppressIdleSay({ triggerEvent, lastSelf, lastPlayer, now = Date.now(), gapMs = IDLE_SAY_GAP_MS }) {
   if (!(gapMs > 0)) return false                    // gap 0 = floor disabled
   if (triggerEvent !== 'sei:idle' && triggerEvent !== 'sei:loop_end') return false
@@ -455,6 +464,44 @@ export function replyWindowRemainingMs({ lastSelf, lastPlayer, sendDeadline = 0,
   const spokenAt = Math.max(lastSelf.at, sendDeadline || 0)
   return Math.max(0, spokenAt + windowMs - now)
 }
+
+/**
+ * How long a loop in which she chose to say nothing and do nothing holds the
+ * next idle tick (261210, quality pass 79). Same length as the reply window:
+ * a silent answer settles the floor the way a spoken one does.
+ *
+ * SCHEDULING, not a gate: the idle turn still comes, later, and anything that
+ * happens meanwhile (a player line, a hit, an action settling) gets its own
+ * turn at once as before. Measured on the 12-07..12-09 dev free-play runs (16
+ * sessions, 111 min): 43 of 78 idle turns opened 5-6 s after a loop where she
+ * had ended a player's acknowledgement ("thanks, both down?") or an idle turn
+ * with end_loop and nothing else. The world had not changed in between, only
+ * 1 of the 43 started any work, and their 31 lines were 15 judged off (mostly
+ * the reassurance or status she had just decided not to repeat: "still here,
+ * alex", "you did good standing still"). The FSM's idle backoff (fsm.js
+ * idleDelay) doubles this base for each further tick in a row.
+ */
+export const QUIET_LOOP_HOLD_MS = REPLY_WINDOW_MS
+
+/**
+ * Remaining quiet-loop hold, in ms (0 = none). Pure; the orchestrator feeds it.
+ *
+ * @param {Object} args
+ * @param {number} args.quietEndedAt  when the last loop ended, if it was quiet (0 = it was not)
+ * @param {number} [args.now=Date.now()]
+ * @param {number} [args.holdMs=QUIET_LOOP_HOLD_MS]
+ */
+export function quietHoldRemainingMs({ quietEndedAt, now = Date.now(), holdMs = QUIET_LOOP_HOLD_MS }) {
+  if (!(holdMs > 0) || !(quietEndedAt > 0)) return 0
+  return Math.max(0, quietEndedAt + holdMs - now)
+}
+
+// Tools that leave a loop "quiet" for the hold above: ending the turn and
+// memory writes. A say() that reached the player is tracked by
+// _saidThisLoop (a talk-only loop gets the reply window instead); one the
+// exact-repeat filter held back entirely said nothing. Everything else (a
+// world action, stop, setGoal/clearGoal, a web lookup) is something new.
+const QUIET_LOOP_TOOLS = new Set(['end_loop', 'remember', 'forget', 'say'])
 
 // System prompt assembly: combined BASELINE_INSTRUCTIONS (game-agnostic,
 // brain/prompts.js) + adapter.actionRules() (game-specific, adapter/prompts.js).
@@ -1776,6 +1823,10 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   let _lastChatSendDeadline = 0
   // 261011: the last finished loop said something and started no world action.
   let _lastLoopTalkOnly = false
+  // 261210 (pass 79): when the last finished loop ended quiet (no line, no
+  // action, nothing but end_loop or a memory write), else 0. See
+  // QUIET_LOOP_HOLD_MS.
+  let _lastQuietLoopEndAt = 0
 
   // leadMs — "Realistic typing" delay before the FIRST segment hits the socket
   // (0 when the toggle is off, preserving the old instant behavior). The
@@ -1784,7 +1835,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
   // line. Note: with a lead delay, a suspending world action dispatched right
   // after emitSayCalls may begin before the words land — acceptable (and arguably
   // realistic) for this opt-in mode; quit() is the one teardown that waits.
-  function emitChatMessages(line, leadMs = 0) {
+  function emitChatMessages(line, leadMs = 0, { started = false } = {}) {
     const msgs = splitChatMessages(line, config.persona?.punctuation)
     if (msgs.length) _lastChatSendDeadline = Date.now() + leadMs + (msgs.length - 1) * 550
     msgs.forEach((msgRaw, i) => {
@@ -1802,7 +1853,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       // greeting still in the queue, and re-answered a question whose answer
       // was still being "typed" (with a different answer).
       const at = leadMs + i * 550
-      convoMemory.recentChat.pushSelf(config.persona.name, msg, { sentAt: Date.now() + Math.max(0, at) })
+      convoMemory.recentChat.pushSelf(config.persona.name, msg, { sentAt: Date.now() + Math.max(0, at), started })
       const send = () => {
         logChatOut(msg)
         try { adapter.chat(msg) } catch {}
@@ -1899,6 +1950,9 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     // 260703: track per-loop speech so a player-message loop can refuse to
     // end silently (see the end_loop deferral in the dispatch predicates).
     loop._spokeThisLoop = true
+    // 261206 (pass 76): a line said on a quiet turn of her own is recorded
+    // as one she started (ownRepeats startedTurns).
+    const startedLine = isStartedTrigger(loop._currentIterationTrigger ?? loop._triggerEvent)
     if ((loop._currentIterationTrigger ?? loop._triggerEvent) === 'sei:attacked') {
       _lastFightLineAt = Date.now()
       _lastFightMobId = loop._fightMobId ?? null
@@ -1939,7 +1993,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
       for (const msg of msgs) {
         try { logChatOut(msg) } catch {}
         try { onSeiChatReply(msg) } catch (err) { logger.warn?.(`[sei/orch] onSeiChatReply failed: ${err?.message ?? err}`) }
-        try { convoMemory.recentChat.pushSelf(config.persona.name, msg) } catch {}
+        try { convoMemory.recentChat.pushSelf(config.persona.name, msg, { started: startedLine }) } catch {}
       }
 
       lastActionResult = 'said (sei chat)'
@@ -1954,7 +2008,7 @@ export function createOrchestrator({ adapter, config, logger = console, sessionS
     const leadMs = config.realistic_typing
       ? readingDelayMs(loop?._triggerData?.text) + typingDelayMs(line)
       : 0
-    emitChatMessages(line, leadMs)
+    emitChatMessages(line, leadMs, { started: startedLine })
     lastActionResult = 'said'
     return { emitted: true, content: 'said' + repeatNote }
   }
@@ -3341,6 +3395,23 @@ function maybeWarnByteCap(loop, warned) {
       deathHeld.push({ event, data })
       return
     }
+    // 261204 (quality pass 74): a hit / defend / heads-up event whose mob has
+    // died or gone, when she has spoken since it fired. A turn ran after the
+    // fight it was about and talked to the player; this one only had "it is
+    // not there anymore" to say, and she told the player the creeper was gone
+    // a second time 2s later (12-04 scorecard combat_night-01).
+    if (event === 'sei:attacked' && data && typeof data === 'object' && Number.isFinite(data._at) && !data.survivalKind) {
+      let gone = false
+      try { gone = caps.attackerGone(event, data) === true } catch { gone = false }
+      if (gone) {
+        let last = null
+        try { last = convoMemory.recentChat.lastSelf?.() ?? null } catch { last = null }
+        if (Number.isFinite(last?.at) && last.at >= data._at) {
+          logger.info?.('[sei/orch] attack event dropped: its mob is gone and she has spoken since it fired')
+          return
+        }
+      }
+    }
     // 261113 (pass 54): a game notice (the player's death) that a turn's
     // snapshot already showed, with a line of hers decided since: she has
     // reacted, and waking again made her say it twice ("oof alex. creeper
@@ -4214,6 +4285,15 @@ function maybeWarnByteCap(loop, warned) {
     // ("ok coming") is how a move order went unstarted, and the idle tick
     // is what starts it.
     _lastLoopTalkOnly = loop._saidThisLoop === true && (loop._worldActed !== true || loop._lastTurnTalkOnly === true)
+    // 261210 (pass 79): a loop where she answered (a player line, an idle
+    // tick) with end_loop and nothing else holds the next idle tick
+    // (QUIET_LOOP_HOLD_MS). Only after at least one model reply: a loop that
+    // errored or was cut off before any reply decided nothing.
+    const quietLoop = (loop._responsesReceived ?? 0) > 0 &&
+      loop._saidThisLoop !== true && loop._searchLineSpoken !== true &&
+      loop._worldActed !== true && loop._notQuiet !== true
+    _lastQuietLoopEndAt = quietLoop ? Date.now() : 0
+    if (quietLoop) { try { sessionActionStats.noteQuietHold() } catch {} }
     // 260703-fix (b): finish any model-ordered batch tools stranded by an
     // abnormal teardown (see drainPendingToolsOnTeardown). No-op in the common
     // case (pending queue already drained → null), so it never double-executes.
@@ -5828,6 +5908,25 @@ function maybeWarnByteCap(loop, warned) {
           }
           return
         }
+        // 261207 (T643a): the proxy refused this character's persona (403
+        // persona_flagged, persona moderation). Every turn would get the same
+        // answer: stop once, quietly. Main raises the persona popup off the
+        // lifecycle error; `message` carries the proxy's plain reason.
+        if (err && err.status === 403 && err?.error?.error === 'persona_flagged') {
+          _halted = true
+          logger.warn?.('[sei/orch] persona flagged by the proxy, stopping the session')
+          if (typeof onTerminalError === 'function') {
+            try {
+              onTerminalError({
+                error: 'CLOUD_PERSONA_FLAGGED',
+                message: typeof err.error.reason === 'string' ? err.error.reason : '',
+              })
+            } catch (cbErr) {
+              logger.warn?.(`[sei/orch] onTerminalError callback threw: ${cbErr && cbErr.message}`)
+            }
+          }
+          return
+        }
         // 261010: a local Ollama model that cannot do this job at all (no
         // tool support, or not pulled). Every turn would fail identically and
         // the companion just stood there mute; stop with a plain reason the
@@ -5922,6 +6021,9 @@ function maybeWarnByteCap(loop, warned) {
       loop._responsesReceived = (loop._responsesReceived ?? 0) + 1
 
       const toolUses = resp.toolUses ?? []
+      // 261210 (pass 79): anything beyond end_loop, a memory write or a say
+      // makes this loop not quiet (see QUIET_LOOP_HOLD_MS).
+      if (toolUses.some(u => !QUIET_LOOP_TOOLS.has(u.name))) loop._notQuiet = true
       // 261018 (pass 17): reset per turn, so a turn that returns before the
       // tool predicates below (no tool calls at all) does not keep the value
       // of the turn before it. Set for real at newSuspendingTools.
@@ -7322,6 +7424,9 @@ function maybeWarnByteCap(loop, warned) {
       lastPlayer: convoMemory.recentChat.lastPlayer?.() ?? null,
       sendDeadline: _lastChatSendDeadline,
     }),
+    // 261210 (pass 79): the idle hold after a loop that ended quiet (see
+    // QUIET_LOOP_HOLD_MS). brain/index.js folds it into idleFallbackMs.
+    quietHoldRemainingMs: () => quietHoldRemainingMs({ quietEndedAt: _lastQuietLoopEndAt }),
     /**
      * 260618: update the roster of OTHER AI companion usernames in this world.
      * Called by brain.setCompanions ← src/bot/index.js's {type:'roster'} handler

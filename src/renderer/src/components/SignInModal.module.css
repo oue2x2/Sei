@@ -1,13 +1,9 @@
-/* SignInModal — unified sign-in / sign-up modal (D-01).
+/* Text styles shared by the app's dark auth dialogs (VerifyEmailModal).
  *
- * Scrim + 460px modal cloned from DeleteConfirmModal pattern. Padding
- * 24px 40px 40px per UI-SPEC §Spacing tokens (var(--space-2xl) for the
- * SetupWizardModal-style modal padding). Sharp corners (D-28).
- *
- * Source: 10-UI-SPEC §SignInModal + Copywriting Contract.
+ * 261207: SignInModal itself no longer uses this file; it renders the light
+ * blue login card (onboard/LoginCard.tsx + onboard.module.css). Scrim, panel
+ * and title come from ModalShell.
  */
-
-/* Scrim, panel, and title now come from ModalShell. */
 
 .framing {
   font-size: 14px;
@@ -15,147 +11,8 @@
   margin: 0;
 }
 
-.toggleRow {
-  display: flex;
-  justify-content: flex-start;
-}
-
-.toggleLink {
-  background: none;
-  border: 0;
-  font: inherit;
-  font-size: 14px;
-  color: var(--text-2);
-  cursor: pointer;
-  text-decoration: underline;
-  padding: 0;
-}
-
-.toggleLink:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.form {
-  display: flex;
-  flex-direction: column;
-  /* 261103: field groups a stack step apart, as on the sign-in page (D10). */
-  gap: var(--gap-stack);
-}
-
-.fieldGroup {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-}
-
-.fieldLabel {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-2);
-}
-
 .errorText {
   font-size: 14px;
   color: var(--red);
   margin: 0;
-}
-
-/* 261023 — neutral follow-up under a failed password sign-in. */
-.hintText {
-  font-size: 14px;
-  color: var(--text-2);
-  margin: 0;
-}
-
-.divider {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-  font-size: 14px;
-  color: var(--muted);
-  margin: 0;
-}
-
-.divider::before, .divider::after {
-  content: '';
-  flex: 1;
-  border-top: 1px solid var(--border);
-}
-
-.forgotLink {
-  background: none;
-  border: 0;
-  font: inherit;
-  font-size: 14px;
-  color: var(--text-2);
-  cursor: pointer;
-  padding: 0;
-  align-self: flex-start;
-  text-decoration: underline;
-}
-
-.forgotLink:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* Plan 11-12 (D-26 / LIB-06) — at-sign-up ToS capture row.
- * Matches the existing fieldLabel typography (14px, --text-2) so the
- * required-checkbox doesn't read as a separate visual layer. Aligned
- * to flex-start so a wrapped two-line label stays anchored under the
- * checkbox glyph rather than centered against it.
- */
-.tosCheckbox {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-xs);
-  font-size: 14px;
-  color: var(--text-2);
-  line-height: 1.4;
-  cursor: pointer;
-}
-
-.tosCheckbox input[type='checkbox'] {
-  flex: none;
-  margin-top: 3px;
-  cursor: pointer;
-}
-
-.tosCheckbox a {
-  color: var(--text);
-  text-decoration: underline;
-}
-
-.tosCheckbox a:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* F-10 (quick/260525-usc) — COPPA DOB age gate three-dropdown row.
- * Three equal-width <select>s laid out as a flex row with the same gap
- * as the form's fieldGroup vertical rhythm. Matches the TextField look
- * by reusing the global form-control colours and 14px label spec.
- */
-.dobRow {
-  display: flex;
-  gap: var(--space-xs);
-}
-
-.dobSelect {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 14px;
-  background: var(--input-bg, var(--window));
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  cursor: pointer;
-}
-
-.dobSelect:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 2px;
 }

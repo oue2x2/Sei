@@ -96,6 +96,39 @@ Follow the normal release steps in the workspace CLAUDE.md (bump, tag, watch
    `setup.<channel>.json` Setup, check its sha256 AND its signature, install
    it, and hand over. Three failed tries per epoch and an install stops
    trying; `-f epoch=<n+1>` gives them three more.
+   Timing (261207, `velopackMigrationPolicy.ts`): the download starts 25 s
+   after the window is up (2 min on a fresh install's first launch), into
+   `%TEMP%\sei-migration-<sha>`, and a download cut short by a quit resumes
+   (HTTP Range) on the next launch; a Setup downloaded in full is reused.
+   Setup starts no earlier than 45 s after the window, at below-normal
+   priority. Quitting Sei while Setup runs ends Setup with it; that counts as
+   an interruption, not one of the three tries (up to 5 per epoch).
+   Why an install did not migrate: `velopack_migration` phase `skipped`
+   (reason, once per epoch) in analytics.
+   Why a try failed: `velopack_migration` phase `failed` with `stage`
+   (download, signature, setup). A signature failure also carries `sig_class`
+   (261211), shape only: `rejected` (the check ran and said no: not Valid or
+   another signer), or why it gave no verdict: `powershell_missing`,
+   `spawn_error`, `timeout` (3 min), `exit_<code>` / `exit_signal`,
+   `script_error` (the script threw inside, e.g. a policy blocks
+   Get-AuthenticodeSignature), `empty_output`; plus `check_ms` and `ps_lang`
+   (`FullLanguage`, `ConstrainedLanguage`, ...). `velopack_repair` failed
+   and `update_failed` (class `signature`) carry the same fields. After a
+   check with no verdict, or a Setup that timed out, the downloaded Setup is
+   kept for the next try, which hashes and signature-checks it again before
+   Setup starts; a `rejected` check or a Setup that exited with an error
+   deletes it.
+   ConstrainedLanguage hosts (AppLocker / WDAC) get a real verdict since
+   261211: the script avoids everything CLM refuses (.NET calls,
+   `[pscustomobject]`, Add-Type) and opens packages with Windows'
+   `System32\tar.exe` there (one entry per folder; a missing tar, an entry
+   listed twice or an odd name is `script_error`, i.e. fail closed). Before
+   that every CLM check ended `exit_1`.
+   Proposal, not built: if `sig_class` shows mostly `timeout` / `exit_1` /
+   `script_error` with `ConstrainedLanguage`, replace the PowerShell call with
+   a small signed native helper that calls WinVerifyTrust and
+   CertGetNameString directly (no PowerShell host, no language mode, no
+   script-blocking AV rules), keeping the same fail-closed verdict.
 
 ## Staged rollout (electron-updater)
 
@@ -306,7 +339,8 @@ that touch the updater code (and on dispatch):
 - **authenticode**: the client's signature check against signed, unsigned,
   tampered, someone-else-signed and decoy files and packages, in a folder and
   TEMP with Chinese characters, plus the real CI package as built and
-  re-signed (`scripts/velopack-ci/authenticode.ps1`).
+  re-signed, all again under ConstrainedLanguage (`__PSLockdownPolicy=4`)
+  (`scripts/velopack-ci/authenticode.ps1`).
 
 - **e2e-signed** (dispatch only, 261126): the beta path on REAL signed
   releases with the real publisher check, nothing built:

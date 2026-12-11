@@ -48,6 +48,7 @@ import { downmixInterleaved, resampleMono, rmsDb } from './pcm';
 import { createSttStream, type SttStream } from './sttStream';
 import { blockMaxDelta } from './signals';
 import { createSwitchDwell } from './switchDwell';
+import { createPlayerFloor } from './playerFloor';
 import {
   captureSourceKind,
   CaptureStartError,
@@ -67,6 +68,8 @@ import { BACKSEAT_PERF_EVENT, type BackseatPerfPhase } from '../../../../shared/
  * are talking about, so the send recomposites instead of shipping stale pixels.
  */
 const USER_GRID_MAX_AGE_MS = 30_000;
+/** 261204: how often a switch look deferred for the talking player re-checks. */
+const PLAYER_HOLD_RECHECK_MS = 750;
 
 /**
  * Rolling-recorder geometry. A WebM segment is only decodable from its own
@@ -167,6 +170,16 @@ export interface CaptureHandle {
    * now (0..1). Null when there is no thumbnail within a second of `at`.
    */
   sceneChangeSince: (at: number) => number | null;
+  /**
+   * 261204: the mic's voice activity on the call. While the player talks
+   * (and briefly after, while their words are transcribed) the screen looks
+   * wait: an idle look is skipped, a switch is deferred, a gain jolt is
+   * dropped (playerFloor.ts). Their line outranks any of those.
+   */
+  setPlayerSpeaking: (active: boolean) => void;
+  /** 261204: when the player last sent a line to this share (the staleness
+   *  gate drops a screen line written from a frame older than that). */
+  lastUserLineAt: () => number | null;
 }
 
 let active: CaptureHandle | null = null;
@@ -589,12 +602,25 @@ export async function startCapture(
    *  until the next idle look. Deferring the fire past the gap keeps the
    *  reaction; a change during the deferral cancels it like any other. */
   let lastSpokeLocalAt = 0;
+  /** 261204: the player's turn to talk (playerFloor.ts). */
+  const floor = createPlayerFloor();
   /** 261103: main's current backoff (quietExtraMs), mirrored from noteSpoke. */
   let quietExtra = 0;
   let switchDeferTimer = 0;
   async function fireSwitch(sinceChangeMs: number): Promise<void> {
     if (paused || stopped) return;
-    const gapLeft = MIN_SPEAK_GAP_MS + quietExtra - (Date.now() - lastSpokeLocalAt);
+    // 261204: the player sent a line since the switch, so her answer to it
+    // already had the new content in view; a second line about it is chatter.
+    const userAt = floor.lastUserLineAt();
+    if (userAt !== null && userAt >= Date.now() - sinceChangeMs) {
+      console.log('[backseat] switch look skipped: the player spoke since the switch');
+      return;
+    }
+    // 261204: the player is talking; react once they are done, if the new
+    // content is still there (any further change cancels this like the gap).
+    const gapLeft = floor.holding()
+      ? PLAYER_HOLD_RECHECK_MS
+      : MIN_SPEAK_GAP_MS + quietExtra - (Date.now() - lastSpokeLocalAt);
     if (gapLeft > 0) {
       window.clearTimeout(switchDeferTimer);
       switchDeferTimer = window.setTimeout(() => {
@@ -956,6 +982,12 @@ export async function startCapture(
         noteSwitchSignal();
         return;
       }
+      // 261204: a loud moment while the player is talking is theirs to
+      // react to; her line would land on top of them or ahead of her answer.
+      if (floor.holding()) {
+        console.log('[backseat] gain jolt dropped: the player is talking');
+        return;
+      }
       void (async () => {
         // On a gain jolt the transcript is literally what the loud thing said.
         const { grid, transcript } = await look();
@@ -998,6 +1030,12 @@ export async function startCapture(
     idleTimer = window.setTimeout(() => {
       scheduleIdle();
       if (paused || stopped || idleBusy) return;
+      // 261204: skipped, not deferred, while the player talks: the next look
+      // is a fresh draw anyway, and this one would only talk over them.
+      if (floor.holding()) {
+        console.log('[backseat] idle look skipped: the player is talking');
+        return;
+      }
       idleBusy = true;
       void (async () => {
         try {
@@ -1159,6 +1197,9 @@ export async function startCapture(
       lineId?: string,
     ) => {
       if (stopped) return false;
+      // 261204: from here every screen line written from an older frame is
+      // dropped before it plays (staleGate), so this line is answered first.
+      floor.noteUserLine();
       // The latch is best-effort. If it never armed (the player pasted a whole
       // message, or typed faster than one composite), or it armed so long ago
       // that it no longer shows what they mean, compose one now.
@@ -1197,6 +1238,8 @@ export async function startCapture(
       });
       return out !== 'failed';
     },
+    setPlayerSpeaking: (on: boolean) => floor.setSpeaking(on),
+    lastUserLineAt: () => floor.lastUserLineAt(),
     noteSpoke: (quietExtraMs = 0) => {
       lastSpokeLocalAt = Date.now();
       quietExtra = Math.max(0, quietExtraMs);

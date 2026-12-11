@@ -69,7 +69,7 @@ import {
   NO_FOLLOW_UP_TOOLS,
 } from '../chat/chatService';
 import * as chatStore from '../chat/chatStore';
-import { appendMemory, humanizeMemoryStamps } from '../../bot/brain/memory/memoryLog.js';
+import { appendMemory, humanizeMemoryStamps, withoutForgetNote } from '../../bot/brain/memory/memoryLog.js';
 import { createPriorityQueue, Priority } from '../../bot/brain/fsm.js';
 import { isCallActive } from '../voice/callState';
 import { companionLanguageFor } from '../companionLanguage';
@@ -257,6 +257,17 @@ interface Session {
    */
   creditBaseline: ChessCreditsSnapshot | null;
   /**
+   * No-model quiet mode (261203). Set when a turn fails with LOCAL_NO_API_KEY
+   * (own-key mode, no key saved). Same effect as the credit wall: the ENGINE
+   * plays every move and no LLM turn runs, so the game does not re-fail (and
+   * re-report) on every move. The panel shows one line with the setup action
+   * (ChessGameState.aiSetup). Lifted when the provider builds again (a key
+   * was added, or the user switched backend).
+   */
+  setupQuiet: boolean;
+  /** The no-key surface_error went out this game (once per game). */
+  setupReported: boolean;
+  /**
    * The character's own profile, before the per-player difficulty offset
    * (260929). `profile.elo` is what this game actually plays at; this keeps
    * the persona Elo the offset is stepped against when the game ends.
@@ -362,6 +373,7 @@ function snapshot(s: Session): ChessGameState {
     drawOffer: s.drawOffer,
     result: s.result,
     aiElo: s.profile.elo,
+    aiSetup: s.setupQuiet ? 'no_api_key' : null,
   };
 }
 
@@ -449,6 +461,8 @@ export async function startChess(
     creditNoticeSent: opts?.creditWall?.noticeSent ?? false,
     creditProbeAt: opts?.creditWall?.probeAt ?? 0,
     creditBaseline: opts?.creditWall?.baseline ?? null,
+    setupQuiet: false,
+    setupReported: false,
     baseProfile,
     eloOffset,
     warmupError: null,
@@ -832,11 +846,12 @@ async function dispatchChess(
 
 async function dispatchYourMove(s: Session): Promise<void> {
   if (s.status !== 'active' || s.chess.turn() === s.playerColor) return;
-  // Credit wall (260926): the engine plays on alone, no LLM call at all.
-  if (await creditQuietHolds(s)) {
+  // Credit wall (260926) or no model set up (261203): the engine plays on
+  // alone, no LLM call at all.
+  if (await companionQuietHolds(s)) {
     if (s.status !== 'active') return;
     try {
-      await fallbackPlay(s, 'credit wall, companion quiet');
+      await fallbackPlay(s, s.setupQuiet ? 'no API key, companion quiet' : 'credit wall, companion quiet');
     } catch (err2) {
       console.error(`[sei/chess] quiet engine move failed: ${describeErr(err2)}`);
       endSession(s, { winner: null, reason: 'abandoned' }, { silent: true });
@@ -859,15 +874,29 @@ async function dispatchYourMove(s: Session): Promise<void> {
       if ((err as Error).message === CHAT_ABORTED) return;
       console.error(`[sei/chess] AI turn failed (attempt ${attempt + 1}): ${describeErr(err)}`);
       s.log.line(`move turn failed (attempt ${attempt + 1}): ${describeErr(err)}`);
+      // No API key (261203): latch quiet, report once per game, and let the
+      // engine move below. Every later turn skips the LLM until setup changes.
+      const setup = onTurnSetupError(s, err);
       // Analytics (260828): the move turn's LLM call failed (aborts returned
       // above). Even when the engine fallback below keeps the game alive, the
       // failure itself was invisible before this. Shape only, never content.
-      void (async () => {
+      if (setup !== 'repeat') {
+        void (async () => {
+          try {
+            const { captureSurfaceError, surfaceErrorClass } = await loadAnalytics();
+            captureSurfaceError('chess', `move_turn_${surfaceErrorClass(err)}`, s.characterId);
+          } catch { /* analytics is never load-bearing */ }
+        })();
+      }
+      if (setup) {
         try {
-          const { captureSurfaceError, surfaceErrorClass } = await loadAnalytics();
-          captureSurfaceError('chess', `move_turn_${surfaceErrorClass(err)}`, s.characterId);
-        } catch { /* analytics is never load-bearing */ }
-      })();
+          await fallbackPlay(s, 'no API key, companion quiet');
+        } catch (err2) {
+          console.error(`[sei/chess] fallback move failed: ${describeErr(err2)}`);
+          endSession(s, { winner: null, reason: 'abandoned' }, { silent: true });
+        }
+        return;
+      }
       // Usage limit (260730): raise the popup, skip the retry (it would 402
       // again), and fall through to fallbackPlay — the ENGINE picks the move
       // for free, so the game stays alive and playable. 260926: a depleted
@@ -898,14 +927,15 @@ async function dispatchChat(s: Session, nudge: boolean): Promise<void> {
   const voiceCall = entries.some((e) => e.voiceCall) || isCallActive(s.characterId);
   let replies: ChatMessage[] = [];
   try {
-    // Credit wall (260926): quiet mode answers nothing; the notice already
-    // told the player why.
-    if (!(await creditQuietHolds(s))) {
+    // Credit wall (260926) / no API key (261203): quiet mode answers nothing;
+    // the notice already told the player why.
+    if (!(await companionQuietHolds(s))) {
       replies = await runChessLlmTurn(s, { kind: 'chat-reply', voiceCall });
     }
   } catch (err) {
-    if ((err as Error).message !== CHAT_ABORTED) {
-      await onTurnUsageLimit(s, err);
+    const setup = onTurnSetupError(s, err);
+    if ((err as Error).message !== CHAT_ABORTED && setup !== 'repeat') {
+      if (!setup) await onTurnUsageLimit(s, err);
       console.warn(`[sei/chess] chat reply failed: ${describeErr(err)}`);
       // Analytics (260828): genuine reply failure (aborts excluded above).
       void (async () => {
@@ -937,13 +967,14 @@ async function dispatchIdle(s: Session): Promise<void> {
   // Never chatter while a decided move is presenting (it would reset the
   // reveal's quiet gate). While deciding, the turn itself is about to speak.
   if (s.aiThinking) return;
-  if (await creditQuietHolds(s)) return;
+  if (await companionQuietHolds(s)) return;
   let replies: ChatMessage[] = [];
   try {
     replies = await runChessLlmTurn(s, { kind: 'idle', voiceCall: isCallActive(s.characterId) });
   } catch (err) {
-    if ((err as Error).message !== CHAT_ABORTED) {
-      await onTurnUsageLimit(s, err);
+    const setup = onTurnSetupError(s, err);
+    if ((err as Error).message !== CHAT_ABORTED && setup !== 'repeat') {
+      if (!setup) await onTurnUsageLimit(s, err);
       console.warn(`[sei/chess] idle turn failed: ${describeErr(err)}`);
       // Analytics (260828): genuine idle-turn failure (aborts excluded above).
       void (async () => {
@@ -993,8 +1024,9 @@ function nudgeDue(s: Session): number | null {
       lastActivityAt: s.lastActivityAt,
       nudged: s.nudged,
       firstMove: playerMoveCount(s) === 0,
-      // Credit-wall quiet runs no LLM turns at all, so there is nothing to wait for.
-      active: s.status === 'active' && s.chess.turn() === s.playerColor && !s.creditQuiet,
+      // Quiet mode (credit wall, no API key) runs no LLM turns at all, so
+      // there is nothing to wait for.
+      active: s.status === 'active' && s.chess.turn() === s.playerColor && !s.creditQuiet && !s.setupQuiet,
       busy: s.aiThinking || !!s.hold || s.chatBuffer.length > 0,
     },
     CHESS_TIMING,
@@ -1030,13 +1062,13 @@ function armNudge(s: Session): void {
 async function dispatchNudge(s: Session): Promise<void> {
   if (s.status !== 'active' || s.chess.turn() !== s.playerColor) return;
   if (s.aiThinking || s.hold || s.chatBuffer.length > 0) return;
-  if (await creditQuietHolds(s)) return;
+  if (await companionQuietHolds(s)) return;
   s.nudges++;
   s.log.line(`nudge: player idle ${Math.round((Date.now() - (s.playerTurnSince ?? Date.now())) / 1000)}s on move ${playerMoveCount(s) + 1}`);
   try {
     await runChessLlmTurn(s, { kind: 'idle', voiceCall: isCallActive(s.characterId), nudge: true });
   } catch (err) {
-    if ((err as Error).message !== CHAT_ABORTED) {
+    if ((err as Error).message !== CHAT_ABORTED && !onTurnSetupError(s, err)) {
       await onTurnUsageLimit(s, err);
       console.warn(`[sei/chess] nudge turn failed: ${describeErr(err)}`);
     }
@@ -1310,13 +1342,13 @@ function endSession(
       // Draw! and backseat. A silent end runs no reaction turn, whose fold
       // would otherwise have picked the row up. Not on the credit wall: the
       // fold is an LLM call and would only 402; the next fold picks it up.
-      if (!s.creditQuiet) void foldIfDue(s.characterId, personaExpanded).catch(() => {});
+      if (!s.creditQuiet && !s.setupQuiet) void foldIfDue(s.characterId, personaExpanded).catch(() => {});
     })());
   }
 
   // Credit wall (260926): a quiet companion does not react to the result
   // either; that call would only 402.
-  if (!opts?.silent && !s.creditQuiet) {
+  if (!opts?.silent && !s.creditQuiet && !s.setupQuiet) {
     // No mechanical memory line for the result (260725): template writes read
     // as canned next to the character's own remember() notes, and the game-over
     // reaction turn below can remember() anything actually worth keeping.
@@ -1464,7 +1496,7 @@ async function onTurnUsageLimit(s: Session, err: unknown): Promise<'depleted' | 
     if (s.status === 'active') enterCreditQuiet(s);
     return 'depleted';
   }
-  const reason = await raiseUsageLimitPopup(err, 'chess');
+  const reason = await raiseUsageLimitPopup(err, 'chess', s.characterId);
   if (reason === 'depleted' && s.status === 'active') enterCreditQuiet(s);
   return reason;
 }
@@ -1548,6 +1580,61 @@ async function creditQuietHolds(s: Session): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+/**
+ * True for the typed failure the LLM layer throws when own-key mode has no
+ * saved key (chat/sdk.ts, llm/index.ts). Matched on the sentinel so test
+ * mocks of '../chat/sdk' need not export it (same reason llm/index.ts
+ * redeclares it).
+ */
+function isNoApiKeyError(err: unknown): boolean {
+  return /LOCAL_NO_API_KEY/.test(String((err as { message?: unknown })?.message ?? err));
+}
+
+/**
+ * A turn's LLM call failed (261203). On LOCAL_NO_API_KEY, latch no-model
+ * quiet: the engine plays, no further LLM turn runs, and the panel shows the
+ * setup line. A retry cannot fix it, and before this every AI move re-ran
+ * the doomed call and sent one surface_error (51 in one game on 0.7.1).
+ * Returns 'first' for the first no-key failure this game (report it),
+ * 'repeat' after that (do not), null for any other error.
+ */
+function onTurnSetupError(s: Session, err: unknown): 'first' | 'repeat' | null {
+  if (!isNoApiKeyError(err)) return null;
+  if (s.status === 'active' && !s.setupQuiet) {
+    s.setupQuiet = true;
+    s.log.line('no API key: companion goes quiet, the engine plays on');
+    push(s);
+  }
+  if (s.setupReported) return 'repeat';
+  s.setupReported = true;
+  return 'first';
+}
+
+/**
+ * True while no-model quiet holds. Re-checks by building the provider (local
+ * config and key-file reads, no network for the no-key case), so adding a key
+ * or switching backend mid-game brings the character back on the next turn.
+ */
+async function setupQuietHolds(s: Session): Promise<boolean> {
+  if (!s.setupQuiet) return false;
+  try {
+    await buildLlmProvider();
+  } catch (err) {
+    if (isNoApiKeyError(err)) return true;
+    // A different failure: let the turn run and report it the usual way.
+  }
+  s.setupQuiet = false;
+  s.log.line('API key found: the companion talks again');
+  if (s.status === 'active') push(s);
+  return false;
+}
+
+/** Either quiet mode holds: the turn runs no LLM call. */
+async function companionQuietHolds(s: Session): Promise<boolean> {
+  if (await creditQuietHolds(s)) return true;
+  return setupQuietHolds(s);
 }
 
 async function fallbackPlay(s: Session, why = 'no valid play() from the model'): Promise<void> {
@@ -1970,7 +2057,7 @@ async function readMemoryTail(id: string): Promise<string> {
     // readMemoryTail and the bot's readMemoryForSeed do. buildSystemBlocks now
     // tells the model to date each note against today's local clock, so raw UTC
     // ISO stamps here made table talk misdate shared memories.
-    return humanizeMemoryStamps(raw.length <= 12000 ? raw : raw.slice(-12000));
+    return withoutForgetNote(humanizeMemoryStamps(raw.length <= 12000 ? raw : raw.slice(-12000)));
   } catch {
     return '';
   }

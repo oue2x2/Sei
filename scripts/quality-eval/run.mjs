@@ -24,6 +24,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { SCENARIOS, BASE_SETUP } from './scenarios.mjs'
 import { judgeSessions } from './judge.mjs'
 import { writeReport } from './report.mjs'
+import { readRow, mcName } from './lib/character.mjs'
 import { playerSystem, playerAsk, repeatedBit, redoNote, stillRepeats } from './lib/playerBrain.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -171,8 +172,10 @@ export async function runSession(sc, sessDir, opts = {}) {
 
   const pbot = await connectPlayer()
   rec({ kind: 'player_join', username: PLAYER })
-  const characterRow = JSON.parse(fs.readFileSync(CHARACTER_FILE, 'utf8'))
-  const botName = (Array.isArray(characterRow) ? characterRow[0] : characterRow).username || 'Sui'
+  // opts.characterFile: the card this session plays (the scorecard's rotating
+  // characters, or arm B's --char-b card); default QE_CHARACTER / sui.json.
+  const characterFile = opts.characterFile ?? CHARACTER_FILE
+  const botName = mcName(readRow(characterFile))
 
   // Things the player can see: chat, system/death messages.
   const heard = []   // for the brain
@@ -210,7 +213,7 @@ export async function runSession(sc, sessDir, opts = {}) {
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
     LD_PRELOAD: process.env.QE_LD_PRELOAD ?? (fs.existsSync('/usr/lib/x86_64-linux-gnu/libstdc++.so.6') ? '/usr/lib/x86_64-linux-gnu/libstdc++.so.6' : ''),
-    QE_CHARACTER: CHARACTER_FILE,
+    QE_CHARACTER: characterFile,
     QE_PORT: String(PORT),
     QE_PLAYER: PLAYER,
     QE_USERDATA: userDataDir,
@@ -405,7 +408,7 @@ export async function runSession(sc, sessDir, opts = {}) {
   await sleep(500)
   pOut.end()
   fs.rmSync(userDataDir, { recursive: true, force: true })
-  fs.writeFileSync(path.join(sessDir, 'meta.json'), JSON.stringify({ scenario: sc.id, title: sc.title, minutes, started: t0, player: PLAYER, companion: botName, usage }, null, 2))
+  fs.writeFileSync(path.join(sessDir, 'meta.json'), JSON.stringify({ scenario: sc.id, title: sc.title, minutes, started: t0, player: PLAYER, companion: botName, characterFile, usage }, null, 2))
   return { id: sc.id, ok: true, usage }
 }
 

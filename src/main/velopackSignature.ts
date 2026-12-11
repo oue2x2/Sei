@@ -39,22 +39,44 @@ export const PACKAGE_SIGNED_ENTRIES = ['Sei.exe', 'Squirrel.exe'] as const;
  *   SEI_SIG_FILES    newline-separated files to check (may be empty)
  *   SEI_SIG_PACKAGE  a .nupkg whose Sei.exe and Squirrel.exe are extracted to
  *                    a temp folder and checked (optional)
- * It prints one JSON object per file ({name, status, subject}) and exits 0, or
- * prints {"error": ...} when it could not look.
+ * It first prints {"lang": <language mode>}, then one JSON object per file
+ * ({name, status, subject}) and exits 0, or prints {"error": ...} when it
+ * could not look.
+ *
+ * Everything that can throw sits inside the try (261211). The UTF-8 output
+ * line used to sit above it: a ConstrainedLanguage host (AppLocker / WDAC
+ * policy) refuses to set a .NET static property, so the script died there
+ * with exit 1 and nothing on stdout. Now that line is optional; the check
+ * itself still has to produce a Valid row per file, so a host that cannot run
+ * Get-AuthenticodeSignature still fails closed.
+ *
+ * ConstrainedLanguage (261211, second pass): such a host also refuses
+ * [pscustomobject] casts ("Only core types are supported"), which the rows
+ * and the {"error"} line used, so the script threw inside the try and again
+ * inside the catch, and exited 1 with no verdict on every such machine. Rows
+ * are plain hashtables now (ConvertTo-Json writes the same JSON). The package
+ * branch needs Add-Type and ZipFile there, which CLM refuses, so in any mode
+ * but FullLanguage it lists and extracts the package with Windows' own
+ * tar.exe instead (native commands still run under CLM), one entry per
+ * folder, and throws (no verdict) on anything it cannot account for: tar
+ * missing or failing, an entry listed twice, a name with wildcard or `..`,
+ * a folder that does not hold exactly that one file, or an entry that
+ * extracts as a link (it could point the check at some other signed file).
  */
 export const AUTHENTICODE_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $tmp = $null
 try {
+  try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+  '{"lang":"' + [string]$ExecutionContext.SessionState.LanguageMode + '"}'
   $items = @()
   $i = 0
   if ($env:SEI_SIG_FILES) {
     foreach ($f in ($env:SEI_SIG_FILES -split "\r?\n")) {
-      if ($f) { $items += [pscustomobject]@{ name = "file$i"; path = $f }; $i++ }
+      if ($f) { $items += @{ name = "file$i"; path = $f }; $i++ }
     }
   }
-  if ($env:SEI_SIG_PACKAGE) {
+  if ($env:SEI_SIG_PACKAGE -and [string]$ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('sei-sig-' + [guid]::NewGuid().ToString('N'))
@@ -67,19 +89,51 @@ try {
           $dest = Join-Path $tmp ([string]$n + '-' + $e.Name)
           $n++
           [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
-          $items += [pscustomobject]@{ name = $e.Name; path = $dest }
+          $items += @{ name = $e.Name; path = $dest }
         }
       }
     } finally { $zip.Dispose() }
+  } elseif ($env:SEI_SIG_PACKAGE) {
+    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw 'no tar.exe to open the package with outside FullLanguage' }
+    $base = $env:TMP
+    if (-not $base) { $base = $env:TEMP }
+    $tmp = Join-Path $base ('sei-sig-' + [string]$PID + '-' + [string](Get-Random))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    Copy-Item -LiteralPath $env:SEI_SIG_PACKAGE -Destination (Join-Path $tmp 'p.zip')
+    Push-Location -LiteralPath $tmp
+    try {
+      $names = @(& $tar -tf 'p.zip')
+      if ($LASTEXITCODE -ne 0) { throw "tar could not list the package (exit $LASTEXITCODE)" }
+      $seen = @{}
+      $n = 0
+      foreach ($e in $names) {
+        if ($e -notmatch '(^|/)(Sei\.exe|Squirrel\.exe)$') { continue }
+        if ($e -match '[*?\[\]\\:]|^[-/]|\.\.') { throw "unexpected package entry name: $e" }
+        if ($seen[$e]) { throw "the package lists $e twice" }
+        $seen[$e] = $true
+        $dir = Join-Path $tmp ([string]$n)
+        $n++
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Push-Location -LiteralPath $dir
+        try { & $tar -xf (Join-Path '..' 'p.zip') $e; $code = $LASTEXITCODE } finally { Pop-Location }
+        if ($code -ne 0) { throw "tar could not extract $e (exit $code)" }
+        $dest = Join-Path $dir $e
+        $got = @(Get-ChildItem -LiteralPath $dir -Recurse -File)
+        if ($got.Count -ne 1 -or -not (Test-Path -LiteralPath $dest -PathType Leaf)) { throw "tar did not extract exactly $e" }
+        if ((Get-Item -LiteralPath $dest -Force).LinkType) { throw "the package entry $e is a link" }
+        $items += @{ name = ($e -split '/')[-1]; path = $dest }
+      }
+    } finally { Pop-Location }
   }
   foreach ($it in $items) {
     $s = Get-AuthenticodeSignature -LiteralPath $it.path
     $subject = ''
     if ($s.SignerCertificate) { $subject = [string]$s.SignerCertificate.Subject }
-    [pscustomobject]@{ name = $it.name; status = [string]$s.Status; subject = $subject } | ConvertTo-Json -Compress
+    @{ name = $it.name; status = [string]$s.Status; subject = $subject } | ConvertTo-Json -Compress
   }
 } catch {
-  [pscustomobject]@{ error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
+  @{ error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
 } finally {
   if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -89,6 +143,73 @@ exit 0
 /** Environment for AUTHENTICODE_SCRIPT. */
 export function authenticodeEnv(files: readonly string[], packagePath?: string): Record<string, string> {
   return { SEI_SIG_FILES: files.join('\n'), SEI_SIG_PACKAGE: packagePath ?? '' };
+}
+
+/**
+ * Why a signature check produced no verdict, as a closed, shape-only class
+ * for analytics (no stderr, no paths):
+ *   powershell_missing  powershell.exe is not in System32
+ *   spawn_error         it would not start
+ *   timeout             it ran past the check's timeout and was killed
+ *   exit_<code>         it exited non-zero (exit_signal: killed from outside)
+ *   script_error        the script ran and reported {"error": ...}
+ *   empty_output        it exited 0 but printed no result row
+ */
+export type SignatureCheckClass =
+  | 'powershell_missing'
+  | 'spawn_error'
+  | 'timeout'
+  | `exit_${number}`
+  | 'exit_signal'
+  | 'script_error'
+  | 'empty_output';
+
+/** What signatureCheckClass needs from a PowerShell run (winPowerShell.ts PowerShellRun). */
+export interface SignatureRunShape {
+  out: string | null;
+  code: number | null;
+  timedOut: boolean;
+  missing: boolean;
+  spawnError: boolean;
+}
+
+/** The class of a run that gave no verdict, or null when its rows can be judged. */
+export function signatureCheckClass(run: SignatureRunShape): SignatureCheckClass | null {
+  if (run.missing) return 'powershell_missing';
+  if (run.spawnError) return 'spawn_error';
+  if (run.timedOut) return 'timeout';
+  if (run.code === null) return 'exit_signal';
+  if (run.code !== 0) return `exit_${run.code}`;
+  let rows = 0;
+  for (const line of (run.out ?? '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const j = JSON.parse(t) as Record<string, unknown>;
+      if (typeof j.error === 'string') return 'script_error';
+      if (typeof j.name === 'string' && typeof j.status === 'string') rows++;
+    } catch {
+      /* not one of ours */
+    }
+  }
+  return rows > 0 ? null : 'empty_output';
+}
+
+const LANGUAGE_MODES = ['FullLanguage', 'ConstrainedLanguage', 'RestrictedLanguage', 'NoLanguage'] as const;
+
+/** The PowerShell language mode the script reported, when it is one of the known names. */
+export function signatureLanguageMode(out: string | null): string | undefined {
+  for (const line of (out ?? '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{"lang"')) continue;
+    try {
+      const v = (JSON.parse(t) as { lang?: unknown }).lang;
+      return (LANGUAGE_MODES as readonly unknown[]).includes(v) ? (v as string) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /** Parses the script's output. Throws when it reports an error or prints nothing usable. */

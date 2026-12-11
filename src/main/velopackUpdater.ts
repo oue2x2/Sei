@@ -30,7 +30,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, net, screen } from 'electron';
 import {
@@ -56,6 +56,7 @@ import {
   shouldApplyAtLaunch,
   stageArgs,
   stagedMarkerName,
+  stageMayHoldUpdate,
   STAGE_TIMEOUT_MS,
   updateScreenText,
   type LaunchApplyState,
@@ -63,9 +64,10 @@ import {
   type VelopackPaths,
 } from './velopackFastApply';
 import { closeSplashWindow, createSplashWindow, renderSplashFrames } from './windowChrome';
-import { hasPassingVerdict, verifyPackage } from './velopackVerify';
+import { hasPassingVerdict, signatureFailureProps, verifyPackage } from './velopackVerify';
 import { noteApplyLaunched, noteCheckHeld, noteUpdaterFailure, noteUpdaterHealthy, repairHoldsUpdates } from './velopackRepair';
 import { normalizeUiLanguage } from '../shared/uiLanguage';
+import { markStartup } from './startupMarks';
 
 /** The feed: releases.<channel>.json plus packages, served from R2 behind dl.sei.gg. */
 const DEFAULT_FEED = 'https://dl.sei.gg/velopack';
@@ -494,7 +496,8 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
         log('a repair is due or running; not checking');
         ciMark('check-held-by-repair');
         noteCheckHeld();
-        events.emit('update-not-available');
+        // heldBy/version: for update_check (updateTelemetry.ts); electron-updater's own event has neither.
+        events.emit('update-not-available', { heldBy: 'repair' });
         return null;
       }
       ciMark('check-start', { feed: feedOverride ?? (useGithub ? GITHUB_REPO : DEFAULT_FEED), channel: channel() });
@@ -510,13 +513,14 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
         if (rejected.has(version)) {
           log(`${version} failed its signature check earlier in this run; not offering it`);
           ciMark('check-held-by-signature', { target: version });
-          events.emit('update-not-available');
+          events.emit('update-not-available', { heldBy: 'signature', version });
           return null;
         }
-        if (!(await rolloutOpen(version))) {
-          log(`${version} is rolling out and not offered to this install yet`);
-          ciMark('check-held-by-rollout', { target: version });
-          events.emit('update-not-available');
+        const rollout = await rolloutOpen(version);
+        if (rollout !== 'open') {
+          if (rollout === 'held') log(`${version} is rolling out and not offered to this install yet`);
+          ciMark('check-held-by-rollout', { target: version, unreadable: rollout === 'unreadable' });
+          events.emit('update-not-available', { heldBy: rollout === 'held' ? 'rollout' : 'rollout_unreadable', version });
           return null;
         }
         noteUpdaterHealthy('found');
@@ -573,12 +577,16 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
       const pkg = packagePath(info.TargetFullRelease);
       const version = info.TargetFullRelease.Version;
       const sig = await verifyPackage(p.stageDir, version, pkg);
-      ciMark('signature-check', { target: version, ok: sig.ok, skipped: 'skipped' in sig, reason: sig.ok ? undefined : sig.reason });
+      ciMark('signature-check', { target: version, ok: sig.ok, skipped: 'skipped' in sig, reason: sig.ok ? undefined : sig.reason, ...signatureFailureProps(sig) });
+      if (!sig.ok && sig.detail) log(`signature check: ${sig.detail}`);
       if (!sig.ok) {
         rejected.add(version);
         if (pending === info) pending = null;
         discardPackage(p, version, pkg, sig.reason);
-        const err = new Error(`update ${version} failed its signature check (${sig.reason})`);
+        // signatureCheck: shape-only fields update_failed carries (updater.ts).
+        const err = Object.assign(new Error(`update ${version} failed its signature check (${sig.reason})`), {
+          signatureCheck: signatureFailureProps(sig),
+        });
         events.emit('error', err);
         throw err;
       }
@@ -643,42 +651,42 @@ export function createVelopackAutoUpdater(): VelopackAutoUpdater | null {
    * fallback: GitHub releases carry no rollout rule, so an update found there
    * is only offered when dl.sei.gg answers for its rollout file.
    */
-  async function rolloutOpen(version: string): Promise<boolean> {
+  async function rolloutOpen(version: string): Promise<'open' | 'held' | 'unreadable'> {
     const name = `rollout.${channel()}.json`;
     if (feedOverride && !/^https?:\/\//i.test(feedOverride)) {
       // CI: a local feed folder.
       try {
         return ruleAllows(JSON.parse(readFileSync(path.join(feedOverride, name), 'utf8')), version);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true;
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'open';
         log(`rollout file unreadable (${(err as Error).message}); holding ${version}`);
-        return false;
+        return 'unreadable';
       }
     }
     const base = feedOverride ?? DEFAULT_FEED;
     const url = `${base.replace(/\/$/, '')}/${name}`;
     try {
       const res = await net.fetch(url, { signal: AbortSignal.timeout(5000), cache: 'no-store' });
-      if (res.status === 404) return true;
+      if (res.status === 404) return 'open';
       if (!res.ok) {
         log(`rollout check answered ${res.status}; holding ${version} for this check`);
-        return false;
+        return 'unreadable';
       }
       return ruleAllows(await res.json(), version);
     } catch (err) {
       log(`rollout check failed (${(err as Error).message}); holding ${version} for this check`);
-      return false;
+      return 'unreadable';
     }
   }
 
   /** A rollout file that is there but not a rule holds the update, like an unreachable one. */
-  function ruleAllows(json: unknown, version: string): boolean {
+  function ruleAllows(json: unknown, version: string): 'open' | 'held' | 'unreadable' {
     const rule = parseRolloutRule(json);
     if (!rule) {
       log(`rollout file is not a rule; holding ${version}`);
-      return false;
+      return 'unreadable';
     }
-    return rolloutAllows(rule, version, installId(p!));
+    return rolloutAllows(rule, version, installId(p!)) ? 'open' : 'held';
   }
 
   // Update on quit: hand the downloaded package to Update.exe, which applies it
@@ -753,6 +761,15 @@ function readLaunchApplyState(): LaunchApplyState | null {
   }
 }
 
+/** The stage folder's entry names: [] when it does not exist, null when it cannot be read. */
+function stageEntries(stageDir: string): string[] | null {
+  try {
+    return readdirSync(stageDir);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : null;
+  }
+}
+
 function clearLaunchApplyStateIfCurrent(): void {
   const s = readLaunchApplyState();
   if (s && s.version === app.getVersion()) {
@@ -780,6 +797,13 @@ export async function applyPendingAtLaunch(splash: BrowserWindow | null): Promis
   const vp = velopackModule();
   const p = velopackPaths();
   if (!vp || !p) return false;
+  // 261202 launch speed: Velopack's pending check below opens every full
+  // package in packages\ (the installed version's own one is always there),
+  // ~0.5 to 1 s on Windows in front of the window. Only a staged copy newer
+  // than this version can be applied here, so without one in the stage
+  // folder the answer is already "no" (stageMayHoldUpdate).
+  if (!stageMayHoldUpdate(stageEntries(p.stageDir), app.getVersion())) return false;
+  markStartup('velopack_pending_scan');
   try {
     const um = new vp.UpdateManager(new vp.FileSource(app.getPath('temp')));
     const asset = um.getUpdatePendingRestart();

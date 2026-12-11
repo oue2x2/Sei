@@ -54,11 +54,15 @@ import {
 import { restartInstallArgs } from './updateInstall';
 import {
   FailureDedupe,
+  UpdateCheckReporter,
   classifyUpdateError,
   durationMs,
+  heldByFrom,
   installOutcome,
   toMb,
   updaterKind,
+  type UpdateCheckOutcome,
+  type UpdateCheckTrigger,
   type UpdateStage,
   type UpdaterKind,
 } from './updateTelemetry';
@@ -256,10 +260,51 @@ function captureUpdate(event: string, props: Record<string, unknown>): void {
     .catch(() => {});
 }
 
-function noteUpdateFailure(stage: UpdateStage, message: string): void {
+/**
+ * update_check (261207): what the first check of this process saw, also when
+ * it saw nothing, so an install that stops updating is not invisible.
+ */
+const checkReport = new UpdateCheckReporter();
+
+function checkTrigger(): UpdateCheckTrigger {
+  if (manualCheckInFlight) return 'manual';
+  return backgroundCheck ? 'background' : 'startup';
+}
+
+function noteCheckEnded(outcome: UpdateCheckOutcome): void {
+  const props = checkReport.finish(outcome, {
+    updater: currentUpdater(),
+    beta: allowPrerelease,
+    version: app.getVersion(),
+    now: Date.now(),
+  });
+  if (props) captureUpdate('update_check', props);
+}
+
+function versionOf(info: unknown): string | undefined {
+  const v = info && typeof info === 'object' ? (info as { version?: unknown }).version : undefined;
+  return typeof v === 'string' && v ? v : undefined;
+}
+
+/**
+ * The shape-only signature-check fields (sig_class, check_ms, ps_lang) a
+ * Velopack signature rejection carries on its error (velopackUpdater.ts).
+ */
+function signatureCheckProps(err: unknown): Record<string, unknown> {
+  const p = err && typeof err === 'object' ? (err as { signatureCheck?: unknown }).signatureCheck : undefined;
+  if (!p || typeof p !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p as Record<string, unknown>)) {
+    if ((k === 'sig_class' || k === 'ps_lang') && typeof v === 'string') out[k] = v;
+    if (k === 'check_ms' && typeof v === 'number') out[k] = v;
+  }
+  return out;
+}
+
+function noteUpdateFailure(stage: UpdateStage, message: string, err?: unknown): void {
   const cls = classifyUpdateError(message);
   if (!failures.first(stage, cls)) return;
-  captureUpdate('update_failed', { updater: currentUpdater(), stage, class: cls });
+  captureUpdate('update_failed', { updater: currentUpdater(), stage, class: cls, ...signatureCheckProps(err) });
 }
 
 function beginDownload(level: 'mandatory' | 'optional'): void {
@@ -642,14 +687,20 @@ function ensureAutoUpdater(): AutoUpdater | null {
   // actually finds something, so the Settings status label never flips on its
   // own when a focus/wake/timer check runs.
   autoUpdater.on('checking-for-update', () => {
+    checkReport.begin(checkTrigger(), Date.now(), process.uptime());
     if (!isBackgroundDiscovery()) send(IpcChannel.app.updateChecking);
   });
 
-  autoUpdater.on('update-not-available', () => {
+  autoUpdater.on('update-not-available', (info: unknown) => {
+    // The Velopack adapter says when a newer version exists but is held back here.
+    const heldBy = heldByFrom(info);
+    noteCheckEnded(heldBy ? { result: 'held', heldBy, to: versionOf(info) } : { result: 'none' });
     if (!isBackgroundDiscovery()) send(IpcChannel.app.updateNotAvailable);
   });
 
   autoUpdater.on('update-available', (info: unknown) => {
+    const to = versionOf(info);
+    noteCheckEnded({ result: 'found', to, level: to ? deriveLevel(app.getVersion(), to) : undefined });
     void handleUpdateAvailable(info);
   });
 
@@ -700,14 +751,16 @@ function ensureAutoUpdater(): AutoUpdater | null {
     // looks identical from here and would otherwise go unnoticed.
     if (isMissingReleaseArtifacts(err)) {
       logger.warn(`updater: ignoring feed entry with no installable assets (${message})`);
+      noteCheckEnded({ result: 'none' });
       if (!isBackgroundDiscovery()) send(IpcChannel.app.updateNotAvailable);
       return;
     }
     logger.warn(`updater error: ${message}`);
     const stage: UpdateStage = macPrepare ? 'prepare' : download ? 'download' : 'check';
+    if (stage === 'check') noteCheckEnded({ result: 'error', errorClass: classifyUpdateError(message) });
     if (stage === 'download') download = null;
     if (stage === 'prepare') finishMacPrepare(false);
-    noteUpdateFailure(stage, message);
+    noteUpdateFailure(stage, message, err);
     send(IpcChannel.app.updateError, message);
   });
 
@@ -801,7 +854,7 @@ async function handleUpdateAvailable(info: unknown): Promise<void> {
     logger.warn(`updater: mandatory downloadUpdate failed (${message})`);
     if (download) {
       download = null;
-      noteUpdateFailure('download', message);
+      noteUpdateFailure('download', message, err);
     }
     send(IpcChannel.app.updateError, message);
   }
@@ -1095,13 +1148,30 @@ export interface UpdaterInitDeps {
    * beta can reach the beta that fixes it.
    */
   safeMode?: boolean;
+  /**
+   * 261203 (T614, launch speed): leave the update backend to a later
+   * startUpdaterBackend() call instead of starting it here. The backend is
+   * electron-updater's module graph (about 160 files, ~75 ms of synchronous
+   * loading on a fast Linux box and the bulk of a ~1 s ready -> window gap on
+   * Windows) or the Velopack UpdateManager, plus the startup check and the
+   * focus/wake/timer check triggers. Everything else (pushes held, what's-new,
+   * the channel read) still starts here. A renderer call that needs the
+   * backend before then (manual check, channel toggle) loads it on demand.
+   */
+  deferBackend?: boolean;
 }
+
+/** True once initUpdater ran (startUpdaterBackend does nothing before). */
+let initialized = false;
+/** True once startUpdaterBackend ran (it runs at most once). */
+let backendStarted = false;
 
 export function initUpdater(deps: UpdaterInitDeps): void {
   getMainWindow = deps.getMainWindow;
   if (deps.holdPushes) heldPushes = heldPushes ?? [];
   const safeMode = deps.safeMode === true;
   safeModeActive = safeMode;
+  initialized = true;
   // Flow D — what's-new on launch (skipped in dev internally). Memoized so the
   // renderer's pull (getPendingWhatsNew) shares this one computation.
   // Not in safe mode: it records lastSeenVersion, and the changelog belongs
@@ -1116,12 +1186,13 @@ export function initUpdater(deps: UpdaterInitDeps): void {
   // Notices — startup leg of the shared cadence (260725). Runs in dev as well.
   if (!safeMode && deps.startupNotices !== false) void refreshNotices('startup');
 
-  const au = ensureAutoUpdater();
   // Seed the channel from persisted config BEFORE the first check, so an
   // advanced-updates user checks the beta feed from the first check on. Config
   // load is async and best-effort: on any failure we keep the safe stable
   // default (a normal user must never be silently moved onto a beta). The lazy
-  // import keeps configStore out of updater's cold-start graph.
+  // import keeps configStore out of updater's cold-start graph. The backend
+  // may load before or after this settles: ensureAutoUpdater seeds it from
+  // allowPrerelease, and this sets it on a backend that is already there.
   channelInit = (async () => {
     if (deps.channelReady) {
       await Promise.race([
@@ -1137,10 +1208,29 @@ export function initUpdater(deps: UpdaterInitDeps): void {
       logger.warn(`updater: advanced-updates config read failed (${(err as Error).name})`);
     }
     if (safeMode && isPrereleaseVersion(app.getVersion())) allowPrerelease = true;
-    if (au) au.allowPrerelease = allowPrerelease;
+    if (autoUpdater) autoUpdater.allowPrerelease = allowPrerelease;
   })();
-  if (au && !safeMode) {
-    // Flow A — startup auto-check.
+
+  if (!deps.deferBackend) startUpdaterBackend();
+}
+
+/**
+ * Load the update backend (electron-updater or the Velopack UpdateManager),
+ * start the startup auto-check (Flow A) and attach the automatic check
+ * triggers. initUpdater runs this itself unless `deferBackend` was set, in
+ * which case boot.ts calls it once the first window is up (T614). Runs once;
+ * does nothing before initUpdater.
+ */
+export function startUpdaterBackend(): void {
+  if (!initialized || backendStarted) return;
+  backendStarted = true;
+  // A manual check or the channel toggle may have loaded it already; then
+  // this returns that same, already wired instance.
+  const au = ensureAutoUpdater();
+  // Not while the safe-mode screen owns the updater (from the start, or an
+  // in-process start failure since): it asks for its own check.
+  if (au && !safeModeActive) {
+    // Flow A — startup auto-check, on the channel read at init.
     void (async () => {
       await channelInit;
       au.checkForUpdates().catch((err: unknown) => {
@@ -1162,7 +1252,8 @@ export function initUpdater(deps: UpdaterInitDeps): void {
   // share the same throttle + background-only softenings: an already-seen
   // version is not re-handled, and checking/not-available stay silent. apply is
   // NOT softened — "now" means critical, so running apps restart too (see
-  // handleUpdateAvailable).
+  // handleUpdateAvailable). The throttle was seeded at init, so attaching
+  // these a few seconds later changes no check.
   setInterval(() => maybeBackgroundCheck('periodic'), PERIODIC_CHECK_INTERVAL_MS);
 
   if (!eventsWired) {
@@ -1300,7 +1391,7 @@ export async function downloadAcceptedUpdate(): Promise<void> {
     logger.warn(`updater: downloadUpdate failed (${message})`);
     if (download) {
       download = null;
-      noteUpdateFailure('download', message);
+      noteUpdateFailure('download', message, err);
     }
     send(IpcChannel.app.updateError, message);
   }

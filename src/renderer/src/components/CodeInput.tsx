@@ -10,18 +10,22 @@
  * mean passing a number here, not editing a component.
  *
  * Keyboard contract:
- *  - a digit fills the focused cell and advances
+ *  - a digit fills the focused cell and advances; on a filled cell it replaces
+ *    the digit and advances
  *  - Backspace clears the focused cell, or steps back when it is already empty
  *  - Left/Right move without editing
  *  - paste fills forward from the focused cell, ignoring separators, so a
- *    "123-456" copied out of a mail client lands correctly
+ *    "123-456" copied out of a mail client lands correctly; a whole code fills
+ *    all cells wherever it is pasted
+ *  - focus never rests on an empty cell past the first empty one: clicking or
+ *    tabbing there lands on the next digit to type, as in one text input
  *  - Enter submits via onComplete when the code is full
  *
  * Non-digits never enter the value. The mail client is free to render the code
  * however it likes; the field only ever holds what Supabase will accept.
  */
 import React, { useEffect, useRef } from 'react';
-import { backspaceAt, digitsOnly, typedInto, writeAt } from '../lib/codeEntry';
+import { backspaceAt, digitsOnly, entryCell, typedInto, writeAt } from '../lib/codeEntry';
 import styles from './CodeInput.module.css';
 
 export interface CodeInputProps {
@@ -64,6 +68,15 @@ export function CodeInput({
    * intact re-fires it on the next keystroke elsewhere in the panel.
    */
   const firedFor = useRef<string | null>(null);
+  /**
+   * The value as of the last edit, not the last render. An edit calls
+   * onChange and then moves focus in the same handler, so the target cell's
+   * onFocus runs before the parent re-renders; reading the render's `value`
+   * there would see the code without the digit just typed and bounce focus
+   * back one cell.
+   */
+  const latest = useRef(value);
+  latest.current = value;
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -71,6 +84,23 @@ export function CodeInput({
     const t = window.setTimeout(() => cells.current[0]?.focus(), 60);
     return () => window.clearTimeout(t);
   }, [autoFocus]);
+
+  /**
+   * The caller disables the field while it checks a code, and disabling the
+   * focused cell drops focus. When a refused code comes back cleared, the
+   * caret has to be waiting in the first cell again, or the retry starts with
+   * a click. Only reclaimed when nothing else took focus in the meantime.
+   */
+  const wasDisabled = useRef(disabled);
+  useEffect(() => {
+    const was = wasDisabled.current;
+    wasDisabled.current = disabled;
+    if (!was || disabled) return;
+    const active = document.activeElement;
+    const elsewhere =
+      active && active !== document.body && !cells.current.includes(active as HTMLInputElement);
+    if (!elsewhere) cells.current[entryCell(latest.current, length, length)]?.focus();
+  }, [disabled, length]);
 
   useEffect(() => {
     if (value.length === length && firedFor.current !== value) {
@@ -87,6 +117,7 @@ export function CodeInput({
   };
 
   const apply = (edit: { next: string; focus: number }): void => {
+    latest.current = edit.next;
     onChange(edit.next);
     focusCell(edit.focus);
   };
@@ -150,7 +181,11 @@ export function CodeInput({
           onChange={(e) => onCellChange(i, e.target.value)}
           onKeyDown={(e) => onKeyDown(i, e)}
           onPaste={(e) => onPaste(i, e)}
-          onFocus={(e) => e.target.select()}
+          onFocus={(e) => {
+            const at = entryCell(latest.current, i, length);
+            if (at !== i) focusCell(at);
+            else e.target.select();
+          }}
         />
       ))}
     </div>

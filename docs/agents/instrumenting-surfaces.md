@@ -87,6 +87,23 @@ closed session itself ends as `bot_session_ended` reason `world_closed` with
 `LAN_NOT_OPEN` ends are unchanged. Tests set `worldWaitMs: 0` for the old
 immediate refusal.
 
+**Why a Minecraft body dropped (261111, 261205).** `mc_session_actions`
+counts post-spawn drops: `body_drops`, `body_rejoins`, `drop_<class>`
+(`dropClassFor` in connect.js: kick / keepalive / socket / reset / other;
+`reset` = a socket error ECONNRESET / ECONNABORTED / EPIPE before nmp's bare
+`socketClosed` end), `drop_ping_failed` plus how the 3 liveness pings failed
+(`drop_ping_refused` = the LAN port closed, `drop_ping_timeout` = the host
+hung), `drop_kick_code` (latest kicked drop, `kickReasonCode`), and
+`rejoin_ms_total` / `rejoin_ms_max` (drop to re-spawn of in-process
+rejoins). Main adds `host_process` (alive / gone / unknown: is the Java
+process that hosted the world still running, `lastLanWorldPid` +
+`hostProcessState` in lanWatcher.ts) to `bot_session_ended` reason
+`world_closed`, and `host_restarted` (the world came back in a different
+process) to `world_wait_ended` trigger `world_closed` when both pids are
+known. In 14 days to 261205 every drop without a kick was followed by a
+dead ping and the world stayed away 17 s or more, so these fields are what
+tells a player leaving the world from a Minecraft crash or hang.
+
 **Goodbyes can set up the next session (261008, retention fix 2(c)).** Every
 goodbye tool (bot `quit_game` / `end_call`, chat-surface `quit_game` /
 `end_call`) takes an optional `next_time` field (prompt text in
@@ -621,7 +638,34 @@ start, Node's performance clock): `boot_entry`, `app_import_start`,
 `window_created`, `scope`, `migrations`, `ipc_ready`, `auth_ready`,
 `bootstrap_done`, `ready_to_show`. The gap `ready` to `bootstrap_start` is the
 Windows pending-update / repair check; `window_created` to `ready_to_show` is
-the renderer bundle load. `app_first_view {view_kind, ms_since_process_start,
+the renderer bundle load. 261201 added `launch_update_check`,
+`window_create_start` and `system_proxy`; `launch_update_check` to
+`bootstrap_start` is the repair hand-off plus the pending-update apply.
+261202: that apply skips Velopack's package scan (~1 s on slow Windows
+launches) unless `packages\SeiStaged` holds something newer than the running
+version (`stageMayHoldUpdate`); `velopack_pending_scan_ms` is present only on
+launches that still ran the scan. 261203 (T614): `ready` to
+`updater_started` no longer loads the update backend (electron-updater's
+~160-file module graph, ~1 s p50 on Windows 0.7.1); boot.ts starts it 3 s
+after the main renderer's ready ping, or 20 s after ready at the latest
+(`updaterDefer.ts`, `updater.ts startUpdaterBackend`). Its load is
+`updater_deferred_start` to `updater_deferred_done`, present in an event only
+when it happened before it (in `app_first_view` it means the load landed in
+front of the first view). 261204 (T623): `boot_entry` is split.
+`entry_graph_loaded` is stamped by the first entry module body
+(remoteDebugGuard.ts), so up to it is Electron's own start plus loading the
+entry's static graph; packaged Windows adds `velopack_loaded` (the velopack
+native addon), `velopack_run` (`VelopackApp.run()`), `velopack_boot_done`
+(UpdateManager probe, apply check) and `velopack_migration_done` (NSIS ->
+Velopack early boot), all before `boot_entry`. 261206 (T639): `run()`
+skips its package scan (it opens every `*-full.nupkg` in `packages\`, 1-3 s
+on field launches) when every full package there is the running version's
+(`quietRunLocator`); `velopack_run_scan_ms` is present only on launches that
+still ran it (an old or pending package is there). Electron holds `ready` until
+the ESM entry's top-level await (the app import) settles, so moving a module
+from boot.ts's static graph into the app graph only moves the mark: a real
+gain has to leave both graphs (safe-mode screen and posthog-node since
+261204). `app_first_view {view_kind, ms_since_process_start,
 waited_auth_ms, renderer_ms, first_of_process, window_visible, <phase>_ms...}` is the first
 real view after the boot splash (renderer `lib/firstView.ts`, rebuilt in main:
 `view_kind` from a closed list, else `other`; `ms_since_process_start` stamped

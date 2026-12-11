@@ -3,6 +3,8 @@
  * app_first_view props rebuilt in main (shape only).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { firstViewProps, markStartup, resetStartupMarksForTest, startupMark, startupMarkProps } from './startupMarks';
 
 beforeEach(() => {
@@ -56,6 +58,30 @@ describe('firstViewProps', () => {
     expect(p.waited_auth_ms).toBe(30 * 60_000);
   });
 
+  it('keeps the renderer boot phases bounded and drops anything else (T627)', () => {
+    const p = firstViewProps(
+      {
+        view_kind: 'home',
+        renderer_ms: 1500,
+        renderer_script_start_ms: 120.4,
+        renderer_ipc_ready_ms: 800.6,
+        renderer_node_init_ms: 48.2,
+        renderer_preload_done_ms: 1702,
+        renderer_route_ms: 1e12,
+        renderer_config_ms: -3,
+        renderer_bogus_ms: 5,
+        email: 'user@example.com',
+      },
+      3000,
+    );
+    expect(p).toMatchObject({ renderer_script_start_ms: 120, renderer_ipc_ready_ms: 801, renderer_route_ms: 30 * 60_000 });
+    // 261207 (T651): the preload's phases pass through too.
+    expect(p).toMatchObject({ renderer_node_init_ms: 48, renderer_preload_done_ms: 1702 });
+    expect(p).not.toHaveProperty('renderer_config_ms');
+    expect(p).not.toHaveProperty('renderer_bogus_ms');
+    expect(p).not.toHaveProperty('email');
+  });
+
   it('accepts a malformed payload', () => {
     expect(firstViewProps(null, 5)).toMatchObject({ view_kind: 'other', ms_since_process_start: 5 });
   });
@@ -74,5 +100,53 @@ describe('ipc_ready watchdog props (261123 review)', () => {
     m.markStartup('ipc_ready');
     expect(m.ipcReadySlowProps(62_000)).toBeNull();
     m.resetStartupMarksForTest();
+  });
+});
+
+describe('bootstrap pre-window path (261201 launch speed)', () => {
+  // bootstrap() must reach createMainWindow without yielding: any await there
+  // lets work queued at ready (the system-proxy undici import, ~80 ms here and
+  // far more on a cold Windows start) run in front of the window.
+  it('has no await between bootstrap_start and createMainWindow', () => {
+    const src = readFileSync(resolve(__dirname, 'index.ts'), 'utf-8');
+    const start = src.indexOf("markStartup('bootstrap_start');");
+    const end = src.indexOf('mainWindow = createMainWindow(', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const code = src
+      .slice(start, end)
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('//'))
+      .join('\n');
+    expect(code).not.toMatch(/\bawait\b/);
+    expect(code).toContain("markStartup('window_create_start');");
+  });
+});
+
+describe('main static import graph (261204 launch speed, T623)', () => {
+  // Electron holds `ready` until the ESM entry's top-level await (the app
+  // import) settles, so every static import of boot.ts and index.ts loads in
+  // front of the window. These two are only needed later.
+  const staticImports = (file: string) =>
+    readFileSync(resolve(__dirname, file), 'utf-8')
+      .split('\n')
+      .filter((l) => /^import\s(?!type\b)/.test(l) || /^\s*}\s*from\s/.test(l) || /^import\s+'/.test(l))
+      .join('\n');
+
+  it('boot.ts loads the safe-mode screen only in safe mode', () => {
+    expect(staticImports('boot.ts')).not.toMatch(/safeMode\//);
+    expect(readFileSync(resolve(__dirname, 'boot.ts'), 'utf-8')).toContain("import('./safeMode/safeModeWindow')");
+  });
+
+  it('analytics.ts loads posthog-node inside init, not statically', () => {
+    const src = readFileSync(resolve(__dirname, 'analytics.ts'), 'utf-8');
+    expect(src).not.toMatch(/^import\s+\{[^}]*\bPostHog\b[^}]*\}\s+from\s+'posthog-node'/m);
+    expect(src).toContain("await import('posthog-node')");
+  });
+
+  it('remoteDebugGuard.ts stamps entry_graph_loaded before its own work', () => {
+    const src = readFileSync(resolve(__dirname, 'remoteDebugGuard.ts'), 'utf-8');
+    expect(src.indexOf("markStartup('entry_graph_loaded')")).toBeGreaterThan(0);
+    expect(src.indexOf("markStartup('entry_graph_loaded')")).toBeLessThan(src.indexOf('remoteDebuggingVerdict({'));
   });
 });

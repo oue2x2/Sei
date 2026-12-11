@@ -62,6 +62,8 @@ export type ReactionSkip =
   | 'silence'
   /** 261105 (T336): she already talked about every change while the editor was open (a live line, a talk turn). */
   | 'seen_live'
+  /** 261207 (T643a): her persona is flagged for Sei cloud. */
+  | 'persona_flagged'
   | 'error';
 
 /** Why no reaction now (before the plan read), or null when she may react. Pure. */
@@ -103,6 +105,8 @@ export function reactionSkipFor(outcome: PokeOutcome): ReactionSkip {
       return 'not_live';
     case 'occupied':
       return 'in_game';
+    case 'persona_flagged':
+      return 'persona_flagged';
     default:
       return 'error';
   }

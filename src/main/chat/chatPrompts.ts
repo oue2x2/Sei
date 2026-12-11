@@ -248,6 +248,10 @@ export interface BuildSystemArgs {
  * "including one from earlier, when they are leaving" kept 5.5 at 33% on
  * plans-before-goodbye, the look-back wording reached 92% (4.5 at 100% both).
  * Static text, so it costs tokens but no cache miss.
+ * 261202: the saved-note sentence. With the pass-71 transcript marker, a fact
+ * told after a save was skipped more often (a correction right after a save,
+ * a baby's name after "became an aunt" was saved); the sentence says the
+ * marker covers only the note it quotes.
  */
 export const CHAT_MEMORY_CHECK =
   'Memory check: when the player shares what is going on in their life, especially something stressful, exciting or annoying, that is exactly what a friend remembers and asks about later. ' +
@@ -255,6 +259,7 @@ export const CHAT_MEMORY_CHECK =
   'a name of someone or a pet, where they live or work, an exam or trip or other event coming up, something they love or hate, a request about how you talk to them or what to avoid, ' +
   'or a plan you two agreed on. ' +
   'When they say goodbye, look back over this conversation: anything above that you would want next time and have not saved yet (a plan for tomorrow, something they told you) goes into remember() now, since this conversation will be gone. ' +
+  'A "[you saved a note to your memory here: ...]" line in the conversation shows a note you already saved, and it holds just what it quotes: a new detail or a change the player tells you after it gets its own remember() call. ' +
   'If there is nothing like that, just reply.';
 
 /**
@@ -266,9 +271,16 @@ export const CHAT_MEMORY_CHECK =
  * Freezing effect". The same rule only in CHAT_BASELINE (block 0) did not move
  * it (scripts/search-qa/chat.qa.ts, 12 samples each). This frames the results
  * as notes she retells, not text she passes on. Static text, no cache miss.
+ * 261201 (pass 71): labelled "Search results:" rather than "Search check:".
+ * Read last on every turn, a "check" label (and any line about the choice to
+ * search) had the model report that choice in its reply when it answered from
+ * what it knew ("i know that one without looking it up"). The label and the
+ * CHAT_BASELINE search paragraph rewrite (answer when you know it, search in
+ * the same turn when you are not sure) took that from about 1 in 10 factual
+ * answers to 3 in 160 over five characters (Haiku 5.5, replayed turns).
  */
 export const CHAT_SEARCH_CHECK =
-  'Search check: what a search finds is notes for you, written in the style of the pages, not yours. ' +
+  'Search results: what a search finds is notes for you, written in the style of the pages, not yours. ' +
   'When you answer from them, retell the one or two facts that matter the way you would text a friend, in your usual voice and casing, short. ' +
   'Do not copy sentences or phrases from the pages, even short ones.';
 
@@ -366,9 +378,12 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
       (languageDirective ? `${languageDirective}\n\n` : '') +
       (isGame
         ? ''
-        : 'Player messages are prefixed with the time they were sent, like "[3 Jul 10:34]". ' +
-          'Use it to notice gaps — a new day or a long silence deserves acknowledgment, not mid-conversation continuity. ' +
-          'Never copy the format: your own replies must not contain timestamps.\n\n' +
+        : // sei#62 (261207): described in words. The quoted example ("[3 Jul
+          // 10:34]") was copied into replies by small local models, once as
+          // the whole reply, like the lookup note CHAT_BASELINE used to quote.
+          'Each player message starts with the date and time it was sent. ' +
+          'Use it to notice gaps: a new day or a long silence deserves acknowledgment, not mid-conversation continuity. ' +
+          'Your replies never include timestamps.\n\n' +
           // What the two of you can play (260730). Static text, injected the
           // same way the launch tool's description is: nothing per-character,
           // nothing generated. It lives HERE, in the existing static block,
@@ -591,6 +606,30 @@ export function appendUncachedTail(
     last.content = [{ type: 'text', text: last.content }, { type: 'text', text: note }];
   } else if (Array.isArray(last.content)) {
     last.content.push({ type: 'text', text: note });
+  }
+}
+
+/**
+ * T630: this turn's attachment blocks (images, PDF documents, delimited text
+ * docs), added after the last cache breakpoint the same way appendUncachedTail
+ * adds a note. The row itself carries only attachmentNote() text, so the next
+ * turn rebuilds the message without the payload and the cached prefix holds;
+ * the payload is sent on this one turn only. No-op for an empty list.
+ */
+export function appendUncachedBlocks(
+  messages: Array<{ role: 'user' | 'assistant'; content: unknown }>,
+  blocks: readonly unknown[],
+): void {
+  if (!blocks.length) return;
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user') {
+    messages.push({ role: 'user', content: [...blocks] });
+    return;
+  }
+  if (typeof last.content === 'string') {
+    last.content = [{ type: 'text', text: last.content }, ...blocks];
+  } else if (Array.isArray(last.content)) {
+    last.content.push(...blocks);
   }
 }
 

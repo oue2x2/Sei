@@ -26,8 +26,29 @@
 // Knobs: --out DIR, --suites micro,convo,freeplay, --modes brain,direct,
 // --bench id,id, --brain-reps N, --direct-reps N, --convo-reps N,
 // --scripts id,id, --fp-reps N, --fp-minutes N, --fp-scenarios id,id,
-// --skip-judge, --char-b FILE (compare: arm B plays this character file;
-// the judge keeps the default card). Output: ~/suisei/reports/quality/<date>-scorecard[-quick]/.
+// --skip-judge, --char-b FILE (compare: arm B plays this character file and
+// is judged against it). Output: ~/suisei/reports/quality/<date>-scorecard[-quick]/.
+//
+// Characters (261202, so fixes stop overfitting a few fixed cards):
+//   --chars fixed      every session plays the anchor card (QE_CHARACTER, default
+//                      sui.json): the historical index series. The default here.
+//   --chars random:N   N random user-made characters (chars/pick.mjs), new each
+//                      day (--seed S, default from the date). Scripted
+//                      conversations and free play rotate over them in a Latin
+//                      square (each character gets each script once when the
+//                      counts allow); both arms of a --compare play the same
+//                      character in the same slot, so the comparison stays paired.
+//                      Each character first gets a brief from its card
+//                      (chars/brief.mjs, Haiku, cached), and the judges grade
+//                      against that character's card + brief. summary.md adds
+//                      per-character off-rates. The action micro-benchmarks stay
+//                      on the anchor card: they score server-read success, the
+//                      direct mode has no LLM at all, and keeping them fixed keeps
+//                      the B/D index parts comparable night to night.
+//   --exclude-ledger [FILE]  leave out characters a fix was tuned on (ledger
+//                      purpose "tune") and any used in the last --fresh-days (14).
+//   --any-language     allow non-English cards. Rows are user content: they and
+//                      the run dir stay private (mode 700), never in a repo.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -46,9 +67,12 @@ import { loadSession } from './transcript.mjs'
 import { COMPANION_MODEL, costOf } from './report.mjs'
 import { serverCtl, cmds, MC_DIR } from './lib/server.mjs'
 import { connectPlayer } from './lib/player.mjs'
-import { KEY_FILE } from './lib/companionProc.mjs'
+import { KEY_FILE, CHARACTER_FILE } from './lib/companionProc.mjs'
+import { loadCharacter } from './lib/character.mjs'
 import { rng } from './lib/stats.mjs'
-import { computeScorecard, compareScorecards, loadRows } from './lib/scorecard.mjs'
+import { pickCharacters, LEDGER_FILE, ensurePrivateDir } from './chars/pick.mjs'
+import { ensureBrief, BRIEF_MODEL } from './chars/brief.mjs'
+import { computeScorecard, compareScorecards, loadRows, parseChars, charForSlot } from './lib/scorecard.mjs'
 import { writeScorecardReport, writeCompareReport } from './lib/scorecardReport.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -76,6 +100,7 @@ const CFG = {
   fpMinutes: Number(opt('fp-minutes', 7)),
   fpScenarios: list('fp-scenarios', ['gather_craft', 'combat_night']),
   skipJudge: flag('skip-judge'),
+  chars: opt('chars', 'fixed'),
 }
 
 // ── refs (compare mode) ─────────────────────────────────────────────────
@@ -125,6 +150,8 @@ async function main() {
     const sb = JSON.parse(fs.readFileSync(path.join(b, 'scorecard.json'), 'utf8'))
     const A = Object.values(sa.byRef)[0], B = Object.values(sb.byRef)[0]
     const cmp = compareScorecards(A, B)
+    const ma = sa.config?.chars?.mode ?? 'fixed', mb = sb.config?.chars?.mode ?? 'fixed'
+    if (ma !== mb || (ma === 'random' && sa.config.chars.set !== sb.config.chars.set)) cmp.charsWarning = `the runs played different characters (${ma === 'random' ? sa.config.chars.set : 'fixed'} vs ${mb === 'random' ? sb.config.chars.set : 'fixed'}); convo and free-play deltas mix character and code`
     writeCompareReport(path.join(out, 'compare.md'), { labelA: path.basename(a), labelB: path.basename(b), A, B, cmp })
     log(`wrote ${path.join(out, 'compare.md')}`)
     return
@@ -146,15 +173,37 @@ async function main() {
     refs[1].character = path.resolve(charB)
     process.env.QE_CHARACTER_BY_REPO = JSON.stringify({ [refs[1].repo]: refs[1].character })
   }
-  const OUT = path.resolve(opt('out', path.join(os.homedir(), 'suisei', 'reports', 'quality', `${date}-scorecard${QUICK ? '-quick' : ''}${refs.length === 2 ? '-compare' : ''}`)))
+  const charMode = parseChars(CFG.chars)
+  if (charB && charMode.mode !== 'fixed') throw new Error('--char-b is a card edit of the anchor character; use it with --chars fixed')
+  const OUT = path.resolve(opt('out', path.join(os.homedir(), 'suisei', 'reports', 'quality', `${date}-scorecard${QUICK ? '-quick' : ''}${refs.length === 2 ? '-compare' : ''}${charMode.mode === 'random' ? '-rot' : ''}`)))
   fs.mkdirSync(OUT, { recursive: true })
-  const config = { started: new Date().toISOString(), quick: QUICK, cfg: CFG, refs, argv, suiteSeconds: {} }
+  const anthropic = new Anthropic({ apiKey: fs.readFileSync(KEY_FILE, 'utf8').trim(), maxRetries: 3, timeout: 600000 })
+  let rot = []
+  const charsCfg = { mode: charMode.mode, anchor: loadCharacter(CHARACTER_FILE).name }
+  if (charMode.mode === 'random') {
+    // Transcripts will hold user characters' lines: keep the run dir private.
+    ensurePrivateDir(OUT)
+    const exI = argv.indexOf('--exclude-ledger')
+    const exFile = exI >= 0 ? (argv[exI + 1] && !argv[exI + 1].startsWith('--') ? argv[exI + 1] : LEDGER_FILE) : null
+    const set = pickCharacters({
+      n: charMode.n, seed: opt('seed', null), excludeLedger: exFile, freshDays: Number(opt('fresh-days', 14)),
+      anyLanguage: flag('any-language'), purpose: refs.length === 2 ? 'compare' : 'eval', label: OUT, log: (m) => log(`chars: ${m}`),
+    })
+    const briefUsage = []
+    for (const c of set.chars) {
+      const b = await ensureBrief(anthropic, c.file, { model: opt('brief-model', BRIEF_MODEL) })
+      if (!b.cached) briefUsage.push({ model: b.model, usage: b.usage })
+      log(`brief ${c.name} (${c.short}): ${b.cached ? 'cached' : 'written'}`)
+    }
+    rot = set.chars
+    Object.assign(charsCfg, { n: charMode.n, seed: set.seed, set: set.dir, excludeLedger: exFile, chars: set.chars, briefModel: opt('brief-model', BRIEF_MODEL), briefCost: briefUsage.reduce((a, x) => a + costOf(x.model, x.usage), 0) })
+  }
+  const config = { started: new Date().toISOString(), quick: QUICK, cfg: CFG, refs, argv, chars: charsCfg, suiteSeconds: {} }
   fs.writeFileSync(path.join(OUT, 'config.json'), JSON.stringify(config, null, 2))
   fs.writeFileSync(path.join(OUT, 'results.jsonl'), '')
   const addRow = (r) => fs.appendFileSync(path.join(OUT, 'results.jsonl'), JSON.stringify(r) + '\n')
   log(`output ${OUT}; refs ${refs.map((r) => `${r.label}=${r.ref}@${r.sha.slice(0, 9)}`).join(' ')}`)
 
-  const anthropic = new Anthropic({ apiKey: fs.readFileSync(KEY_FILE, 'utf8').trim(), maxRetries: 3, timeout: 600000 })
   const judges = judgeQueue(2)
 
   if (!fs.existsSync(path.join(MC_DIR, 'eula.txt'))) serverCtl('setup')
@@ -185,11 +234,12 @@ async function main() {
     if (CFG.suites.includes('convo')) {
       const t0 = Date.now()
       const scripts = CFG.scripts.map((id) => CONVO.find((c) => c.id === id)).filter(Boolean)
-      for (let rep = 1; rep <= CFG.convoReps; rep++) for (const s of scripts) for (const R of refs) {
-        const dir = await runConvoSession(s, { rep, pbot, botRepo: R.repo, outDir: path.join(OUT, 'convo'), ref: refs.length === 2 ? R.label : 'HEAD' })
+      for (let rep = 1; rep <= CFG.convoReps; rep++) for (const [si, s] of scripts.entries()) for (const R of refs) {
+        const C = charForSlot(rot, rep, si)
+        const dir = await runConvoSession(s, { rep, pbot, botRepo: R.repo, outDir: path.join(OUT, 'convo'), ref: refs.length === 2 ? R.label : 'HEAD', characterFile: C?.file ?? R.character ?? null, tag: C?.short ?? '' })
         const ev = fs.readFileSync(path.join(dir, 'companion.events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-        addRow({ suite: 'convo', refLabel: R.label, id: path.basename(dir), script: s.id, rep, dir, companionCost: costOf(COMPANION_MODEL, llmUsage(ev)) })
-        log(`convo ${s.id} #${rep}${refs.length === 2 ? ` [${R.label}]` : ''}: played`)
+        addRow({ suite: 'convo', refLabel: R.label, id: path.basename(dir), script: s.id, rep, dir, char: C ? { short: C.short, name: C.name } : undefined, companionCost: costOf(COMPANION_MODEL, llmUsage(ev)) })
+        log(`convo ${s.id} #${rep}${C ? ` ${C.name}` : ''}${refs.length === 2 ? ` [${R.label}]` : ''}: played`)
         if (!CFG.skipJudge) judges.add(async () => { const l = await judgeConvoSession(anthropic, dir); log(`judged ${path.basename(dir)}: ${l.labels.filter((x) => x.label === 'off').length}/${l.labels.length} off`) })
       }
       config.suiteSeconds.convo = Math.round((Date.now() - t0) / 1000)
@@ -203,17 +253,18 @@ async function main() {
     const t0 = Date.now()
     const { runSession } = await import('./run.mjs')
     const scen = CFG.fpScenarios.map((id) => SCENARIOS.find((s) => s.id === id)).filter(Boolean)
-    for (let rep = 1; rep <= CFG.fpReps; rep++) for (const sc of scen) for (const R of refs) {
-      const id = `${sc.id}-${String(rep).padStart(2, '0')}${refs.length === 2 ? `-${R.label}` : ''}`
+    for (let rep = 1; rep <= CFG.fpReps; rep++) for (const [si, sc] of scen.entries()) for (const R of refs) {
+      const C = charForSlot(rot, rep, si)
+      const id = `${sc.id}-${String(rep).padStart(2, '0')}${C ? `-${C.short}` : ''}${refs.length === 2 ? `-${R.label}` : ''}`
       const dir = path.join(OUT, 'freeplay', id)
       // Same seed for both refs and every rerun: the player's coin flips match.
       const seed = [...`${sc.id}:${rep}`].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7)
       try {
-        const r = await runSession(sc, dir, { minutes: CFG.fpMinutes, rng: rng(seed), botRepo: R.repo })
+        const r = await runSession(sc, dir, { minutes: CFG.fpMinutes, rng: rng(seed), botRepo: R.repo, characterFile: C?.file ?? R.character ?? undefined })
         if (!r.ok) { log(`freeplay ${id}: companion failed`); continue }
       } catch (e) { log(`freeplay ${id} crashed: ${e?.message}`); continue }
       const sess = loadSession(dir)
-      addRow({ suite: 'freeplay', refLabel: R.label, id, scenario: sc.id, rep, dir, minutes: CFG.fpMinutes, companionCost: costOf(COMPANION_MODEL, sess.usage), playerCost: costOf('claude-haiku-5-5', sess.meta.usage?.player) })
+      addRow({ suite: 'freeplay', refLabel: R.label, id, scenario: sc.id, rep, dir, char: C ? { short: C.short, name: C.name } : undefined, minutes: CFG.fpMinutes, companionCost: costOf(COMPANION_MODEL, sess.usage), playerCost: costOf('claude-haiku-5-5', sess.meta.usage?.player) })
       log(`freeplay ${id}: played`)
       if (!CFG.skipJudge) judges.add(async () => { const l = await judgeSession(anthropic, dir); log(`judged ${id}: ${l.labels.filter((x) => x.label === 'off').length}/${l.labels.length} off`) })
     }

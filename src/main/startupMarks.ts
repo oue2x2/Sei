@@ -4,13 +4,42 @@
  * once, and the first-show event (`app_window_shown`) carries them as flat
  * `<phase>_ms` props so slow launches can be split by phase in the field.
  *
- * Cheap on purpose: no I/O, no imports beyond node:perf_hooks, safe to import
+ * Cheap on purpose: no I/O, no imports beyond node:perf_hooks and the
+ * constants-only shared/firstViewMarks.ts, safe to import
  * from boot.ts (loaded in safe mode too). Only the first stamp of a phase
  * counts; a reopened window (macOS Dock) never moves the launch numbers.
  */
 import { performance } from 'node:perf_hooks';
+import { RENDERER_PHASES, rendererPhaseKey } from '../shared/firstViewMarks';
 
 export type StartupPhase =
+  /**
+   * 261204 (T623): the entry's static module graph (the bundled boot chunks
+   * plus zod and semver) is loaded and linked, and the first entry module body
+   * (remoteDebugGuard.ts) is about to run. Up to here is Electron's own start
+   * plus that load; from here to boot_entry is the side-effect modules below.
+   */
+  | 'entry_graph_loaded'
+  /**
+   * 261204 (T623), packaged Windows only: velopackBoot.ts loaded the velopack
+   * native addon. From entry_graph_loaded is that load.
+   */
+  | 'velopack_loaded'
+  /**
+   * 261206 (T639), packaged Windows only: VelopackApp.run() was left its
+   * package scan (it opens every *-full.nupkg in packages\, 1-3 s on slow
+   * launches), stamped just before run(). Absent when every full package there
+   * is the running version's, so the scan could do nothing and is pointed at
+   * an empty folder (the usual launch). From velopack_loaded is the cheap
+   * folder check that decides.
+   */
+  | 'velopack_run_scan'
+  /** 261204 (T623), packaged Windows only: VelopackApp.run() returned (hooks, locator, package scan). */
+  | 'velopack_run'
+  /** 261204 (T623), packaged Windows only: velopackBoot.ts finished (UpdateManager probe, apply check). */
+  | 'velopack_boot_done'
+  /** 261204 (T623), packaged Windows only: velopackMigration.ts finished its early boot step. */
+  | 'velopack_migration_done'
   /** boot.ts started evaluating (the entry graph is loaded by then). */
   | 'boot_entry'
   /** boot.ts is about to import the app graph (app.js). */
@@ -21,12 +50,46 @@ export type StartupPhase =
   | 'ready'
   /** The updater was initialised (boot.ts, on ready, before the app's own ready handler). */
   | 'updater_started'
+  /**
+   * 261203 (T614): the deferred updater backend (electron-updater's module
+   * graph or the Velopack UpdateManager, the startup check, the check
+   * triggers) started loading, a few seconds after the main window's
+   * renderer mounted (or 20 s after ready at the latest). Up to
+   * updater_deferred_done is that load. Present in app_first_view only when
+   * it landed before the first view.
+   */
+  | 'updater_deferred_start'
+  /** The deferred updater backend finished its synchronous start. */
+  | 'updater_deferred_done'
+  /**
+   * 261201: the app's ready handler finished its synchronous setup and the
+   * launch's update checks (Velopack self-repair hand-off, then the pending
+   * update apply) started. Up to bootstrap_start is those checks alone.
+   */
+  | 'launch_update_check'
+  /**
+   * 261202: the Windows pending-update apply ran Velopack's package scan
+   * (the stage folder may hold a newer staged copy). Absent when the cheap
+   * stage-folder check skipped it, the usual launch.
+   */
+  | 'velopack_pending_scan'
   /** bootstrap() started (after the Windows pending-update check). */
   | 'bootstrap_start'
   /** The data scope is known (stored session read). */
   | 'scope'
+  /** 261201: createMainWindow was called; up to window_created is the BrowserWindow itself. */
+  | 'window_create_start'
   /** The main window was created and its renderer load started. */
   | 'window_created'
+  /**
+   * 261201: main's system-proxy dispatcher is installed (systemProxy.ts). Its
+   * undici import blocked the main thread wherever it landed (0.8-2 s after
+   * window_created on slow Windows launches, holding up the window's first
+   * page). 261207 (T652): the install no longer loads the undici package
+   * (only on the first proxied request), so this lands a few ms after
+   * window_created.
+   */
+  | 'system_proxy'
   /** One-shot migrations and the other pre-window setup finished. */
   | 'migrations'
   /** Every IPC handler is registered (the renderer's calls are answered from here on). */
@@ -106,8 +169,6 @@ const FIRST_VIEW_KINDS = new Set([
   'skin-setup',
   'sui-meet',
   'awaken',
-  'auth-choice',
-  'onboarding',
   'mc-setup',
   'games-picker',
 ]);
@@ -121,7 +182,9 @@ function boundedMs(v: unknown): number | undefined {
 
 /**
  * `app_first_view` props, rebuilt in main (shape only): the view kind from a
- * closed list (anything else is `other`), the renderer's two timings bounded,
+ * closed list (anything else is `other`), the renderer's timings bounded
+ * (its two totals plus, 261205 T627, its `renderer_<phase>_ms` boot phases
+ * from shared/firstViewMarks.ts),
  * `ms_since_process_start` stamped here on arrival, and main's phase marks.
  * Only the first one per process counts as the launch's (`first_of_process`);
  * a renderer reload or a reopened window reports again with it false.
@@ -139,6 +202,11 @@ export function firstViewProps(raw: unknown, nowMs: number = performance.now()):
   if (waited !== undefined) out.waited_auth_ms = waited;
   const renderer = boundedMs(r.renderer_ms);
   if (renderer !== undefined) out.renderer_ms = renderer;
+  for (const phase of RENDERER_PHASES) {
+    const key = rendererPhaseKey(phase);
+    const ms = boundedMs(r[key]);
+    if (ms !== undefined) out[key] = ms;
+  }
   return { ...out, ...startupMarkProps() };
 }
 

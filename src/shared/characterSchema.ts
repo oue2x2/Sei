@@ -888,6 +888,16 @@ export const UserConfigSchema = z.object({
    */
   chat_panel_hidden: z.boolean().optional().default(false),
   /**
+   * T630 (issue #60, product call (261206)): "Read replies aloud" in text
+   * chat, the speaker toggle in the chat composer. Off by default; one
+   * setting for the user, not per message or per companion. Hydrated into
+   * useUiStore.chatReadAloud like chat_panel_hidden. Speech goes through the
+   * call path's TTS (voice:chat-tts) but never Sei's cloud voices (261207):
+   * where the route would be cloud the toggle is hidden and a saved true is
+   * inert; see lib/voice/chatBroadcast.ts.
+   */
+  chat_read_aloud: z.boolean().optional(),
+  /**
    * Onboarding skin-setup gate. Set true when the user finishes the name/API
    * onboarding step, cleared when they finish OR skip the dedicated skin-setup
    * page. While true, the app routes to `{ kind: 'skin-setup' }` instead of home

@@ -15,6 +15,10 @@
  *    there, else move her in as above.
  *  - startSeilinkHost: every host start. Plays the first-link intro alongside
  *    the start (never before it) the first time on this account.
+ *  - 261206 (T631): before a start from the app, askRoomDisplay
+ *    (displayPick.ts) puts up the display picker when more than one display
+ *    is connected; a dismissed picker stops the launch. Main's own starts
+ *    (app start, login launch, account switch) never ask.
  *
  * 261106 (first-link flow, v3): she first moves in on a plain background, no
  * room yet (MoveInSheet). The first link plays the intro on the desktop stage
@@ -36,6 +40,7 @@ import { liveHintDismissed } from './liveHintPref';
 import { useDataStore } from '../stores/useDataStore';
 import { WORLDLINK_UPLOADED_LOOKS, worldlinkLookBlock } from './uploadedLooks';
 import { dismissWorldlinkTip } from '../worldlinkTipPref';
+import { askRoomDisplay } from './displayPick';
 
 /** Every WorldLink entry runs through here, so it also retires the chat header's one-time WorldLink tip (261119). */
 export function trackEntry(characterId: string, source: SeilinkEntrySource, action: EntryAction): void {
@@ -132,6 +137,8 @@ async function moveIn(characterId: string, source: SeilinkEntrySource): Promise<
     store.openFlow({ kind: 'sheet', characterId, reason: lookBlocked ? 'look' : room?.saved === true ? 'swap' : 'first_room', entry: source });
     return;
   }
+  // 261206: which display, before the host and her entrance (only with more than one display).
+  if ((await askRoomDisplay(characterId)) === 'cancel') return;
   trackEntry(characterId, source, 'move_in');
   const status = await startSeilinkHost(characterId, { entry: source }).catch(() => null);
   // A start that did not take opens the sheet, which has the retry and the error line.

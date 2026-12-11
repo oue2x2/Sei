@@ -298,6 +298,22 @@ export function getAuthedClient(jwt: string): SupabaseClient {
   });
 }
 
+/**
+ * 261206: a throwaway client for redeeming an email sign-in code
+ * (emailCodeLogin.ts). It keeps the session in memory only, so the verify does
+ * NOT sign the app in: main decides first whether the account owes the
+ * new-account step, then hands the session to the singleton with setSession,
+ * which is the one SIGNED_IN the app sees. Never call signOut on it: that would
+ * revoke the refresh token the singleton is about to use. Same auth-request
+ * timeout as the singleton.
+ */
+export function createEphemeralAuthClient(): SupabaseClient {
+  return createClient(getSupabaseUrl(), getSupabaseAnonKey(), {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: withAuthRequestTimeout() },
+  });
+}
+
 /** TEST-ONLY: reset the singleton so each test starts clean. Production code must not call. */
 export function _resetForTests(): void {
   client = null;

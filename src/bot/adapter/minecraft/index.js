@@ -293,6 +293,9 @@ export function createMinecraftAdapter({ bot, config, visionEnabled = false, act
     // written is not run (observers/staleAttacker.js).
     sameFight: (prevMobId, data) => sameFight(bot, prevMobId, data),
     staleTurn: (toolUses, sinceMs) => staleFightTurn(bot, toolUses, sinceMs),
+    // 261204 (pass 74): an event whose mob is gone, for the brain's drop of
+    // one she already spoke after.
+    attackerGone: (event, data) => staleAttackerText(bot, event, data) != null,
     // 261123 (pass 61): distance to a player and whether her follow is on
     // them, for a line they keep saying while she is already by their side
     // (brain ownRepeats.js repeatedAskTurn).

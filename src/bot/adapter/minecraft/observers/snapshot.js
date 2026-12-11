@@ -4,19 +4,20 @@ import { vitals } from './vitals.js'
 import { world } from './world.js'
 import { facingLine } from '../facing.js'
 import { airLine } from '../behaviors/air.js'
-import { deepWaterLine } from '../behaviors/swimOut.js'
+import { deepWaterLine, deepWaterAt } from '../behaviors/swimOut.js'
 import { inventory, heldItem } from './inventory.js'
 import { wornArmor, offHandItem, wornCounts } from '../behaviors/armor.js'
 import { aroundFeet } from './blocks.js'
 import { surveyBlocks } from './veins.js'
 import { nearbyEntities, droppedItemName, isDeadEntity, trackEntityDeaths, sameNameDeathAge } from './entities.js'
-import { sameNameDeathTag } from '../../../brain/promptLibrary.js'
+import { sameNameDeathTag, lowHpFoodText } from '../../../brain/promptLibrary.js'
 import { givenDropFor } from './givenDrops.js'
 import { trackItemSources, pickupSourcesSince } from './itemSources.js'
 import { HOSTILE_MOBS } from '../behaviors/hostiles.js'
-import { CRITICAL_HP, attackRunState, attackInFlightSuffix } from '../behaviors/attack.js'
+import { CRITICAL_HP, attackRunState, attackInFlightSuffix, lowHpFacts } from '../behaviors/attack.js'
 import { setHandles, HANDLE_TTL_MS } from './targeting.js'
 import { getCraftableEntries } from './craftable.js'
+import { craftShortLine } from '../behaviors/craft.js'
 import { getFollowTargetLabel, getFollowStuckInfo } from '../behaviors/follow.js'
 import { nextMilestone, readProgressionState, recipeNote, pickaxeLine, furnaceLine } from './progression.js'
 // 260513-wkd: centralised in_flight line rendering. Helper preserves the
@@ -112,6 +113,26 @@ export function resolveOwner(bot, pinUsername, companions) {
 // "(NaN blocks away)". Compute the straight-line distance from the raw coords
 // with a hard Number.isFinite gate on every component and return null (→ omit
 // the parenthetical) when any is non-finite. Pure + exported for unit testing.
+/**
+ * 261207 (quality pass 77): the aggro tally (observers/aggro.js) with the ids
+ * of the mobs it counts, or null when the player is not near enough for it
+ * (AGGRO_PAIR_RANGE, the same rule as the aggro line).
+ */
+function ownerAggroTally(bot, ownerEnt) {
+  const me = bot?.entity
+  if (!ownerEnt?.position || !me?.position) return null
+  try {
+    const dist = ownerDistanceBlocks(ownerEnt.position, me.position)
+    if (dist == null || dist > AGGRO_PAIR_RANGE) return null
+    return tallyAggro({
+      mobs: Object.values(bot.entities ?? {}).filter((m) => !isDeadEntity(bot, m)),
+      selfPos: me.position,
+      ownerPos: ownerEnt.position,
+      withIds: true,
+    })
+  } catch { return null }
+}
+
 export function ownerDistanceBlocks(ownerPos, selfPos) {
   if (!ownerPos || !selfPos) return null
   const ax = Number(ownerPos.x), ay = Number(ownerPos.y), az = Number(ownerPos.z)
@@ -244,6 +265,25 @@ export function hostileDistances(e, me, ownerEnt, ownerLabel) {
   return parts.length ? ` (${parts.join(', ')})` : ''
 }
 
+// 261202 (field report f385bd4a): what the "+N more" past the entity cap
+// are. A bare "+3 more" can hide skeletons in plain view behind closer
+// cows and drops, and read as "there are none". Names only (no
+// handles or coordinates): attackEntity and find look them up by name.
+const MORE_KINDS_MAX = 5
+export function moreEntitiesLine(dropped, more) {
+  const counts = new Map()
+  for (const x of Array.isArray(dropped) ? dropped : []) {
+    const e = x?.entity
+    if (!e) continue
+    const label = e.username ?? e.name ?? 'entity'
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  if (!counts.size) return `+${more} more`
+  const kinds = [...counts].slice(0, MORE_KINDS_MAX).map(([label, n]) => `${n} ${label}`)
+  if (counts.size > MORE_KINDS_MAX) kinds.push('others')
+  return `+${more} more: ${kinds.join(', ')}`
+}
+
 // Entity visibility radius (blocks). 64 = 4 chunks, the rough distance at
 // which a real Minecraft player can see and identify another player. Bumped
 // from 24 so the player stays visible (with coords) as they walk a few chunks
@@ -302,7 +342,15 @@ export function composeSnapshot(bot, opts = {}) {
   if (inFlight?.name === 'attackEntity') {
     try { fight = attackRunState(bot) } catch { fight = null }
   }
-  const ents = nearbyEntities(bot, { radius: ENTITY_RADIUS, count: MAX_ENTITIES, pin: ownerPinName, pins: companions, pinIds: fight?.targetId != null ? [fight.targetId] : [], requireLineOfSight: true })
+  // 261207 (quality pass 77): the hostiles the aggro line below puts on the
+  // player or on her are listed too, out of sight or not. In the 12-07
+  // scorecard combat_night-02 the aggro line said "creeper 1x on Alex" while
+  // `nearby entities` left it out (behind the shelter wall from where she
+  // stood), so the line had no position or distance to go with it until the
+  // creeper was 3 blocks from the player.
+  const aggroTally = ownerAggroTally(bot, owner?.player?.entity)
+  const pinIds = [...(fight?.targetId != null ? [fight.targetId] : []), ...(aggroTally?.ids ?? [])]
+  const ents = nearbyEntities(bot, { radius: ENTITY_RADIUS, count: MAX_ENTITIES, pin: ownerPinName, pins: companions, pinIds, requireLineOfSight: true })
 
   const lines = []
   // Which world this is (multi-world memory). Surfaced first so the bot anchors
@@ -358,8 +406,13 @@ export function composeSnapshot(bot, opts = {}) {
   // the combat_night eval she called attackEntity again right after it refused
   // at low health (on another mob, or after eating and expecting the bread to
   // heal her at once).
+  // 261204 (pass 74 rework): it fights a mob on her or the player at any
+  // health and only skips one farther off; the food part is read from her
+  // food bar (eating on a full bar does nothing).
   if (Number.isFinite(v.hp) && v.hp > 0 && v.hp <= CRITICAL_HP) {
-    lines.push(`low health: attackEntity will not start a mob fight at ${CRITICAL_HP} hp or less. Health comes back on its own over time while your food bar is nearly full; eating does not heal you at once.`)
+    let food = ''
+    try { food = lowHpFoodText(lowHpFacts(bot)) } catch { food = '' }
+    lines.push(`low health: two hits from dying. attackEntity still fights a mob that is on you or on the player, since walking off gives it free hits, and does not go after one farther off; the player's side is the place to be.${food}`)
   }
   if (v.sleeping) lines.push('status: sleeping')
 
@@ -434,6 +487,9 @@ export function composeSnapshot(bot, opts = {}) {
       lines.push(`  ${e.name} craftable - ${e.count}x`)
     }
   }
+  // 261203 (pass 73): a craft refused for materials stays in view with the
+  // live gap until she has it all, so a dig in between does not hide it.
+  try { const c = craftShortLine(bot, opts.recentActions); if (c) lines.push(c) } catch { /* best-effort */ }
 
   // Around feet — grouped non-air blocks in 5x4x5 cube. Implicit coords (bot
   // is standing in them); no #N handles minted (would flood the table).
@@ -518,12 +574,17 @@ export function composeSnapshot(bot, opts = {}) {
         const note = sameNameDeathTag(e.name, other)
         dists = dists ? `${dists.slice(0, -1)}; ${note})` : ` (${note})`
       }
+      // 261206 (quality pass 76): a hostile out in deep water says so, so a
+      // turn does not send her (or the player) swimming after it.
+      if (HOSTILE_MOBS.has(e.name) && deepWaterAt(bot, e.position)) {
+        dists = dists ? `${dists.slice(0, -1)}; in deep water)` : ' (in deep water)'
+      }
       // The player's own line and a companion's take no ", by <player>".
       if (!dists) dists = whereText(e.position, { skipOwner: !!e.username })
       lines.push(`  ${tag} ${label} @${x},${y},${z}${dists}`)
       handles.push([tag, { kind: 'entity', entityId: e.id, expiresAt }])
     }
-    if (ents.more > 0) lines.push(`  +${ents.more} more`)
+    if (ents.more > 0) lines.push(`  ${moreEntitiesLine(ents.dropped, ents.more)}`)
   }
 
   // Follow status — bot's awareness of its own auto-follow behavior
@@ -596,7 +657,7 @@ export function composeSnapshot(bot, opts = {}) {
       // silently omits it reads as "nothing is happening". Best-effort.
       if (dist != null && dist <= AGGRO_PAIR_RANGE) {
         try {
-          const tally = tallyAggro({
+          const tally = aggroTally ?? tallyAggro({
             mobs: Object.values(bot.entities ?? {}).filter((m) => !isDeadEntity(bot, m)),
             selfPos: me.position,
             ownerPos: ownerEnt.position,

@@ -2,9 +2,11 @@
 
 <img src="docs/readme/banner.jpg" alt="Sei: powerful and customizable AI companions for every game" width="960">
 
-<p>Sei (<a href="https://sei.gg">sei.gg</a>) is a desktop platform for building AI companions with their own personality, voice, look, and memory. They play games with you, join your calls, and watch your screen. Run them on Sei Cloud, your own AI account, or fully local.</p>
+<h3>All-in-one AI companion interface. Gaming, calling &amp; desktop avatars.</h3>
 
-[![Latest release](docs/readme/badge-release.svg)](https://github.com/sei-studio/sei/releases/latest) [![Platform](docs/readme/badge-platform.svg)](https://github.com/sei-studio/sei/releases/latest) [![License](docs/readme/badge-license.svg)](LICENSE) [![Discord](docs/readme/badge-discord.svg)](https://discord.gg/GguvhaEKXU)
+<p>Sei (<a href="https://sei.gg">sei.gg</a>) is a desktop platform for building AI companions with their own personality, voice, look, and memory. They play games with you, join your calls, watch your screen, and with WorldLink they live in a room on your desktop wallpaper. Run them on Sei Cloud, your own AI account, or fully local.</p>
+
+[![Latest release](docs/readme/badge-release.svg)](https://github.com/sei-studio/sei/releases/latest) [![Platform](docs/readme/badge-platform.svg)](https://github.com/sei-studio/sei/releases/latest) [![License](docs/readme/badge-license.svg)](LICENSE) [![Discord](docs/readme/badge-discord.svg)](https://discord.gg/WQC4wmZRCw)
 
 <a href="https://github.com/sei-studio/sei/releases/latest/download/Sei-mac-arm64.dmg"><img src="docs/readme/btn-macos.png" alt="Download for macOS" height="52"></a>&nbsp;&nbsp;<a href="https://github.com/sei-studio/sei/releases/latest/download/Sei-win-x64.exe"><img src="docs/readme/btn-windows.png" alt="Download for Windows" height="52"></a>
 
@@ -19,6 +21,8 @@ You can get started in a few minutes with no setup, completely free.
 3. **Play.** Pick a companion, or make your own, and start playing. The AI runs on Sei Cloud, so there is no API key or model to set up.
 
 Sei works with Minecraft Java Edition, Stardew Valley, and Don't Starve Together, and has chess, Draw!, voice calls, and screen sharing built in.
+
+**WorldLink.** Move a companion onto your desktop. They live in an anime-style room on your wallpaper, behind your icons, on Mac and Windows. Decorate the room together, set the lighting, add a clock or the date, and chat with them while you work.
 
 **Other ways to run** (all inside the regular app download):
 
@@ -46,7 +50,7 @@ A plain clone needs no `.env`: sign-in and Sei Cloud work through the Sei proxy.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for ideas, bug reports, and pull requests. Come chat on [Discord](https://discord.gg/GguvhaEKXU). For closer collaboration, email [team@sei.gg](mailto:team@sei.gg).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for ideas, bug reports, and pull requests. Come chat on [Discord](https://discord.gg/WQC4wmZRCw). For closer collaboration, email [team@sei.gg](mailto:team@sei.gg).
 
 ## License
 

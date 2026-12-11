@@ -73,3 +73,12 @@ together" tiles. **Mutually exclusive with a Minecraft summon** per character.
     Draws, abandoned games and a resign before the player's third move
     (`minPlayerMovesForResign`, a way out rather than a result) leave it.
     `ai_elo` is the effective Elo; `ai_elo_base` / `elo_offset` ride along.
+- **No API key (261203).** Own-key mode with no saved key used to re-run the
+  doomed LLM call on every AI move (one `surface_error move_turn_no_api_key`
+  per move, 51 in one game) while the engine fallback played in silence with
+  nothing telling the player why. The first `LOCAL_NO_API_KEY` from any turn
+  now latches `setupQuiet` (`onTurnSetupError`): the engine plays, no LLM turn
+  runs (move, chat, idle, nudge, end reaction, fold), the error is reported
+  once per game, and the state carries `aiSetup: 'no_api_key'` so the panel
+  shows one line with Add key (Playtime, My keys). `setupQuietHolds` rebuilds
+  the provider before each gated turn and lifts the quiet once it builds.

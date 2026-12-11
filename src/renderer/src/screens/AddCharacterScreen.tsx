@@ -30,6 +30,7 @@ import { sei } from '../lib/ipcClient';
 import { uiLanguage, useT } from '../lib/i18n';
 import { useUiStore } from '../lib/stores/useUiStore';
 import { useDataStore } from '../lib/stores/useDataStore';
+import { usePersonaModerationStore } from '../lib/stores/usePersonaModerationStore';
 import { useAuthStore } from '../lib/stores/useAuthStore';
 import { QuestionShell } from '../components/QuestionShell';
 import { TextField } from '../components/TextField';
@@ -201,9 +202,28 @@ export function AddCharacterScreen({ importFirst = false }: { importFirst?: bool
         username: null,
         description: null,
       };
+      // 261207 (T643a) persona moderation: on Sei cloud, check the persona
+      // before anything is sent to the cloud expander. Flagged: Go back keeps
+      // the wizard as it is; I understand creates it local-only, with the
+      // text verbatim as its prompt (no cloud expansion).
+      let toSave = draft;
+      let expand = expandPrompt;
+      const verdict = await sei
+        .checkPersonaDraft?.({ id: draft.id, name: draft.name, description: null, persona: draft.persona })
+        .catch(() => null);
+      if (verdict?.flagged) {
+        const choice = await usePersonaModerationStore.getState().ask(verdict);
+        if (choice === 'back') return null;
+        toSave = {
+          ...draft,
+          persona: { source, expanded: source },
+          metadata: { ...draft.metadata, prompt_mode: 'advanced' },
+        };
+        expand = false;
+      }
       const persisted = await sei.saveCharacter(
-        draft,
-        expandPrompt ? { expansionRequestId: requestId } : { skipExpansion: true },
+        toSave,
+        expand ? { expansionRequestId: requestId } : { skipExpansion: true },
       );
       addCharacter(persisted);
       setCreated(persisted);

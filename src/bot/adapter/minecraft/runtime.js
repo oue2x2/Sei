@@ -25,7 +25,7 @@
 // because it produced protocol kicks. Ping-then-pass-explicit gets both:
 // auto-match without the handshake-detect failure mode.
 
-import { createBotInstance, resolveServerVersion } from './connect.js'
+import { createBotInstance, resolveServerVersion, fabricSyncOutcome } from './connect.js'
 import { createMinecraftAdapter } from './index.js'
 import { classifyConnectError } from './errors.js'
 import { mcUsernameFromName } from '../../names.js'
@@ -116,13 +116,35 @@ const LIVENESS_PING_GAP_MS = 1000
 export const STABLE_CONNECTION_MS = 5 * 60_000
 
 /**
+ * 261205 (user feedback 5014439d, "she randomly disconnects, sometimes takes
+ * a while to rejoin"): how the liveness ping failed, for the session
+ * telemetry. 'refused' = nothing listens on the LAN port any more (the world
+ * closed or Minecraft exited); 'timeout' = the port took the connection but
+ * never answered (the host is frozen or badly lagging); 'other' = anything
+ * else. Every drop without a kick ended with a dead ping and nothing said
+ * which of these it was. Exported for tests.
+ * @param {unknown} err  the last failed ping's error
+ * @returns {'refused'|'timeout'|'other'}
+ */
+export function pingFailKind(err) {
+  const code = String(err?.code ?? '')
+  if (code === 'ECONNREFUSED') return 'refused'
+  if (code === 'LAN_PING_TIMEOUT' || code === 'ETIMEDOUT') return 'timeout'
+  return 'other'
+}
+
+/**
  * True when any of the pings answers. Exported for tests.
  * @param {() => Promise<unknown>} ping  one status ping with the given timeout
+ * @param {object} [opts]
+ * @param {(err: unknown) => void} [opts.onMiss]  each failed ping's error
  */
-export async function worldAnswers(ping, { timeouts = LIVENESS_PING_TIMEOUTS_MS, gapMs = LIVENESS_PING_GAP_MS, stopped = () => false } = {}) {
+export async function worldAnswers(ping, { timeouts = LIVENESS_PING_TIMEOUTS_MS, gapMs = LIVENESS_PING_GAP_MS, stopped = () => false, onMiss } = {}) {
   for (let i = 0; i < timeouts.length; i++) {
     if (stopped()) return false
-    try { await ping(timeouts[i]); return true } catch { /* try again */ }
+    try { await ping(timeouts[i]); return true } catch (err) {
+      try { onMiss?.(err) } catch { /* telemetry only */ }
+    }
     if (i < timeouts.length - 1 && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs))
   }
   return false
@@ -154,14 +176,23 @@ export async function createRuntime(config, hooks) {
   let _readyFired = false
   let _reconnectAttempts = 0
   let _lastSpawnAt = 0
+  // 261205: when the drop that a pending rejoin follows happened (null when
+  // no rejoin is pending), for the drop-to-spawn time.
+  let _rejoinDropAt = null
+  // 261203: the latest connection's Fabric registry sync outcome, so every
+  // terminal failure (not just the modded one) reports it.
+  let _lastFabricSync = null
 
   // Terminal failure → the composer emits the lifecycle error and shuts down.
   // `end` (260929): {endReason, kickCode} for a post-spawn drop, so main can
   // say WHY a live session ended (bot_session_ended.reason).
-  const fail = (message, end = null) => {
+  const fail = (message, end = null, fabricSync = null) => {
     const extra = {}
     if (end?.endReason) extra.endReason = end.endReason
     if (end?.kickCode) extra.kickCode = end.kickCode
+    // 261203: Fabric registry sync outcome (summon_failed fabric_sync).
+    const sync = fabricSync ?? _lastFabricSync
+    if (sync?.status) extra.fabricSync = sync
     try { onError({ error: classifyConnectError(message), message, ...extra }) } catch (cbErr) {
       logger.warn(`onError hook threw: ${cbErr && cbErr.message}`)
     }
@@ -207,12 +238,26 @@ export async function createRuntime(config, hooks) {
         // the first time mineflayer's spawn event lands so the supervisor's
         // "Connecting…" → "Online" flip happens at the right moment.
         _lastSpawnAt = Date.now()
-        if (_readyFired) return
+        if (_readyFired) {
+          // 261205: a rejoin after a post-spawn drop landed; how long the
+          // player saw her gone (drop to spawn) goes in the session telemetry.
+          if (_rejoinDropAt != null) {
+            const gone = _lastSpawnAt - _rejoinDropAt
+            _rejoinDropAt = null
+            logger.info(`[sei] Rejoined ${gone}ms after the drop.`)
+            try { sessionActionStats.noteRejoinSpawn(gone) } catch {}
+          }
+          return
+        }
         _readyFired = true
         // A successful spawn means the server is reachable; reset the
         // reconnect counter so future drops don't count against the original cap.
         _reconnectAttempts = 0
-        try { onConnected() } catch (err) {
+        // 261203: the Fabric registry sync outcome rides on summon-ready
+        // (character_summoned fabric_sync / fabric_mod_namespaces).
+        let fabricSync = null
+        try { fabricSync = fabricSyncOutcome(_bot) } catch {}
+        try { onConnected({ fabricSync }) } catch (err) {
           logger.warn(`onConnected hook threw: ${err && err.message}`)
         }
         // 260926: one line with the boot phases (ms since process start), so
@@ -265,6 +310,7 @@ export async function createRuntime(config, hooks) {
       },
       onEnd: (humanizedReason, info) => {
         if (_stopped) return
+        if (info?.fabricSync) _lastFabricSync = info.fabricSync
         // Tear down adapter listeners before discarding the bot reference.
         // Otherwise the OLD bot's listeners only become GC-eligible when the
         // closure releases, leaving a window where the adapter still has
@@ -294,6 +340,7 @@ export async function createRuntime(config, hooks) {
           fail(
             `MODDED_HOST_REJECTED: ${humanizedReason}.`,
             _readyFired ? { endReason: 'kicked', kickCode: 'modded' } : null,
+            info?.fabricSync ?? null,
           )
           return
         }
@@ -349,18 +396,24 @@ export async function createRuntime(config, hooks) {
             }
             if (_stopped) return
             // closed, unreachable, or version weirdness on every ping → terminal path
+            let lastMiss = null
             const worldStillOpen = await worldAnswers((timeoutMs) => resolveServerVersion({
               host: mc.host, port: mc.port, timeoutMs,
               logger: { info: () => {} }, // quiet — this is a liveness probe, not version resolution
-            }), { stopped: () => _stopped })
+            }), { stopped: () => _stopped, onMiss: (err) => { lastMiss = err } })
             if (_stopped) return
-            const noteDrop = (o) => { try { sessionActionStats.noteBodyDrop({ cls: info?.dropClass, ...o }) } catch {} }
+            const noteDrop = (o) => {
+              try {
+                sessionActionStats.noteBodyDrop({ cls: info?.dropClass, kickCode: info?.kickCode ?? null, ...o })
+              } catch {}
+            }
 
             if (worldStillOpen) {
               if (_lastSpawnAt && droppedAt - _lastSpawnAt >= STABLE_CONNECTION_MS) _reconnectAttempts = 0
               _reconnectAttempts += 1
               if (_reconnectAttempts <= MAX_RECONNECT_ATTEMPTS) {
                 noteDrop({ rejoin: true })
+                _rejoinDropAt ??= droppedAt
                 logger.info(
                   `[sei] Kicked from the world but it is still open (${humanizedReason}) — ` +
                   `rejoining in ${mc.reconnect_delay_ms}ms ` +
@@ -391,10 +444,12 @@ export async function createRuntime(config, hooks) {
               return
             }
 
-            noteDrop({ pingFailed: true })
+            const pingFail = pingFailKind(lastMiss)
+            noteDrop({ pingFailed: true, pingFail })
             _stopped = true
             logger.info(
-              `[sei] Lost connection to the LAN world (${humanizedReason}) — stopping. ` +
+              `[sei] Lost connection to the LAN world (${humanizedReason}; ` +
+              `drop ${info?.dropClass ?? 'other'}, ping ${pingFail}) — stopping. ` +
               `Re-open the world to LAN and click Summon again.`,
             )
             try { onDisconnected({ reason: humanizedReason, willRetry: false }) } catch {}
@@ -445,6 +500,7 @@ export async function createRuntime(config, hooks) {
       // CLAUDE.md "every external call has a timeout".
       onConnectTimeout: (err) => {
         if (_readyFired || _stopped) return
+        try { _lastFabricSync = fabricSyncOutcome(_bot) } catch {}
         fail(String((err && err.message) || err))
       },
     })

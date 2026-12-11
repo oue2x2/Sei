@@ -70,9 +70,9 @@ first frame and on Chromium's gpu-info-update (at most every 5 s).
 
 | Event | When | Props | Answers |
 |---|---|---|---|
-| `seilink_poke` | a click on her (a double click before 261116; a refusal repeats quietly for 60 s) | outcome `ok`/`limited`/`free_plan`/`free_cap`/`over_limit`/`no_plan`/`rate_limited`/`occupied`/`busy`/`not_live`/`not_shown`/`silence`/`no_room`/`aborted`/`error`/`depleted`, latency_ms, budget `own`/`paid`/`free`/`none` | Do pokes work, how fast, why not |
-| `seilink_room_reaction` | a companion editor session for the desktop resident ended (one per session; nothing for an untouched StrictMode remount) | outcome `shown`/`skipped`, reason `no_change`/`cooldown`/`budget`/`on_call`/`in_game`/`busy`/`not_live`/`silence`/`error`, changes (bucket `0`/`1`/`2`/`3-5`/`6-10`/`11+`), latency_ms (shown), budget `own`/`paid`/`free`/`none` | Does she react to room edits, how fast, why not |
-| `seilink_live_line` | decorating together: a live line was due (each skip reason once per session) | outcome `shown`/`skipped`, reason `not_resident`/`on_call`/`in_game`/`cap`/`busy`/`cooldown`/`budget`/`silence`/`error`, changes (bucket), latency_ms (shown), budget | Does she comment while you decorate, why not |
+| `seilink_poke` | a click on her (a double click before 261116; a refusal repeats quietly for 60 s) | outcome `ok`/`limited`/`free_plan`/`free_cap`/`over_limit`/`no_plan`/`rate_limited`/`occupied`/`busy`/`not_live`/`not_shown`/`silence`/`no_room`/`aborted`/`error`/`depleted`/`persona_flagged` (261207: persona flagged for Sei cloud), latency_ms, budget `own`/`paid`/`free`/`none` | Do pokes work, how fast, why not |
+| `seilink_room_reaction` | a companion editor session for the desktop resident ended (one per session; nothing for an untouched StrictMode remount) | outcome `shown`/`skipped`, reason `no_change`/`cooldown`/`budget`/`on_call`/`in_game`/`busy`/`not_live`/`silence`/`persona_flagged`/`error`, changes (bucket `0`/`1`/`2`/`3-5`/`6-10`/`11+`), latency_ms (shown), budget `own`/`paid`/`free`/`none` | Does she react to room edits, how fast, why not |
+| `seilink_live_line` | decorating together: a live line was due (each skip reason once per session) | outcome `shown`/`skipped`, reason `not_resident`/`on_call`/`in_game`/`cap`/`busy`/`cooldown`/`budget`/`silence`/`persona_flagged`/`error`, changes (bucket), latency_ms (shown), budget | Does she comment while you decorate, why not |
 | `seilink_her_edit` | she used decorate (main, surface `chat`/`call`) or the player answered it (editor, outcome `undone`/`tried`) | outcome `applied`/`suggested`/`rejected`/`undone`/`tried`, changes (bucket), rejected (bucket), surface `chat`/`call`/`editor` | Does she decorate, do people keep it |
 | `seilink_editor_talk` | a message from the editor's talk box | outcome `sent`/`limit`/`error` | Is the talk box used, how often the cap blocks it |
 | `seilink_line_shown` | a bubble line shows | kind poke/idle/react, chars, expression `tag`/`lexicon`/`none` (261105: where her face for the line came from) | How much she talks on the desktop, and how often her face changes with it |
@@ -230,6 +230,22 @@ Main-side, `src/shared/openAtLogin.ts` lists the closed sets.
 
 `app_opened` carries `login_launch` (true for a login launch), so normal and
 login starts can be told apart.
+
+## Room display (261206, T631)
+
+All from main (`main/seilink/roomDisplay.ts`). The picker only shows for a
+launch from the app with more than one display.
+
+| Event | Props | Meaning |
+|---|---|---|
+| `seilink_display_picker_shown` | `displays`, `remembered`, `preselected_primary` | The picker came up. |
+| `seilink_display_chosen` | `displays`, `is_primary`, `kept_selection`, `remembered` | Continue with a display; `kept_selection` = the preselected row. |
+| `seilink_display_picker_dismissed` | `displays` | Cancel or Esc: the launch stopped. |
+| `seilink_display_fallback` | `reason` (`display_missing`), `displays`, `restored` | The remembered display is not connected; the room opened on the primary (once per session). |
+
+Host facts and health also carry `room_display` (`primary|other|unknown`)
+and `dpr_match` (Windows), and a reattach can have detail `moved` (the
+room window was not where its display is).
 
 ## Errors
 

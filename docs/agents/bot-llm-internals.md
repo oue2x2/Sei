@@ -202,6 +202,28 @@ ends at it lay past the player, out of reach, while the result said
 gather_coal_give, give_far, dig_coal_cube, gather_coal_cube,
 gather_stone_outcrop); micro bench `gather_coal`.
 
+**Her own state in what she says (261204, pass 75 and its rework 75b).**
+Kept: craft results end with what the craft used up (", used up 1 oak_log",
+`usedNote`, craft.js), a refused craft names matching drops within 8m
+(`groundPartsNote`), and pickup's description says a toss from the player can
+land a few blocks past her. Added in 75b: the running gather's in_flight line
+says how many of the held items she had before it started ("you hold 5
+oak_log right now, 5 of them from before this gather started") and, once no
+new item has come in for `GATHER_STALL_MS` (20s), says so ("No new coal has
+come in for 25s"), inflight.js. Dropped after the paired compare on held-out
+characters (off-rate 2% to 13%): the ledger sentence telling her to count
+from the inventory (she read the held total as gather progress: "five logs
+in, five to go" with 5 old logs and 0 new), give's "keep back what you still
+need" (it leaked into speech: "i'm keeping the last one", then "keeping the
+last log in my pocket" to "forget the logs, just meet me over here"), the
+came hold after walking to the player, the after-work note for put-off lines
+(it called a player's own gather "your own" work and brought back lines she
+had already answered), and the open ask on a running action. The two U1
+greeting silences in that compare were not the bot: both arms took the same
+`greetCrossed` turn, and only the timing of her hello against the eval's
+session_start decided whether the eval counted it. Tests:
+`qualityPass75.test.js`, craft.test.js, qualityPass7a.test.js.
+
 **Event-sourced FSM.** `src/bot/brain/fsm.js` is a priority queue with a
 single-flight dispatcher and one `AbortController`:
 
@@ -313,6 +335,22 @@ the snapshot is rebuilt every turn. The chat rule in `ACTION_RULES` says to use
 those words or a landmark and keep the numbers for tools unless the player asks
 for coordinates. Probe: `scripts/quality-eval/pass55-probe.mjs`.
 
+**Mobs asked for by name (261202, field report f385bd4a).** A player said
+"kill the skeletons", she said there were none, and the player could see
+them. `attackEntity` by name went only 16 blocks out (owner-threat pick
+aside), the snapshot's `+N more` past the 6-entity cap gave no names, and a
+miss gave no range. Now (`observers/targeting.js`): the name is normalized
+(`normalizeEntityName`: plural, spaces, `minecraft:`), the nearest within 16
+still wins, then the nearest one she can see out to
+`NAMED_ENTITY_TRACK_RANGE` (64; sight = head, middle or feet ray, terrain and
+fluids only). One fully out of sight is reported with its position, not
+chased, and a same-name mob that died near her in the last 10s still keeps
+the far pick off (the old chase-after-a-kill bug). The miss result
+(`noTargetResult` in `behaviors/attack.js`) says how far she looked and to
+tell the player and offer to look or follow; an unknown name says it is not
+a mob id. `find` on a creature takes the same names and skips corpses, and
+the snapshot's overflow line reads `+3 more: 2 skeleton, 1 cow`.
+
 **The curiosity mandate (260731).** `CURIOSITY_CLAUSE` in `promptLibrary.js` is
 appended to all three gameplay `PROACTIVENESS_DIRECTIVES`. Before it, the only
 "stay genuinely curious about the player" text in the repo lived in
@@ -391,6 +429,26 @@ that ran at the wrong time. The pieces, all in `src/bot/brain/` and pinned in
   work keeps the 5 s agentic cadence for resuming the goal. In the Minecraft
   quality eval most repetitive lines were idle turns 5-7 s after a line of
   hers that took no action.
+- **A silent answer holds the floor too** (261210, pass 79,
+  `QUIET_LOOP_HOLD_MS` = `REPLY_WINDOW_MS`, `quietHoldRemainingMs`, folded
+  into `idleFallbackMs` next to the reply window). A loop that ended with no
+  line reaching the player and no tool but `end_loop` / `remember` / `forget`
+  (a say() the exact-repeat filter held back counts as no line) holds the next
+  idle tick for 20 s from its end, in every game. The FSM backoff then
+  doubles that base for each further idle tick in a row (40 s, then the 60 s
+  cap). Any world action, `stop`, `setGoal` / `clearGoal` or lookup keeps the
+  fast cadence, and so does a loop that ended before any model reply.
+  Tally of the 12-07..12-09 dev free-play runs (16 sessions, 111 min, every
+  judged line mapped to the trigger of the call that said it): idle turns
+  were 13% of lines but 38% off (27 of 71; player-line turns 18%, action
+  results 13%), and 43 of the 78 idle turns opened 5-6 s after a loop where
+  she had answered an acknowledgement ("thanks, both down?") or an idle tick
+  with end_loop alone. Those 43 started work once and said 31 lines, 15 off
+  (the reassurance or status she had just chosen not to repeat). Scheduling,
+  not a gate: the turn still comes, and a player line or hit in the meantime
+  gets its turn at once. Counter `quiet_holds` on `mc_session_actions`. Pass
+  78 had tried prompt notes for the same lines and made them worse on
+  held-out characters (more lines, more repeats and wrong state).
 - **Her lines are recorded when DECIDED, not when the paced send fires**
   (`emitChatMessages`). With realistic typing a line reaches chat 1-6 s after
   the turn that wrote it, and a turn composed inside that gap did not know the
@@ -786,6 +844,61 @@ built for the loop itself.
   the pre-search line was pushed twice (the client-tool emit used the full
   text instead of the already-split remainder), and `textOf` joins text
   blocks with a space, not `''`.
+- **Lookups are marked in chat history (sei#62).** The chat hop loop
+  records the queries of search() calls and the pages of visit() calls that
+  returned results (`lookupLabel`, letter refs resolved to URLs) and puts
+  them on the next companion line as `ChatMessage.lookup` (`pages` is new,
+  backseat only ever set `queries`). `toMessages` renders `lookupMarker`
+  before that line, so a real lookup and a "lemme check" with no tool call
+  behind it look different in later turns, and CHAT_BASELINE says only
+  marked lines were looked up. The single-shot voice turns
+  (`followUpWebTools`) do not mark yet. Before this the baseline pointed at
+  a "what you looked up" block the chat surface never had.
+- **Ollama in chat (sei#62):** `src/main/llm/ollamaResponse.ts` reads the
+  /api/chat body as one object or merged NDJSON (tool_calls can sit in a
+  non-final chunk), accepts JSON-string arguments, and runs a `<tool_call>`
+  block left in `content` (Hermes JSON or Qwen XML form, offered tools only,
+  markup removed). A model in `NO_TOOLS_MODELS` gets `NO_TOOLS_PROMPT_NOTE`
+  so it does not claim lookups. Each call logs
+  `[sei] ollama call ... tools_sent= tool_calls= text_tool_calls= ...
+  offered=[launch,quit_game,remember,search,visit] called=[search]` (tool
+  NAMES since 261209, so offered vs called is visible; a called name that is
+  not a plain identifier logs as `?`) and the
+  hop loop logs `tools= tool_uses=`, `web tools ok= failed=` and
+  `continuation hop=N`: counts and names only, never prompt, reply, tool
+  arguments or page text.
+- **"Let me check" then nothing (sei#62, ChatGPT plan, 0.7.1):** the typed
+  chat path pushes the lead line over `chat:message` and keeps running the
+  lookup and the answer's model call. The renderer used to drop the typing
+  indicator as soon as that pushed line revealed, so a working turn looked
+  stalled, and a "???" from the player superseded (aborted) it. `send()` now
+  holds `awaiting` (`turnHold`) until main answers. Separately, the
+  Responses wire (`finalizeResponses`) keeps a function call the stream
+  closed even when `response.completed`'s `output` leaves it out. A model
+  that writes the lead line and ENDS without a tool call is its own choice:
+  the hop log shows `hop=0 ... tool_uses=0 stop=end_turn`, and CHAT_BASELINE
+  asks for the lead line and the search() in the same reply. Sei never adds
+  a continuation of its own (that would double-talk). Pinned by
+  `chatService.chatgptLookup.test.ts`.
+- **qwen3.5 on Ollama skips tool calls (sei#62 follow-up, 261209):** the
+  request is well formed. Ollama renders qwen3.5 with its built-in
+  `qwen3.5` renderer/parser (tools supported, the tool list goes at the top
+  of the system turn in Qwen's own XML-call format, our system prompt after
+  it, `think:false` adds the empty think block exactly as Qwen's template
+  does; Ollama has no tool_choice). Replays of captured Sei requests on
+  qwen3.5:4b, CPU (scripts/search-qa/ollama-lookup.qa.ts with
+  `PROBE_DUMP`): "remember that I prefer short answers..." called
+  remember() 0 of 8 times, and still 0 of 8 with a one-line system prompt,
+  so the skip is the model, not our prompt. Search on the release question
+  ran in 6 of 8, end_call 8 of 8. Five prompt rewordings (a generic "a tool
+  runs only when you call it" note, call-first and reply-then-call memory
+  wording, a shorter remember() description, no lead line), Qwen's
+  non-thinking sampling (temp 0.7, top_p 0.8) and presence_penalty 0 moved
+  nothing. Only thinking did: remember 7 of 14, search 6 of 6, at 4-6x the
+  CPU latency, and on qwen3.5:2b it did not help (remember 2/6 -> 1/6).
+  On 4b every remember() call opened the reply; after chat text it never
+  followed (search() often did). `think:false` stays (see the
+  260915 note above); revisit only with a measured reason.
 - **Settings:** the "Web search" tab of the "Games & search" group
   (`SearchSettingsSection`, an `extraTabs` entry of `GamesSettingsGroup`;
   its own group above About until 261023) is the only UI: provider `Seg` (Auto (free) / Brave / Tavily / Serper) plus a

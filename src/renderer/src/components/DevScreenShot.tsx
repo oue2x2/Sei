@@ -19,9 +19,13 @@
  *     &lib=rejected|removed  (tab=voice) a pasted library voice is refused /
  *                   her stored library voice is gone (261120)
  *     modal  = delete | feedback | report | signout | apikey | creationlimit |
- *              topup | factoryreset | deleteaccount | movein   (over the Home screen)
+ *              topup | factoryreset | deleteaccount | movein | signin   (over the Home screen)
+ *     signin (261207): SignInModal, the light blue login card; &framing=<label>
+ *              adds its upgrade line. Email-login stubs as ?dashshot=signinmodal.
  *     &seilink=on|unsupported       SeiLink availability (261104; no setting since 261105)
  *     movein: &pack=<url of a pack dir> (its thumbnail), &swap=1 (Lyra lives there now)
+ *     display (261206): the WorldLink display picker, &displays=2|3 (DEV_FAKE_DISPLAYS),
+ *              &remembered=102 (that display id preselected)
  *     &theme=light|dark  &lang=zh  &backdrop=1 (call: the character-art view)
  *     &ttsfail=1     (call) the voice could not load: notice + unvoiced line
  *                    as the caption with captions off (261121)
@@ -54,12 +58,19 @@
  *                    it the active image is a regenerated version
  *     &noskin=1      (character) skin still the creation placeholder, so
  *                    the Look section shows Add / Generate
+ *     &attach=1      (chat, T630) the last exchange carries an image and a
+ *                    file (bubble thumbnails / chips)
+ *     &readaloud=1   (chat, T630) "Read replies aloud" on; &readaloudnotice=1
+ *                    adds its quiet failure notice. The toggle shows only
+ *                    with &backend=local (on Sei cloud read-aloud would use
+ *                    Sei's cloud voices, so it is hidden, 261207)
+ *     &novision=1    (chat, T630) the active model cannot see images
  *
  * The World tab and a profile opened from World: ?dashshot=screen&screen=world|worldprofile
  * (DevWorldShot, 261110).
  *
  * Other surfaces already have harnesses: ?dashshot=creditwall&part=modal|credits,
- * ?dashshot=signinmodal, ?dashshot=authchoice, ?dashshot=onboard.
+ * ?dashshot=signinmodal, ?dashshot=onboard.
  */
 import React from 'react';
 import { useDataStore } from '../lib/stores/useDataStore';
@@ -82,7 +93,10 @@ import { CreationLimitModal } from './CreationLimitModal';
 import { TopUpModal } from './TopUpModal';
 import { FactoryResetConfirmModal } from './FactoryResetConfirmModal';
 import { DeleteAccountModal } from './DeleteAccountModal';
+import { SignInModal } from './SignInModal';
 import { MoveInSheetView } from './seilink/MoveInSheet';
+import { DisplayPickerView } from './seilink/DisplayPicker';
+import { DEV_FAKE_DISPLAYS, PRIMARY_PREF, displayChoices, type RoomDisplayPref } from '@shared/seilinkDisplay';
 import { TutorialOverlay } from './tutorial/TutorialOverlay';
 import { useTutorialStore } from '../lib/stores/useTutorialStore';
 import type { SeilinkAvailability } from '@shared/seilinkHost';
@@ -167,7 +181,7 @@ const CHARACTERS = [
   character(
     SUI,
     'Sui',
-    'A teasing, sunny gremlin who loves building ridiculous things in Minecraft, roasts you when you die to the same creeper twice, and always remembers what you were worried about last week.',
+    'A cute, warm AI who loves building things with you in Minecraft, cheers you on when the same creeper gets you twice, and always remembers what you were worried about last week.',
     suiArt,
     1,
   ),
@@ -228,6 +242,46 @@ const VOICES = [
   ['v-river', 'River', 'neutral', 'adult', 'relaxed and even'],
 ].map(([id, label, gender, age, vibe]) => ({ id, label, gender, age, tags: [], vibe }));
 
+/** T630: a JPEG thumbnail drawn on the spot (a sky over grass with a hut), as
+ * the composer would store it, and the exchange that carried it. */
+function shotThumb(): string {
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 100;
+  const g = c.getContext('2d');
+  if (!g) return '';
+  g.fillStyle = '#8fc9ff';
+  g.fillRect(0, 0, 160, 100);
+  g.fillStyle = '#5aa04a';
+  g.fillRect(0, 64, 160, 36);
+  g.fillStyle = '#8a5a2b';
+  g.fillRect(58, 38, 44, 30);
+  g.fillStyle = '#6b3f1d';
+  g.fillRect(74, 50, 12, 18);
+  return c.toDataURL('image/jpeg', 0.7);
+}
+
+function attachRows(): Array<Record<string, unknown>> {
+  return [
+    {
+      id: 'shot-att-1',
+      role: 'user',
+      text: 'this is the base so far, and the plan for the roof',
+      ts: now - 5.5 * HOUR,
+      attachments: [
+        { id: 'a1', kind: 'image', name: 'base.png', mime: 'image/jpeg', size: 182_000, thumb: shotThumb() },
+        { id: 'a2', kind: 'text', name: 'roof-plan.md', mime: 'text/plain', size: 1_200 },
+      ],
+    },
+    {
+      id: 'shot-att-2',
+      role: 'companion',
+      text: 'oh the dock looks so good from up here. the plan works, just do the west side first',
+      ts: now - 5.4 * HOUR,
+    },
+  ];
+}
+
 function seed(): void {
   const shotLang = params.get('lang');
   if (isUiLanguage(shotLang)) useLangStore.getState().setLang(shotLang);
@@ -236,8 +290,10 @@ function seed(): void {
   const sei = window.sei as unknown as Record<string, unknown>;
   // The stub Proxy forwards writes to its target, so these replace answers.
   Object.assign(sei, {
-    chatHistory: async () =>
-      CHAT.map(([role, text, hoursAgo], i) => ({ id: `shot-${i}`, role, text, ts: now - hoursAgo * HOUR })),
+    chatHistory: async () => [
+      ...CHAT.map(([role, text, hoursAgo], i) => ({ id: `shot-${i}`, role, text, ts: now - hoursAgo * HOUR })),
+      ...(params.get('attach') === '1' ? attachRows() : []),
+    ],
     chatPreviews: async () => ({
       [SUI]: { role: 'companion', text: CHAT[CHAT.length - 1][1], ts: now - 5.8 * HOUR },
       [LYRA]: { role: 'companion', text: 'the cauliflower is ready, come look', ts: now - 26 * HOUR },
@@ -259,6 +315,11 @@ function seed(): void {
     listCharacters: async () => CHARACTERS,
     getSkinServerUrl: async () => ({ baseUrl: 'http://127.0.0.1:1' }),
     voiceListVoices: async () => VOICES,
+    // 261207: read-aloud never uses Sei's cloud voices (main's answer).
+    voiceChatReadAloudRoute: async () =>
+      shotBackend === 'local'
+        ? { allowed: true, provider: 'local', reason: null }
+        : { allowed: false, provider: 'sei_cloud', reason: 'cloud_tts' },
     voiceListOwnVoices: async () =>
       params.get('ownkey') === '1'
         ? { status: 'ok', voices: [{ id: 'own1', name: 'My voice', category: 'cloned', hasPreview: true }] }
@@ -396,6 +457,11 @@ function seed(): void {
   // The profile tab (someone else's companion) or section (your own) to open on.
   const shotTab = params.get('tab');
   if (isProfileFocus(shotTab)) requestProfileFocus(shotTab);
+  if (params.get('readaloud') === '1') useUiStore.getState().setChatReadAloud(true);
+  if (params.get('readaloudnotice') === '1') {
+    useUiStore.getState().setChatReadAloudNotice('[voice paused, out of credits]');
+  }
+  if (params.get('novision') === '1') useUiStore.getState().setLlmVision('no');
   const nav = useUiStore.getState().navigate;
   if (screen === 'home') nav({ kind: 'home' });
   if (screen === 'character') nav({ kind: 'character', id: SUI });
@@ -442,6 +508,17 @@ function MoveInShot(): React.ReactElement {
   );
 }
 
+/** 261206: the WorldLink display picker over fake displays (&displays=2|3, &remembered=<id>). */
+function DisplayShot(): React.ReactElement {
+  const list = DEV_FAKE_DISPLAYS[params.get('displays') === '3' ? '3' : '2'];
+  const id = Number(params.get('remembered'));
+  const d = list.find((x) => x.id === id);
+  const pref: RoomDisplayPref = d
+    ? { kind: 'display', id: d.id, label: d.label, width: d.bounds.width * d.scaleFactor, height: d.bounds.height * d.scaleFactor, x: d.bounds.x, y: d.bounds.y }
+    : PRIMARY_PREF;
+  return <DisplayPickerView name={params.get('name') ?? 'Sui'} choices={displayChoices(pref, list)} onPick={noop} onCancel={noop} />;
+}
+
 function Modal(): React.ReactElement | null {
   switch (modal) {
     case 'delete':
@@ -464,6 +541,11 @@ function Modal(): React.ReactElement | null {
       return <DeleteAccountModal accountEmail="robin@example.com" onCancel={noop} onConfirmed={noop} />;
     case 'movein':
       return <MoveInShot />;
+    case 'display':
+      return <DisplayShot />;
+    case 'signin':
+      // 261207: the light blue login card over the app (&framing=<label>).
+      return <SignInModal framingLabel={params.get('framing')} onClose={noop} />;
     default:
       return null;
   }

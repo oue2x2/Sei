@@ -38,7 +38,7 @@ import { app } from 'electron';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { PostHog } from 'posthog-node';
+import type { PostHog } from 'posthog-node';
 import { loadConfig, updateConfig } from './configStore';
 import { redact } from './diagnostics';
 import { getAiBackendKind, onAiBackendKindChanged } from './apiKeyStore';
@@ -234,6 +234,10 @@ async function initAnalyticsInner(): Promise<void> {
     return;
   }
   try {
+    // 261204 (T623, launch speed): posthog-node loads here, after the main
+    // window (initAnalytics runs late in bootstrap), instead of in the app's
+    // static import graph in front of it. Dev and test builds never load it.
+    const { PostHog } = await import('posthog-node');
     client = new PostHog(POSTHOG_KEY, {
       host: POSTHOG_HOST,
       flushAt: 20,

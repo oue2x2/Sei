@@ -25,6 +25,13 @@
  *                  laughHasVoice)
  *   laugh_dropped  (261127) the same, dropped: no voice in the clip (a
  *                  breath, a click). Sent as stt_laugh_kept / stt_laugh_dropped.
+ *   merged         (261202) not an interrupt count: the player went on after a
+ *                  pause that had closed their utterance, before its
+ *                  transcript was delivered, so the parts were rejoined into
+ *                  one turn (dictation.ts CONTINUE_MAX_GAP_MS). Sent as
+ *                  stt_merged.
+ *   split          (261202) the same, too late: the first part had already
+ *                  gone out as its own turn. Sent as stt_split.
  */
 export interface CallInterruptCounts {
   ducks: number;
@@ -36,6 +43,8 @@ export interface CallInterruptCounts {
   cut_lines: number;
   laugh_kept: number;
   laugh_dropped: number;
+  merged: number;
+  split: number;
 }
 
 export const CALL_INTERRUPT_KEYS = [
@@ -48,6 +57,8 @@ export const CALL_INTERRUPT_KEYS = [
   'cut_lines',
   'laugh_kept',
   'laugh_dropped',
+  'merged',
+  'split',
 ] as const;
 
 export function zeroInterruptCounts(): CallInterruptCounts {
@@ -61,6 +72,8 @@ export function zeroInterruptCounts(): CallInterruptCounts {
     cut_lines: 0,
     laugh_kept: 0,
     laugh_dropped: 0,
+    merged: 0,
+    split: 0,
   };
 }
 
@@ -75,6 +88,8 @@ export function callInterruptProps(c: CallInterruptCounts): {
   interrupt_cut_lines: number;
   stt_laugh_kept: number;
   stt_laugh_dropped: number;
+  stt_merged: number;
+  stt_split: number;
 } {
   return {
     interrupt_ducks: c.ducks,
@@ -86,5 +101,7 @@ export function callInterruptProps(c: CallInterruptCounts): {
     interrupt_cut_lines: c.cut_lines,
     stt_laugh_kept: c.laugh_kept,
     stt_laugh_dropped: c.laugh_dropped,
+    stt_merged: c.merged,
+    stt_split: c.split,
   };
 }

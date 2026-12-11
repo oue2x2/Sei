@@ -83,6 +83,23 @@ export function inDeepWater(bot) {
   return bot.entity?.isInWater === true && below && isWaterBlock(at(bot, c.x, c.y - 2, c.z))
 }
 
+/**
+ * 261206 (quality pass 76): is a body at `pos` (a mob's feet) in water too
+ * deep to stand in? Its feet cell is water with water under it or over it
+ * (swimming, or down on the bed with its head under), or it floats just
+ * over a water surface at least two deep. Wading in a one-deep puddle is
+ * not deep water. attack.js uses it to keep a chase out of the water.
+ * @param {object} bot
+ * @param {{x:number,y:number,z:number}|null|undefined} pos
+ */
+export function deepWaterAt(bot, pos) {
+  if (!pos || ![pos.x, pos.y, pos.z].every(Number.isFinite)) return false
+  const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z)
+  const below = isWaterBlock(at(bot, x, y - 1, z))
+  if (isWaterBlock(at(bot, x, y, z))) return below || isWaterBlock(at(bot, x, y + 1, z))
+  return below && isWaterBlock(at(bot, x, y - 2, z))
+}
+
 /** How deep the water is where she is (feet cell down to the bed), or 0. */
 export function waterDepth(bot, max = 24) {
   const c = feetCell(bot)

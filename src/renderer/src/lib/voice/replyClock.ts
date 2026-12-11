@@ -43,7 +43,7 @@
  */
 
 export type VoiceReplyOutcome = 'replied' | 'silent' | 'error' | 'aborted';
-export type VoiceReplyPath = 'app' | 'in_game';
+export type VoiceReplyPath = 'app' | 'in_game' | 'backseat';
 
 /** Phase offsets, integer ms from the dispatch (see the header). */
 export interface VoiceReplyPhases {

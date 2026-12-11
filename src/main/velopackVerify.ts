@@ -15,15 +15,43 @@ import {
   AUTHENTICODE_SCRIPT,
   authenticodeEnv,
   parseSignatureRows,
+  signatureCheckClass,
+  signatureLanguageMode,
   signatureVerdict,
-  type SignatureVerdict,
+  type SignatureCheckClass,
 } from './velopackSignature';
-import { runPowerShell } from './winPowerShell';
+import { runPowerShellDetailed } from './winPowerShell';
 
 /** Get-AuthenticodeSignature hashes the whole file (Sei.exe is ~200 MB, twice). */
 const CHECK_TIMEOUT_MS = 3 * 60 * 1000;
 
-export type CheckResult = SignatureVerdict | { ok: true; skipped: true };
+export type CheckResult =
+  | { ok: true; checkMs?: number }
+  | { ok: true; skipped: true }
+  | {
+      ok: false;
+      /** Shape-only (no exception text, no paths): safe in analytics. */
+      reason: string;
+      /**
+       * Set when the check produced no verdict (PowerShell missing, hung,
+       * exited non-zero, printed nothing, or its script threw). The file may
+       * be fine: a caller may keep it, but must check it again before use.
+       * Unset = a definite rejection (wrong signer, not Valid, file missing).
+       */
+      notRun?: SignatureCheckClass;
+      /** How long PowerShell ran (only when it was started). */
+      checkMs?: number;
+      /** The PowerShell language mode it reported (FullLanguage, ConstrainedLanguage, ...). */
+      lang?: string;
+      /** Log-only text (an exception message can carry a user's path). Never in analytics. */
+      detail?: string;
+    };
+
+/** The analytics fields for a failed check: sig_class, check_ms, ps_lang (shape only). */
+export function signatureFailureProps(r: CheckResult): Record<string, string | number | undefined> {
+  if (r.ok) return {};
+  return { sig_class: r.notRun ?? 'rejected', check_ms: r.checkMs, ps_lang: r.lang };
+}
 
 /** The publisher updates must be signed by, or '' when this build is unsigned. */
 export function expectedPublisher(): string {
@@ -45,12 +73,23 @@ export async function checkSigned(files: string[], packagePath?: string): Promis
   for (const f of [...files, ...(packagePath ? [packagePath] : [])]) {
     if (!existsSync(f)) return { ok: false, reason: `${path.basename(f)} is missing` };
   }
-  try {
-    const out = await runPowerShell(AUTHENTICODE_SCRIPT, CHECK_TIMEOUT_MS, authenticodeEnv(files, packagePath));
-    return signatureVerdict(parseSignatureRows(out), publisher, { files: files.length, package: !!packagePath });
-  } catch (err) {
-    return { ok: false, reason: (err as Error).message };
+  const run = await runPowerShellDetailed(AUTHENTICODE_SCRIPT, CHECK_TIMEOUT_MS, authenticodeEnv(files, packagePath));
+  const checkMs = run.missing ? undefined : run.ms;
+  const lang = signatureLanguageMode(run.out);
+  const cls = signatureCheckClass(run);
+  if (cls) {
+    let detail: string | undefined;
+    if (cls === 'script_error') {
+      try {
+        parseSignatureRows(run.out);
+      } catch (err) {
+        detail = (err as Error).message;
+      }
+    }
+    return { ok: false, reason: `the signature check did not run (${cls})`, notRun: cls, checkMs, lang, detail };
   }
+  const verdict = signatureVerdict(parseSignatureRows(run.out), publisher, { files: files.length, package: !!packagePath });
+  return verdict.ok ? { ok: true, checkMs } : { ...verdict, checkMs, lang };
 }
 
 /* -------------------------------------------------------------------------- */

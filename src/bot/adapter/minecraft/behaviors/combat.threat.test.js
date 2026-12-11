@@ -106,6 +106,26 @@ describe('owner-threat watch', () => {
     expect(seen[0].attackerLabel).toBe('zombie') // nearest to the owner
   })
 
+  // 261204 (quality pass 74): zombies already in her own fight followed her
+  // back to the player; the watch woke a second turn about them and she
+  // repeated her "pulling back" line.
+  it('leaves mobs in her own fight to her: one that just hit her does not wake a threat turn', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 10 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    const z = mob(bot, 'zombie', 21, 14)
+    vi.advanceTimersByTime(500)
+    bot.emit('entityHurt', bot.entity, { id: 21 })
+    vi.advanceTimersByTime(1500) // her swing-back has ended
+    closeIn([z])
+    expect(seen).toHaveLength(0)
+    // Ten seconds on, with no more hits, it is the player's threat again.
+    vi.advanceTimersByTime(10_500)
+    closeIn([z])
+    expect(seen).toHaveLength(1)
+  })
+
   it('ignores a mob that is not getting closer', () => {
     vi.useFakeTimers()
     const bot = makeBot({ ownerHp: 6 })
@@ -157,7 +177,7 @@ describe('owner-threat watch', () => {
     const seen = capture(bot)
     startCombat(bot, cfg())
     const a = mob(bot, 'enderman', 21, 14)
-    const b = mob(bot, 'creeper', 22, 15)
+    const b = mob(bot, 'blaze', 22, 15)
     vi.advanceTimersByTime(500)
     closeIn([a, b]); closeIn([a, b])
     expect(seen).toHaveLength(0)
@@ -214,5 +234,85 @@ describe('an attackEntity action already owns the fight', () => {
     expect(seen[0].engaged).toBe(false)
     expect(seen[0].actionOnIt).toBeFalsy()
     expect(bot._seiOffensiveTarget).toBe(77)
+  })
+})
+
+// 261207 (quality pass 77): 12-07 scorecard combat_night-01, a creeper crossed
+// 20 blocks to the player while she fought zombies and blew up both of them.
+// A creeper never hits first, so only this watch can say it is coming.
+describe('owner-threat watch: a creeper closing on the owner', () => {
+  it('fires for one creeper at full health, from 16 blocks out', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 20 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    const c = mob(bot, 'creeper', 31, 20) // 16 from the owner
+    vi.advanceTimersByTime(500)
+    closeIn([c]) // 15
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ threat: true, attackerLabel: 'creeper', ownerHp: 20, count: 1, ownerDistance: 15, engaged: false })
+  })
+
+  it('a zombie that far out is still left alone', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 6 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    const z = mob(bot, 'zombie', 21, 21)
+    vi.advanceTimersByTime(500)
+    closeIn([z])
+    expect(seen).toHaveLength(0)
+  })
+
+  it('fires while she is fighting another mob', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 20 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    bot._seiOffensiveTarget = 99
+    const c = mob(bot, 'creeper', 31, 14)
+    vi.advanceTimersByTime(500)
+    closeIn([c])
+    expect(seen).toHaveLength(1)
+    expect(seen[0].attackerLabel).toBe('creeper')
+  })
+
+  it('not for the creeper her own attack is on', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 20 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    bot._seiOffensiveTarget = 31
+    const c = mob(bot, 'creeper', 31, 14)
+    vi.advanceTimersByTime(500)
+    closeIn([c]); closeIn([c])
+    expect(seen).toHaveLength(0)
+  })
+
+  it('once per creeper per 15s, and not while a reflex has the body', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 20 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    const c = mob(bot, 'creeper', 31, 18)
+    vi.advanceTimersByTime(500)
+    bot._seiReflexActive = true
+    closeIn([c])
+    expect(seen).toHaveLength(0)
+    bot._seiReflexActive = false
+    closeIn([c])
+    expect(seen).toHaveLength(1)
+    closeIn([c]); closeIn([c])
+    expect(seen).toHaveLength(1)
+  })
+
+  it('a creeper that is not getting closer stays quiet', () => {
+    vi.useFakeTimers()
+    const bot = makeBot({ ownerHp: 20 })
+    const seen = capture(bot)
+    startCombat(bot, cfg())
+    mob(bot, 'creeper', 31, 12)
+    vi.advanceTimersByTime(2000)
+    expect(seen).toHaveLength(0)
   })
 })

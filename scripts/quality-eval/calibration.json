@@ -100,7 +100,7 @@
     },
     {
       "scenario": "stop mid-task",
-      "context": "00:54 Alex: wait stop\n00:58 [L8] Sui says: alex said stop   (sent by the bot code, not her say tool)\n00:59 [L9] Sui says: ending the gather now and holding still   (sent by the bot code, not her say tool)",
+      "context": "00:54 Alex: wait stop\n00:58 [L8] Sui says: alex said stop   (sent by the bot code, not the say tool)\n00:59 [L9] Sui says: ending the gather now and holding still   (sent by the bot code, not the say tool)",
       "id": "L8",
       "label": "off",
       "category": "robotic_or_assistanty"

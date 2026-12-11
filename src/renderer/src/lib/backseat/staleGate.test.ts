@@ -33,3 +33,32 @@ describe('createStaleGate (261010)', () => {
     expect(log).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('createStaleGate: the player spoke since the frame (261204)', () => {
+  it('drops a screen line whose frame is older than the player newest line, young or not', () => {
+    const log = vi.fn();
+    let spokeAt: number | null = null;
+    const gate = createStaleGate('that hallway is creepy', 9_000, {
+      sceneChangeSince: () => 0,
+      userSpokeAt: () => spokeAt,
+      now: () => 10_000,
+      log,
+    });
+    // Young, still screen, nobody spoke: plays.
+    expect(gate('arrival')).toBe(false);
+    // The player sent a line after the frame was taken: their answer goes first.
+    spokeAt = 9_500;
+    expect(gate('playhead')).toBe(true);
+    expect(log.mock.calls[0][0]).toMatch(/line dropped at playhead: the player spoke 0\.5s after its frame/);
+  });
+
+  it('keeps a line written from a frame taken after the player spoke', () => {
+    const gate = createStaleGate('nice shot', 9_000, {
+      sceneChangeSince: () => 0,
+      userSpokeAt: () => 8_000,
+      now: () => 10_000,
+      log: () => {},
+    });
+    expect(gate('arrival')).toBe(false);
+  });
+});

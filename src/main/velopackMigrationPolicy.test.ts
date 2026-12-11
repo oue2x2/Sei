@@ -4,7 +4,19 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   asarPackageVersion,
+  claimSkipReport,
   cleanupDecision,
+  interruptedSetupState,
+  isMigrationTempName,
+  MAX_REFUNDED_INTERRUPTS,
+  MIGRATION_DOWNLOAD_DELAY_MS,
+  MIGRATION_FIRST_LAUNCH_DELAY_MS,
+  MIGRATION_SETUP_MIN_UPTIME_MS,
+  migrationErrorClass,
+  migrationSkipReason,
+  migrationStartDelay,
+  migrationTempName,
+  skipReportKey,
   earlyBootAction,
   installingOwnerGone,
   parseSqVersion,
@@ -378,5 +390,114 @@ describe('parseMigrationState', () => {
     const s = state({ nsisDir: 'C:\\P\\sei', pid: 3, epoch: 1, error: 'x' });
     expect(parseMigrationState(JSON.parse(JSON.stringify(s)))).toEqual({ ...s, perMachine: false, version: undefined, redirectAt: undefined, velopackSeenAt: undefined });
     expect(parseMigrationState({ phase: 'weird' })).toBeNull();
+  });
+});
+
+describe('when the migration starts (261207)', () => {
+  it('downloads 25 s after the window, 2 min on a fresh install\'s first launch', () => {
+    expect(migrationStartDelay(false)).toBe(MIGRATION_DOWNLOAD_DELAY_MS);
+    expect(MIGRATION_DOWNLOAD_DELAY_MS).toBe(25_000);
+    expect(migrationStartDelay(true)).toBe(MIGRATION_FIRST_LAUNCH_DELAY_MS);
+    expect(MIGRATION_FIRST_LAUNCH_DELAY_MS).toBe(120_000);
+  });
+
+  it('starts Setup after the download, never in the first 45 s', () => {
+    expect(MIGRATION_SETUP_MIN_UPTIME_MS).toBe(45_000);
+    expect(MIGRATION_SETUP_MIN_UPTIME_MS).toBeGreaterThan(MIGRATION_DOWNLOAD_DELAY_MS);
+  });
+});
+
+describe('a Setup cut short by Sei\'s quit', () => {
+  const installing = state({ phase: 'installing', attempts: 2, epoch: 0, pid: 42 });
+
+  it('gives the attempt back and counts the interruption', () => {
+    const s = interruptedSetupState(installing);
+    expect(s).toMatchObject({ phase: 'failed', attempts: 1, interrupts: 1, error: expect.stringMatching(/^interrupted/) });
+    expect(s.pid).toBeUndefined();
+    expect(installDecision({
+      state: s,
+      rule: { percent: 100, epoch: 0 },
+      manifest,
+      appVersion: '0.7.0',
+      installId: 'id',
+      updatePending: false,
+      installingElsewhere: false,
+    })).toEqual({ ok: true, attempt: 2, epoch: 0 });
+  });
+
+  it('counts again after MAX_REFUNDED_INTERRUPTS, so a Setup that never finishes still stops', () => {
+    let s = state({ phase: 'installing', attempts: 1, epoch: 0 });
+    for (let i = 0; i < MAX_REFUNDED_INTERRUPTS; i++) s = interruptedSetupState({ ...s, phase: 'installing', attempts: s.attempts + 1 });
+    expect(s.attempts).toBe(1);
+    expect(s.interrupts).toBe(MAX_REFUNDED_INTERRUPTS);
+    const over = interruptedSetupState({ ...s, phase: 'installing', attempts: s.attempts + 1 });
+    expect(over.attempts).toBe(2);
+    expect(over.interrupts).toBe(MAX_REFUNDED_INTERRUPTS + 1);
+  });
+
+  it('survives the state file', () => {
+    const s = interruptedSetupState(installing);
+    expect(parseMigrationState(JSON.parse(JSON.stringify(s)))?.interrupts).toBe(1);
+  });
+});
+
+describe('the migration download folder', () => {
+  it('is one folder per Setup, and the sweep only takes migration folders', () => {
+    expect(migrationTempName(manifest)).toBe(`sei-migration-${'a'.repeat(16)}`);
+    expect(isMigrationTempName(migrationTempName(manifest))).toBe(true);
+    expect(isMigrationTempName('sei-migration-0a1b2c3d')).toBe(true); // before 0.7.2
+    for (const n of ['sei-migration-', 'sei-migration-xyz', 'sei-repair-0a1b2c3d', 'sei-migration-0a1b2c3d/..', 'Sei']) {
+      expect(isMigrationTempName(n)).toBe(false);
+    }
+  });
+});
+
+describe('why a migration did not start (velopack_migration skipped)', () => {
+  it('maps every install decision to a reason', () => {
+    const rule = { percent: 25, epoch: 0 };
+    expect(migrationSkipReason('disabled', 404, null)).toBe('no_rule');
+    expect(migrationSkipReason('disabled', 0, null)).toBe('rule_unreadable');
+    expect(migrationSkipReason('disabled', 503, null)).toBe('rule_unreadable');
+    expect(migrationSkipReason('disabled', 200, null)).toBe('rule_unreadable');
+    expect(migrationSkipReason('disabled', 200, { percent: 0, epoch: 0 })).toBe('disabled');
+    expect(migrationSkipReason('held', 200, rule)).toBe('not_in_bucket');
+    expect(migrationSkipReason('no-setup', 200, rule)).toBe('no_setup');
+    expect(migrationSkipReason('setup-older', 200, rule)).toBe('setup_older_than_running');
+    expect(migrationSkipReason('update-pending', 200, rule)).toBe('update_pending');
+    expect(migrationSkipReason('already', 200, rule)).toBe('already_migrated');
+    expect(migrationSkipReason('gave-up', 200, rule)).toBe('retries_exhausted');
+    expect(migrationSkipReason('in-progress', 200, rule)).toBe('in_progress');
+  });
+
+  it('classes the last error without sending its text', () => {
+    expect(migrationErrorClass(undefined)).toBeUndefined();
+    expect(migrationErrorClass('nsis copy 0.7.2 is newer than velopack 0.7.1')).toBe('nsis_newer');
+    expect(migrationErrorClass('velopack copy did not start')).toBe('redirect_failed');
+    expect(migrationErrorClass('interrupted: Sei quit during Setup')).toBe('interrupted');
+    expect(migrationErrorClass('download failed')).toBe('download');
+    expect(migrationErrorClass('setup signature: not signed')).toBe('signature');
+    expect(migrationErrorClass('setup signature: the signature check did not run (timeout)')).toBe('signature_not_run');
+    expect(migrationErrorClass('setup signature: the signature check did not run')).toBe('signature_not_run');
+    expect(migrationErrorClass('setup timed out')).toBe('setup_timeout');
+    expect(migrationErrorClass('setup exit 1')).toBe('setup_exit');
+    expect(migrationErrorClass('setup: spawn EBUSY')).toBe('setup_start');
+    expect(migrationErrorClass('C:\\Users\\someone\\odd')).toBe('other');
+  });
+
+  it('sends each reason once per epoch', () => {
+    let keys: string[] = [];
+    const send = (epoch: number | undefined, reason: Parameters<typeof skipReportKey>[1]): boolean => {
+      const c = claimSkipReport(keys, skipReportKey(epoch, reason));
+      keys = c.keys;
+      return c.send;
+    };
+    expect(send(0, 'not_in_bucket')).toBe(true);
+    expect(send(0, 'not_in_bucket')).toBe(false);
+    expect(send(0, 'low_disk')).toBe(true);
+    expect(send(1, 'not_in_bucket')).toBe(true);
+    expect(send(undefined, 'no_rule')).toBe(true);
+    expect(send(undefined, 'no_rule')).toBe(false);
+    for (let i = 0; i < 40; i++) send(i + 10, 'retries_exhausted');
+    expect(keys).toHaveLength(32);
   });
 });

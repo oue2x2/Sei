@@ -55,6 +55,7 @@ import { WORLD_NOT_OPEN_CLASSES, worldWaitBucket } from './worldWait';
 import { createBotSupervisor, SUMMON_CANCELLED } from './botSupervisor';
 import { registerGameModule, getGameModule, listGameModules } from './games';
 import { createMinecraftGameModule } from './games/minecraft';
+import { hostProcessState, lastLanWorldPid } from './lanWatcher';
 import { createDontStarveGameModule } from './games/dontstarve';
 import { createStardewGameModule } from './games/stardew';
 import type { GameId, WorldState, WorldStates } from '../shared/gameIpc';
@@ -135,6 +136,15 @@ import {
 import { createMcSessionReporter } from './mcActionTelemetry';
 import { createDstLivesReporter } from './games/dontstarve/sessionLives';
 import { IpcChannel, lanHostWarning, forgeHostBlock, FORGE_HOST_BLOCKED, type LanState, type BotStatus, type LogBatch, type WizardProgressEvent, type ExpansionProgressEvent, type GenProgressEvent, type VisionCapability, type ChatMessage, type SpokenLineContext } from '../shared/ipc';
+// bootstrap()'s pre-window steps (261201, launch speed). Static on purpose so
+// bootstrap reaches createMainWindow without yielding to the event loop; see
+// the note at the top of bootstrap(). All but sessionStore (3 KB, electron +
+// fs + paths only) were already in this module's static graph.
+import { noteLaunch, readInstalledAt } from './firstLaunch';
+import { paths as bootPaths } from './paths';
+import { setInstalledAt } from './creditWall';
+import { setStorageAdapter } from './auth/supabaseClient';
+import { createSessionStorageAdapter } from './auth/sessionStore';
 
 // The app name + userData (and the SEI_DEV_USERDATA dev override) are set in
 // boot.ts, before the single-instance lock.
@@ -774,6 +784,9 @@ function broadcastAction(
  * that ended on an error also fires `bot_session_failed`, the post-join
  * counterpart of summon_failed. No-op when the session never went live.
  */
+/** 261205: host pid of the world that closed under each character (see closePlaySession). */
+const worldClosedPid = new Map<string, number | null>();
+
 function closePlaySession(id: string, end: SessionEndProps, failed: boolean): void {
   // Taken before the live check so a session that never went live leaves
   // nothing behind for the next one.
@@ -804,12 +817,24 @@ function closePlaySession(id: string, end: SessionEndProps, failed: boolean): vo
   }
   // One event name across games (the analytics dashboard sums playtime by
   // event name, keyed on `duration_ms`); `game` is the split.
+  // 261205 (user feedback 5014439d): a Minecraft world that closed under the
+  // companion. Is the Java process that hosted it still running ('alive' =
+  // Minecraft left the world or hangs, 'gone' = it exited or crashed)? The
+  // pid is kept so world_wait_ended can say whether the world came back in a
+  // new process (host_restarted).
+  const hostProps: { host_process?: 'alive' | 'gone' | 'unknown' } = {};
+  if (started.game === 'minecraft' && end.reason === 'world_closed') {
+    const pid = lastLanWorldPid();
+    hostProps.host_process = hostProcessState(pid);
+    worldClosedPid.set(id, pid);
+  }
   capture('bot_session_ended', {
     character_id: id,
     duration_ms: durationMs,
     duration_s: durationS,
     game: started.game,
     ...actionSummary,
+    ...hostProps,
     // 261104: respawns, deaths and last_death_cause (a game id).
     ...(started.game === 'dontstarve' ? dstLives : {}),
     ...end,
@@ -1151,20 +1176,24 @@ function watchIpcReadyAfterShow(win: BrowserWindow): void {
 async function bootstrap(): Promise<void> {
   bootstrapStarted = true;
   markStartup('bootstrap_start');
+  // 261201 launch speed: everything from here to createMainWindow is
+  // synchronous (no await), so the window is made, and the renderer starts
+  // loading, before main's event loop runs anything else queued at ready.
+  // The big one was the system-proxy install (whenReady below): its undici
+  // package import was ~80 ms of synchronous CJS loading here and much more on
+  // a cold Windows start, and it used to land in the first await of this
+  // block, in front of the window (261207, T652: the install no longer loads
+  // undici). Keep this block free of awaits.
   // 0-pre. Install marker (260926). MUST be the first thing bootstrap does:
   //        it tells a fresh install from an existing one by probing for Sei
   //        state under userData, which every later step starts creating. The
   //        installer_first_launch event itself fires after analytics init
   //        (step 5b-ii). Never throws. See firstLaunch.ts.
   try {
-    const { noteLaunch } = await import('./firstLaunch');
-    const { paths } = await import('./paths');
-    const kind = noteLaunch(paths.userData(), app.getVersion());
+    const kind = noteLaunch(bootPaths.userData(), app.getVersion());
     if (kind !== 'seen') logger.info(`install marker: ${kind}`);
     // 261005: install age for credit_wall_hit.ms_since_install.
-    const { readInstalledAt } = await import('./firstLaunch');
-    const { setInstalledAt } = await import('./creditWall');
-    setInstalledAt(readInstalledAt(paths.userData()));
+    setInstalledAt(readInstalledAt(bootPaths.userData()));
   } catch (err) {
     logger.warn(`install marker failed: ${(err as Error).message}`);
   }
@@ -1173,11 +1202,7 @@ async function bootstrap(): Promise<void> {
   //    Supabase client BEFORE any auth IPC handler can call getClient().
   //    This is the only legal point in the lifecycle to call setStorageAdapter
   //    (plan 10-01 throws SUPABASE_CLIENT_ALREADY_CREATED if called later).
-  {
-    const { setStorageAdapter } = await import('./auth/supabaseClient');
-    const { createSessionStorageAdapter } = await import('./auth/sessionStore');
-    setStorageAdapter(createSessionStorageAdapter());
-  }
+  setStorageAdapter(createSessionStorageAdapter());
 
   // 261123 launch speed: the window is made here, before the scope, the
   // migrations and the services below, so the renderer bundle loads while
@@ -1241,6 +1266,7 @@ async function bootstrap(): Promise<void> {
   registerSeilinkProtocol();
   // 261120: cap notices outside the window (OS notification, replay).
   installCapNoticeDeps();
+  markStartup('window_create_start');
   mainWindow = createMainWindow({
     preloadPath: preloadPath(),
     indexHtmlUrlOrPath: rendererTarget(),
@@ -1570,6 +1596,21 @@ async function bootstrap(): Promise<void> {
       }
     },
     emitHardStop: emitCreditsHardStop,
+    // 261207 (T643a) persona moderation: a flagged character never forks a
+    // cloud bot, and a proxy refusal mid-session raises the same popup.
+    personaAllowed: async (id) => {
+      try {
+        const { personaCloudAllowed } = await import('./cloud/personaModeration');
+        return await personaCloudAllowed(id, 'game');
+      } catch {
+        return true;
+      }
+    },
+    onPersonaFlagged: (id, reason) => {
+      void import('./cloud/personaModeration')
+        .then((m) => m.notePersonaFlaggedByProxy(id, { reason }, 'game'))
+        .catch(() => {});
+    },
     // Voice calls (260705): lets summon-ready re-apply an open call to a bot
     // that spawned mid-call (launch()-from-a-call handoff).
     isVoiceCallActive: isCallActive,
@@ -1597,6 +1638,15 @@ async function bootstrap(): Promise<void> {
         capture('world_wait_started', { character_id: ev.characterId, game: ev.game, trigger: ev.trigger });
         return;
       }
+      // 261205: did the world come back in a new Minecraft process (it was
+      // restarted: a crash or the player closed the game) or the same one?
+      const closedPid = worldClosedPid.get(ev.characterId);
+      worldClosedPid.delete(ev.characterId);
+      const reopenedPid = ev.worldOpened ? lastLanWorldPid() : null;
+      const restartProps =
+        ev.game === 'minecraft' && ev.trigger === 'world_closed' && closedPid != null && reopenedPid != null
+          ? { host_restarted: closedPid !== reopenedPid }
+          : {};
       capture('world_wait_ended', {
         character_id: ev.characterId,
         game: ev.game,
@@ -1606,6 +1656,7 @@ async function bootstrap(): Promise<void> {
         wait_ms: ev.waitMs,
         wait_bucket: worldWaitBucket(ev.waitMs),
         ...(ev.errorClass ? { error_class: ev.errorClass } : {}),
+        ...restartProps,
       });
     },
     onSummonFailure: (info) => {
@@ -1887,6 +1938,9 @@ async function bootstrap(): Promise<void> {
     notifyLaunchFailed: (id, reason) => {
       // 260926: a stop cancelled the join. The player did that on purpose.
       if (reason.startsWith(SUMMON_CANCELLED)) return;
+      // 261207 (T643a): a flagged persona gets no cloud turn at all; the
+      // persona popup already explained it.
+      if (reason.startsWith('CLOUD_PERSONA_FLAGGED')) return;
       void (async () => {
         try {
           const { sendLaunchFailedTurn } = await import('./chat/chatService');
@@ -2114,7 +2168,15 @@ async function bootstrap(): Promise<void> {
   initNotices({ getMainWindow: () => mainWindow });
   void refreshNotices('startup');
   // 261107: a login launch waits until Sei is opened (the hand-off restarts Sei into a window).
-  afterLoginReveal(() => scheduleVelopackMigration({ isUpdateReady: isUpdateReadyToInstall, handOff: handOffUpdatesToMigration }));
+  // 261207: it starts 25 s after this (2 min on a fresh install's first launch), see velopackMigrationPolicy.ts.
+  afterLoginReveal(() =>
+    scheduleVelopackMigration({
+      isUpdateReady: isUpdateReadyToInstall,
+      handOff: handOffUpdatesToMigration,
+      // Cached by bootstrap's first call: the same answer, no I/O.
+      firstLaunch: noteLaunch(bootPaths.userData(), app.getVersion()) === 'fresh',
+    }),
+  );
 
   // 5d. 261013 (T120): run the "next time" check for sessions the last quit
   //     ended, once auth and the token refresh have settled. Fire and forget;
@@ -2150,8 +2212,10 @@ async function bootstrap(): Promise<void> {
     // does. Needs app ready (session.resolveProxy). See systemProxy.ts.
     // Never allowed to stop startup: a failure leaves fetch direct.
     try {
-      installMainSystemProxy().catch((err: unknown) =>
-        console.warn(`[sei] system proxy not installed, going direct: ${(err as Error)?.message ?? err}`),
+      installMainSystemProxy().then(
+        () => markStartup('system_proxy'),
+        (err: unknown) =>
+          console.warn(`[sei] system proxy not installed, going direct: ${(err as Error)?.message ?? err}`),
       );
     } catch (err) {
       console.warn(`[sei] system proxy not installed, going direct: ${(err as Error)?.message ?? err}`);
@@ -2218,6 +2282,7 @@ async function bootstrap(): Promise<void> {
     // launch the user starts, never as an update screen at login.
     // A Velopack self-repair whose Setup an earlier run downloaded goes first
     // (velopackRepair.ts): it reinstalls Sei and starts it again.
+    markStartup('launch_update_check');
     void (login
       ? Promise.resolve(false)
       : handOffRepairAtLaunch()

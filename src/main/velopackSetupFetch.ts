@@ -5,9 +5,9 @@
  * re-check of the same bytes before a retried start.
  */
 import { net } from 'electron';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { createWriteStream, statSync, statfsSync, type BigIntStats } from 'node:fs';
-import { open, type FileHandle } from 'node:fs/promises';
+import { open, rename, rm, type FileHandle } from 'node:fs/promises';
 import type { SetupManifest } from './velopackMigrationPolicy';
 
 const DOWNLOAD_TIMEOUT_MS = 20 * 60 * 1000;
@@ -22,17 +22,89 @@ export function freeBytes(dir: string): number | null {
   }
 }
 
-/** Downloads to `dest`, checking size and sha256. Throws on any mismatch. */
+/**
+ * Hashes a partial download left by an earlier launch into `hash` and returns
+ * its length, or 0 (file removed) when it cannot be a prefix of the Setup.
+ * A file of the full size whose hash matches is returned as complete.
+ */
+async function resumeFrom(part: string, m: SetupManifest, hash: Hash): Promise<number> {
+  let fh: FileHandle | null = null;
+  try {
+    fh = await open(part, 'r');
+    const { size } = await fh.stat();
+    if (size <= 0 || size > m.size) throw new Error('not a prefix');
+    const buf = Buffer.alloc(1 << 20);
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      hash.update(buf.subarray(0, bytesRead));
+    }
+    return size;
+  } catch {
+    await fh?.close().catch(() => {});
+    fh = null;
+    await rm(part, { force: true }).catch(() => {});
+    return 0;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
+/** The first byte a 206 answer carries (`Content-Range: bytes 100-199/200`), or null. */
+export function contentRangeStart(header: string | null): number | null {
+  const r = /^bytes\s+(\d+)-\d+\/(\d+|\*)$/i.exec((header ?? '').trim());
+  return r ? Number(r[1]) : null;
+}
+
+/**
+ * Downloads to `dest`, checking size and sha256. Throws on any mismatch.
+ *
+ * With `resume` (the NSIS migration, 261207) the bytes go to `<dest>.part`,
+ * which stays when the download is cut short (Sei quit, the network dropped),
+ * and the next call asks only for the rest (HTTP Range) and renames it to
+ * `dest` once the whole file checks out. A server that answers the range
+ * with the whole file (200) starts it over. Returns how many bytes came from
+ * an earlier part.
+ */
 export async function downloadSetup(
   url: string,
   dest: string,
   m: SetupManifest,
   onProgress?: (bytes: number) => void,
-): Promise<void> {
-  const res = await net.fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  opts: { resume?: boolean } = {},
+): Promise<{ resumedBytes: number }> {
+  const target = opts.resume ? `${dest}.part` : dest;
+  let hash = createHash('sha256');
+  let offset = opts.resume ? await resumeFrom(target, m, hash) : 0;
+  if (offset > 0 && offset === m.size && hash.copy().digest('hex') === m.sha256) {
+    // Complete already (the rename was all that was missing).
+    await rename(target, dest);
+    return { resumedBytes: offset };
+  }
+  if (offset >= m.size) {
+    // The full length but the wrong bytes: start over.
+    await rm(target, { force: true }).catch(() => {});
+    hash = createHash('sha256');
+    offset = 0;
+  }
+  const res = await net.fetch(url, {
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    ...(offset > 0 ? { headers: { Range: `bytes=${offset}-` }, cache: 'no-store' as const } : {}),
+  });
   if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-  const hash = createHash('sha256');
-  const out = createWriteStream(dest);
+  if (offset > 0 && res.status === 206) {
+    if (contentRangeStart(res.headers.get('content-range')) !== offset) {
+      void res.body.cancel().catch(() => {});
+      await rm(target, { force: true }).catch(() => {});
+      throw new Error('range answer does not continue the partial download');
+    }
+  } else if (offset > 0) {
+    // The whole file instead of the range: begin again.
+    hash = createHash('sha256');
+    offset = 0;
+  }
+  const resumedBytes = offset;
+  const out = createWriteStream(target, { flags: offset > 0 ? 'a' : 'w' });
   // A write error (disk full, antivirus locking the new .exe) must reject this
   // download: with no listener it is an uncaught exception in main, and the
   // drain wait below would never resolve.
@@ -40,7 +112,7 @@ export async function downloadSetup(
   out.on('error', (err) => {
     failed.error = err;
   });
-  let size = 0;
+  let size = offset;
   const reader = res.body.getReader();
   try {
     for (;;) {
@@ -76,9 +148,15 @@ export async function downloadSetup(
     if (!out.closed) await new Promise<void>((r) => out.once('close', () => r()));
   }
   if (failed.error) throw failed.error;
-  if (size !== m.size) throw new Error(`size ${size}, expected ${m.size}`);
   const digest = hash.digest('hex');
-  if (digest !== m.sha256) throw new Error(`sha256 ${digest.slice(0, 12)}, expected ${m.sha256.slice(0, 12)}`);
+  if (size !== m.size || digest !== m.sha256) {
+    // A complete file with the wrong bytes is no prefix to resume from.
+    if (opts.resume && size >= m.size) await rm(target, { force: true }).catch(() => {});
+    if (size !== m.size) throw new Error(`size ${size}, expected ${m.size}`);
+    throw new Error(`sha256 ${digest.slice(0, 12)}, expected ${m.sha256.slice(0, 12)}`);
+  }
+  if (opts.resume) await rename(target, dest);
+  return { resumedBytes };
 }
 
 /**

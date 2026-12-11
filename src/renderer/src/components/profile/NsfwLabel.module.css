@@ -1,0 +1,103 @@
+/* NsfwLabel (261207): the orange NSFW pill by the profile name and its
+   popover. Same type as the header's kind chip; no border lines (house
+   button style: a tinted background, nothing else). */
+
+.label {
+  align-self: baseline;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: var(--space-xs) var(--space-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The plain amber is too light on a light surface: deepen the text there. */
+:global([data-scheme='light']) .label {
+  color: color-mix(in srgb, var(--warn) 62%, var(--text));
+}
+
+.label:hover,
+.label[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--warn) 26%, transparent);
+}
+
+.label:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--warn) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.pop {
+  position: fixed;
+  z-index: 900;
+  visibility: hidden;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  outline: none;
+  animation: nsfwPopIn 140ms var(--ease);
+}
+
+@keyframes nsfwPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.reason {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.appeal {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+}
+
+.appealBtn {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  padding: var(--space-xs) var(--space-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.appealBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--muted) 24%, transparent);
+}
+
+.appealBtn:disabled {
+  cursor: default;
+  color: var(--text-2);
+}
+
+.note {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-2);
+}

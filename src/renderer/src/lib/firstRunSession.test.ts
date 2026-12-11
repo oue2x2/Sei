@@ -27,7 +27,6 @@ describe('isFirstRunView', () => {
   it('counts the onboarding scene, not the sign-in screen or skin setup', () => {
     expect(fr.isFirstRunView({ kind: 'onboard' })).toBe(true);
     expect(fr.isFirstRunView({ kind: 'onboard', signin: true })).toBe(false);
-    expect(fr.isFirstRunView({ kind: 'onboarding' } as never)).toBe(true);
     expect(fr.isFirstRunView({ kind: 'skin-setup' } as never)).toBe(false);
     expect(fr.isFirstRunView({ kind: 'home' })).toBe(false);
   });

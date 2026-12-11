@@ -10,6 +10,8 @@ import {
   clampChatLanguage,
   companionLanguage,
   detectedToChatLanguage,
+  languageOfScript,
+  sttPinLanguage,
   isOwnCharacter,
   userChatLanguage,
 } from './chatLanguage';
@@ -135,5 +137,47 @@ describe('companionLanguage', () => {
   it('built-in companions follow the player and are not flagged adopted', () => {
     const sui = { is_default: true, owner: null, metadata: {} };
     expect(companionLanguage(sui, { ui_language: 'es' }, 'me')).toEqual({ language: 'es', adopted: false });
+  });
+});
+
+describe('sttPinLanguage (261202)', () => {
+  it('pins own-script languages from chat_language, else the UI language', () => {
+    expect(sttPinLanguage({ chat_language: 'ja' })).toBe('ja');
+    expect(sttPinLanguage({ ui_language: 'ja' })).toBe('ja');
+    expect(sttPinLanguage({ ui_language: 'ko' })).toBe('ko');
+    expect(sttPinLanguage({ chat_language: 'zh', ui_language: 'en' })).toBe('zh');
+    expect(sttPinLanguage({ chat_language: 'ru' })).toBe('ru');
+  });
+
+  it('leaves Latin-script languages (and no config) on auto-detect', () => {
+    expect(sttPinLanguage({ chat_language: 'en', ui_language: 'ja' })).toBeNull();
+    expect(sttPinLanguage({ chat_language: 'es' })).toBeNull();
+    expect(sttPinLanguage({ ui_language: 'fr' })).toBeNull();
+    expect(sttPinLanguage(null)).toBeNull();
+  });
+});
+
+describe('languageOfScript (261202)', () => {
+  it('reads Japanese from kana, including kanji-heavy lines', () => {
+    expect(languageOfScript('今日は一緒にマインクラフトで遊ぼう')).toBe('ja');
+    expect(languageOfScript('東京駅の近くで待ち合わせ')).toBe('ja');
+    expect(languageOfScript('ちょっと待って')).toBe('ja');
+  });
+
+  it('reads Chinese, Korean, Russian and English by their scripts', () => {
+    expect(languageOfScript('我们一起去挖矿吧')).toBe('zh');
+    expect(languageOfScript('같이 광산에 가자')).toBe('ko');
+    expect(languageOfScript('давай пойдём в шахту')).toBe('ru');
+    expect(languageOfScript("let's go mining together")).toBe('en');
+  });
+
+  it('does not call Chinese with one stray katakana loanword Japanese', () => {
+    expect(languageOfScript('我们今天一起在服务器里面建造一个很大的城堡吧ー')).toBe('zh');
+  });
+
+  it('is null for no letters or no clear majority', () => {
+    expect(languageOfScript('')).toBeNull();
+    expect(languageOfScript('123 !?')).toBeNull();
+    expect(languageOfScript('hello 안녕')).toBeNull();
   });
 });

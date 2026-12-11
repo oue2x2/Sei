@@ -172,7 +172,36 @@ export async function packStatus(): Promise<PackStates> {
     if (await packReady(id)) ready.push(id);
   }
   apply({ kind: 'snapshot', ready });
+  void upgradeStalePacks(ready);
   return states as PackStates;
+}
+
+/**
+ * 261202: a pack installed from an asset this build no longer ships (its
+ * marker names another archive) is downloaded again in the background, once
+ * per run. The player chose that pack already, so they get the model the
+ * pack stands for now instead of losing it. The first case: stt-sensevoice
+ * moved off a Cantonese fine-tune that garbled Japanese and Korean (packs.ts).
+ * Until the new archive lands the pack reads as not ready, which every caller
+ * already handles (Whisper serves the local leg).
+ */
+const upgradeKicked = new Set<SpeechPackId>();
+async function upgradeStalePacks(ready: SpeechPackId[]): Promise<void> {
+  for (const id of SPEECH_PACK_IDS) {
+    if (ready.includes(id) || upgradeKicked.has(id) || inflight.has(id)) continue;
+    let asset: unknown;
+    try {
+      asset = (JSON.parse(await readFile(markerPath(id), 'utf8')) as { asset?: unknown }).asset;
+    } catch {
+      continue; // never installed (or no readable marker): nothing to upgrade
+    }
+    if (typeof asset !== 'string' || asset === SPEECH_PACKS[id].asset) continue;
+    upgradeKicked.add(id);
+    console.log(`[sei/speech] ${id}: installed ${asset} is stale, fetching ${SPEECH_PACKS[id].asset}`);
+    downloadPack(id).catch((err: unknown) => {
+      console.warn(`[sei/speech] ${id} upgrade failed: ${(err as Error).message}`);
+    });
+  }
 }
 
 // ── Download + extract ──────────────────────────────────────────────────────

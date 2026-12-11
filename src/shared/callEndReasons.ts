@@ -27,6 +27,8 @@ export const CALL_END_REASONS = [
   'inactivity',
   /** The usage limit hard stop (402) ended it. */
   'credits_depleted',
+  /** 261207: the companion's persona was flagged, so cloud voice ended for it. */
+  'persona_flagged',
   /** The renderer reset its surfaces (sign-out, account change seen late). */
   'scope_reset',
   /** Dev only: a hot reload tore the voice module down. */

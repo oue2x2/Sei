@@ -66,12 +66,31 @@ import { scanRecovery, repairRecovery, dismissRecovery } from './recovery/recove
 import { libraryCharacterCount } from './uniqueGeneration';
 import { paths } from './paths';
 import {
+  CHAT_ATTACH_MAX_COUNT,
+  CHAT_ATTACH_MAX_DATA_CHARS,
+  CHAT_ATTACH_MAX_TOTAL_BYTES,
+  CHAT_ATTACH_NAME_MAX,
+  CHAT_THUMB_MAX_CHARS,
+  attachmentNote,
+} from '../shared/chatAttachments';
+import {
   saveApiKey,
   hasApiKey,
   safeStorageBackendKind,
   onAiBackendKindChanged,
 } from './apiKeyStore';
 import { capture as trackAnalytics, getAnalyticsOptOut, setAnalyticsOptOut } from './analytics';
+import {
+  checkPersonaDraft,
+  checkSavedPersonaInBackground,
+  personaCloudAllowed,
+  personaFlaggedError,
+  personaKnownFlagged,
+  personaLabelState,
+  sendPersonaAppeal,
+  setPersonaBlockedHandler,
+} from './cloud/personaModeration';
+import { NO_PERSONA_LABEL, type PersonaAppealResult, type PersonaBlockedEvent, type PersonaLabelState } from '../shared/personaModeration';
 import { FIRST_VIEW_EVENT, firstViewProps } from './startupMarks';
 import {
   REPLY_LATENCY_EVENT,
@@ -277,6 +296,31 @@ const IdSchema = z.string().regex(
 );
 
 /** 260929: a backseat game id (the registry in shared/backseatGames.ts). */
+/** T630: chat:send attachments (limits in shared/chatAttachments.ts). */
+const ChatAttachmentUploadsSchema = z
+  .array(
+    z.object({
+      id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
+      kind: z.enum(['image', 'text', 'pdf']),
+      name: z.string().min(1).max(CHAT_ATTACH_NAME_MAX),
+      mime: z.string().min(1).max(100),
+      size: z.number().int().nonnegative().max(CHAT_ATTACH_MAX_TOTAL_BYTES),
+      data: z.string().min(1).max(CHAT_ATTACH_MAX_DATA_CHARS),
+      thumb: z
+        .string()
+        .max(CHAT_THUMB_MAX_CHARS)
+        .regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/)
+        .optional(),
+      truncated: z.boolean().optional(),
+    }),
+  )
+  .max(CHAT_ATTACH_MAX_COUNT)
+  // The image payload is what main forwards as the media type: only the
+  // re-encoded JPEG the composer makes is accepted.
+  .refine((list) => list.every((a) => a.kind !== 'image' || a.mime === 'image/jpeg'), { message: 'image must be jpeg' })
+  .refine((list) => list.every((a) => a.kind !== 'pdf' || a.mime === 'application/pdf'), { message: 'pdf mime' })
+  .refine((list) => list.reduce((n, a) => n + a.size, 0) <= CHAT_ATTACH_MAX_TOTAL_BYTES, { message: 'too large' });
+
 const BackseatGameIdSchema = z.string().max(40).regex(/^[a-z0-9_-]+$/);
 const BackseatGameSelectionSchema = z.object({
   gameId: BackseatGameIdSchema,
@@ -329,6 +373,24 @@ const SendPasswordResetSchema = z.object({
 const VerifyEmailCodeSchema = z.object({
   email: z.string().email(),
   code: z.string().min(4).max(16),
+});
+/**
+ * 261206 email + code login. The address is validated in main (a malformed one
+ * comes back as an `invalid_email` result the panel can show, not an IPC
+ * throw). The code is a range for the same reason as VerifyEmailCodeSchema.
+ */
+const EmailCodeRequestSchema = z.object({
+  email: z.string().max(320),
+  resend: z.boolean().optional(),
+});
+const EmailLoginVerifySchema = z.object({
+  email: z.string().max(320),
+  code: z.string().min(1).max(32),
+});
+const EmailSignupCompleteSchema = z.object({
+  dobYear: z.number().int().min(1900).max(new Date().getFullYear()),
+  dobMonth: z.number().int().min(1).max(12),
+  dobDay: z.number().int().min(1).max(31),
 });
 // Mirrors the signup password floor (8 chars) so a reset can't set a password
 // weaker than signup would allow. Supabase enforces its own minimum too.
@@ -565,25 +627,42 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // AFTER ensureCloudRowForModeration's portrait upload in both chars.save and
     // chars.setShared, so it overrides the reset_moderation_on_portrait_change
     // trigger's null. Best-effort — publishing must never be blocked by it.
+    //
+    // 261207 World NSFW label (product call, msgs 3848/3850): the persona check
+    // decides the status instead of a blind 'clean'. Flagged = 'soft_flagged'
+    // (the profile's NSFW label; the character stays public, publishing is
+    // never refused), clean = 'clean', both with the persona:v1 stamp; a check
+    // that could not run writes no status (the row keeps its value and the
+    // proxy's World sweep checks it). So an edit that cleans the text clears
+    // the label, and one that makes it explicit adds it. An admin 'flagged'
+    // (hidden) row is never overwritten: that write is filtered on it
+    // (main/cloud/publishModerationStatus.ts).
     const isFirstPartyDefault = (Object.values(DEFAULT_CHARACTER_UUIDS) as string[]).includes(characterId);
     if (!MODERATION_ENABLED || isFirstPartyDefault) {
       const provider = MODERATION_ENABLED ? 'first-party-exempt' : 'moderation-disabled';
       try {
         const { getAuthedClient } = await import('./auth/supabaseClient');
-        const { error } = await getAuthedClient(accessToken)
+        const client = getAuthedClient(accessToken);
+        const { error } = await client
           .from('characters')
           .update({
             shared: true,
-            moderation_status: 'clean',
             moderation_checked_at: new Date().toISOString(),
             moderation_provider: provider,
           })
           .eq('id', characterId);
         if (error) {
-          console.warn(`[sei] moderation-bypass (${provider}) clean write failed for ${characterId}: ${error.message}`);
+          console.warn(`[sei] moderation-bypass (${provider}) write failed for ${characterId}: ${error.message}`);
         }
+        const { publishModerationStatus, writePublishModerationStatus } = await import('./cloud/publishModerationStatus');
+        const { personaPublishStamp } = await import('./cloud/personaModeration');
+        const status = await publishModerationStatus(characterId, isFirstPartyDefault, {
+          getCharacter,
+          stamp: personaPublishStamp,
+        });
+        await writePublishModerationStatus(client as never, characterId, status);
       } catch (err) {
-        console.warn(`[sei] moderation-bypass (${provider}) clean write threw for ${characterId}: ${(err as Error).message}`);
+        console.warn(`[sei] moderation-bypass (${provider}) write threw for ${characterId}: ${(err as Error).message}`);
       }
       return { ok: true, moderationProvider: provider, textProvider: provider };
     }
@@ -855,6 +934,12 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       (optsArg as { expandOnly?: unknown }).expandOnly === true
     ) {
       const requestId = (optsArg as { expansionRequestId?: unknown }).expansionRequestId;
+      // 261207 (T643a): never expand a flagged persona with the cloud LLM
+      // (the editor asks first; this is the backstop).
+      if ((await checkPersonaDraft(parsedCharacter)).flagged) {
+        const source = parsedCharacter.persona.source ?? '';
+        return { ...parsedCharacter, persona: { ...parsedCharacter.persona, expanded: source } };
+      }
       return await expandAndSaveCharacter({
         character: parsedCharacter,
         persist: false,
@@ -893,6 +978,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       optsArg != null &&
       typeof optsArg === 'object' &&
       (optsArg as { skipExpansion?: unknown }).skipExpansion === true;
+    let skipExpansionForced = false;
 
     // Streaming-progress routing key. When present, build an onProgress bridge
     // that stamps each expansion tick with this id and pushes it onto the
@@ -943,16 +1029,29 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       });
     }
 
+    // 261207 (T643a): a persona flagged on cloud is never expanded by the
+    // cloud LLM. The editor pre-checks and asks first; this is the backstop
+    // (the same text, so the stored verdict answers it). The player's text
+    // is kept verbatim as the prompt, like a create with expansion off.
+    if (!skipExpansion && (await checkPersonaDraft(character)).flagged) {
+      const source = character.persona.source ?? '';
+      character = { ...character, persona: { ...character.persona, expanded: character.persona.expanded || source } };
+      skipExpansionForced = true;
+    }
+    const skipExpand = skipExpansion || skipExpansionForced;
+
     if (!willShare) {
       // Fast path — private save (or default-with-shared=false). Existing
       // behavior preserved exactly.
-      if (skipExpansion) {
+      if (skipExpand) {
         await saveCharacter(character);
         if (isCreate) await recordCreation();
+        checkSavedPersonaInBackground(character);
         return character;
       }
       const persisted = await expandAndSaveCharacter({ character, onProgress });
       if (isCreate) await recordCreation();
+      checkSavedPersonaInBackground(persisted);
       return persisted;
     }
 
@@ -963,7 +1062,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // flip on clean.
     const draftPrivate: Character = { ...character, shared: false };
     let persistedPrivate: Character;
-    if (skipExpansion) {
+    if (skipExpand) {
       await saveCharacter(draftPrivate);
       persistedPrivate = draftPrivate;
     } else {
@@ -1000,6 +1099,35 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const persistedShared: Character = { ...persistedPrivate, shared: true };
     await saveCharacterRaw(persistedShared);
     return persistedShared;
+  });
+  // ── Persona moderation (261207, T643a) ───────────────────────────────────
+  // main/cloud/personaModeration.ts. A refused cloud interaction pushes the
+  // popup to the renderer and ends that character's live sessions here (the
+  // renderer drops it from a call and closes its game panels).
+  setPersonaBlockedHandler((ev) => {
+    emitPersonaBlocked(ev);
+    void endPersonaFlaggedSessions(deps, ev.characterId);
+  });
+  ipcMain.handle(IpcChannel.moderation.checkPersona, async (_event, draftRaw: unknown) => {
+    const draft = z
+      .object({
+        id: IdSchema,
+        name: z.string().max(200),
+        description: z.string().max(20_000).nullable().optional(),
+        persona: z.object({ source: z.string().max(100_000), expanded: z.string().max(100_000) }),
+      })
+      .parse(draftRaw);
+    return await checkPersonaDraft({ ...draft, is_default: false });
+  });
+  // 261207: World NSFW label + appeal (main/cloud/personaModeration.ts).
+  ipcMain.handle(IpcChannel.moderation.labelState, async (_event, idArg: unknown): Promise<PersonaLabelState> => {
+    const id = z.string().uuid().safeParse(idArg);
+    if (!id.success) return NO_PERSONA_LABEL;
+    return await personaLabelState(id.data);
+  });
+  ipcMain.handle(IpcChannel.moderation.appeal, async (_event, idArg: unknown): Promise<PersonaAppealResult> => {
+    const id = z.string().uuid().parse(idArg);
+    return await sendPersonaAppeal(id);
   });
   ipcMain.handle(IpcChannel.chars.delete, async (_event, idArg: unknown): Promise<void> => {
     const id = IdSchema.parse(idArg);
@@ -1446,7 +1574,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const args = z
       .object({
         characterId: IdSchema,
-        text: z.string().min(1).max(CHAT_TEXT_MAX),
+        text: z.string().max(CHAT_TEXT_MAX),
         // Quoted-reply reference (chat #1) — was previously dropped here, so the
         // companion never saw what the user was replying to.
         replyTo: z
@@ -1458,11 +1586,25 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         interrupted: z.object({ line: z.string().max(CHAT_TEXT_MAX).catch('') }).optional(),
         // 261124: typed in the composer; on a call the player's row stays visible (the reply stays hidden).
         typed: z.boolean().optional(),
+        // T630: composer attachments (shared/chatAttachments.ts). Bounded here
+        // so a hostile or buggy renderer cannot push an unbounded payload.
+        attachments: ChatAttachmentUploadsSchema.optional(),
       })
+      .refine((a) => a.text.length > 0 || (a.attachments?.length ?? 0) > 0, { message: 'empty message' })
       .parse(argsRaw);
     const { sendChatMessage } = await import('./chat/chatService');
     const { isCallActive } = await import('./voice/callState');
     const inCall = isCallActive(args.characterId);
+    // 261207 (T643a): a flagged persona never reaches Sei cloud. Refused
+    // before anything is stored or routed (chess / Draw! / an in-game bot
+    // included); main already pushed the popup.
+    if (!(await personaCloudAllowed(args.characterId, inCall ? 'call' : 'chat'))) {
+      return { replies: [], blocked: 'persona_flagged' as const };
+    }
+    // T630: a game turn takes text only. An attachment-only message reaches it
+    // as the attachment note (the composer disables attaching while a game is
+    // open, so this is the rare race).
+    const routedText = args.text.trim() ? args.text : attachmentNote(args.attachments);
     // 260724 latency: a mid-call send means a spoken reply is coming — warm
     // the TTS connection now so its handshake overlaps the LLM turn (chess
     // replies in a call speak too, so this runs before the chess branch).
@@ -1476,7 +1618,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       if (chess.isChessActive(args.characterId)) {
         const handled = await chess.handlePlayerChat({
           characterId: args.characterId,
-          text: args.text,
+          text: routedText,
           replyTo: args.replyTo,
           voiceCall: inCall,
         });
@@ -1491,7 +1633,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       const draw = await import('./draw/drawService');
       const handled = await draw.handlePlayerChat({
         characterId: args.characterId,
-        text: args.text,
+        text: routedText,
       });
       if (handled) return handled;
     }
@@ -1533,6 +1675,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         voicePeers: args.voicePeers,
         interrupted: args.interrupted,
         typed: args.typed,
+        ...(args.attachments?.length ? { attachments: args.attachments } : {}),
       },
       {
         getLanState: deps.getLanState,
@@ -1585,6 +1728,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         playerColor: z.enum(['w', 'b', 'random']).optional(),
       })
       .parse(argsRaw);
+    if (!(await personaCloudAllowed(args.characterId, 'minigame'))) throw personaFlaggedError();
     const chess = await import('./chess/chessService');
     return await chess.startChess(args.characterId, { playerColor: args.playerColor });
   });
@@ -1652,6 +1796,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const args = z
       .object({ characterId: IdSchema, rounds: z.number().int().min(1).max(5) })
       .parse(argsRaw);
+    if (!(await personaCloudAllowed(args.characterId, 'minigame'))) throw personaFlaggedError();
     const draw = await import('./draw/drawService');
     return await draw.startDraw(args.characterId, args.rounds);
   });
@@ -1773,6 +1918,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       .parse(argsRaw);
     const { BACKSEAT_ERR_MC_ACTIVE } = await import('../shared/backseatIpc');
     if (deps.supervisor.isActive(args.characterId)) throw new Error(BACKSEAT_ERR_MC_ACTIVE);
+    if (!(await personaCloudAllowed(args.characterId, 'backseat'))) throw personaFlaggedError();
     const backseat = await import('./backseat/backseatService');
     return await backseat.startBackseat(
       args.characterId,
@@ -2021,9 +2167,35 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         prev: z.string().max(4000).optional(),
       })
       .parse(argsRaw);
+    // 261207 (T643a follow-up): defense in depth. The text comes from a turn
+    // that was already gated, but a character known to be flagged is never
+    // voiced by Sei on cloud (local verdict store only, no network).
+    if (await personaKnownFlagged(args.characterId)) throw personaFlaggedError();
     await wireTtsNotice();
     const { voiceTts } = await import('./voice/tts');
     return await voiceTts(args);
+  });
+
+  // Text-chat read-aloud (T630): same synthesis, never Sei's cloud voices
+  // (VOICE_CLOUD_BLOCKED, see chatReadAloudTts), and the provider main used.
+  ipcMain.handle(IpcChannel.voice.chatTts, async (_event, argsRaw: unknown) => {
+    const args = z
+      .object({
+        characterId: IdSchema,
+        text: z.string().min(1).max(4000),
+        more: z.boolean().optional(),
+        prev: z.string().max(4000).optional(),
+      })
+      .parse(argsRaw);
+    const { chatReadAloudTts } = await import('./voice/tts');
+    return await chatReadAloudTts(args);
+  });
+  ipcMain.handle(IpcChannel.voice.chatReadAloudRoute, async (_event, argsRaw: unknown) => {
+    const args = z.object({ characterId: IdSchema, wanted: z.boolean().optional() }).parse(argsRaw);
+    const { chatReadAloudRoute, noteChatReadAloudSuppressed } = await import('./voice/tts');
+    const route = await chatReadAloudRoute(args.characterId);
+    if (args.wanted && !route.allowed) noteChatReadAloudSuppressed('toggle', route.provider);
+    return route;
   });
 
   // Streaming TTS (260705): resolves {streamId} on upstream 200, then pushes
@@ -2038,6 +2210,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         prev: z.string().max(4000).optional(),
       })
       .parse(argsRaw);
+    // 261207 (T643a follow-up): same defense in depth as voice:tts.
+    if (await personaKnownFlagged(args.characterId)) throw personaFlaggedError();
     await wireTtsNotice();
     const { voiceTtsStream } = await import('./voice/tts');
     const sender = event.sender;
@@ -2068,10 +2242,20 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         })
         .parse(argsRaw);
       const { voiceStt } = await import('./voice/stt');
-      const res = await voiceStt(args);
+      // 261202: pin the decode language to the player's when it has its own
+      // script (sttPinLanguage). Read per pass, so an auto-switch mid-call
+      // applies from the next utterance. A failed read means auto-detect.
+      let pinned: string | null = null;
+      try {
+        const { sttPinLanguage } = await import('../shared/chatLanguage');
+        pinned = sttPinLanguage(await loadConfig());
+      } catch {
+        /* auto-detect */
+      }
+      const res = await voiceStt({ ...args, language: pinned });
       if ('text' in res) {
         const { noteDetectedLanguage } = await import('./voice/languageAutoSwitch');
-        void noteDetectedLanguage(res);
+        void noteDetectedLanguage(pinned ? { ...res, pinned } : res);
         return {
           text: res.text,
           ...(res.minWordLogprob !== undefined ? { minWordLogprob: res.minWordLogprob } : {}),
@@ -2345,6 +2529,9 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
             // 261127: laugh-only STT passes kept / dropped (callInterrupts.ts).
             laugh_kept: z.number().int().nonnegative().default(0),
             laugh_dropped: z.number().int().nonnegative().default(0),
+            // 261202: continuations rejoined / too late (callInterrupts.ts).
+            merged: z.number().int().nonnegative().default(0),
+            split: z.number().int().nonnegative().default(0),
           })
           .optional(),
         // Hang-up only (261127): connect timing for voice_call_ended. Read
@@ -2355,6 +2542,13 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       .parse(argsRaw);
     // The state transition and its account-switch cases live in callState
     // (applyCallReport, 260926); this handler applies the side effects.
+    // 261207 (T643a): a call with a flagged character on cloud is refused as
+    // it opens. The popup's push makes the renderer drop that companion (or
+    // hang up a solo call); the start itself is still recorded so the
+    // renderer's hang-up report closes it normally.
+    if (args.active && !args.live && !args.connectedMs) {
+      void personaCloudAllowed(args.characterId, 'call');
+    }
     const { applyCallReport } = await import('./voice/callState');
     const fx = applyCallReport(args);
     if (fx.voiceCall !== null) deps.supervisor.setVoiceCall(args.characterId, fx.voiceCall);
@@ -2394,6 +2588,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         awaitingAnswer: z.boolean().default(false),
       })
       .parse(argsRaw);
+    // 261207 (T643a): unprompted, so no popup; the call-start check raised it.
+    if (!(await personaCloudAllowed(args.characterId, 'call', { notify: false }))) return { messages: [] };
     const { sendVoiceIdleTurn } = await import('./chat/chatService');
     // 260708: hand the turn live LAN truth + a launch honor (see the
     // voice.companionTurn handler below for the full story).
@@ -2425,6 +2621,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       typeof argRaw === 'string'
         ? { characterId: IdSchema.parse(argRaw), peers: [] as string[] }
         : z.object({ characterId: IdSchema, peers: z.array(z.string()).default([]) }).parse(argRaw);
+    // 261207 (T643a): no cloud greeting for a flagged persona.
+    if (!(await personaCloudAllowed(parsed.characterId, 'call'))) return;
     // 260724 latency: the greeting's TTS follows shortly — warm the connection.
     void import('./voice/tts').then((m) => m.prewarmTts()).catch(() => {});
     deps.greetVoiceCall?.(parsed.characterId, parsed.peers);
@@ -2443,6 +2641,9 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         depth: z.number().int().nonnegative().default(0),
       })
       .parse(argsRaw);
+    // 261207 (T643a): a flagged companion does not react on cloud (no popup:
+    // the player did not address it; joining the call raised one).
+    if (!(await personaCloudAllowed(args.characterId, 'call', { notify: false }))) return { messages: [] };
     const { sendCompanionVoiceTurn } = await import('./chat/chatService');
     // 260724 latency: a reaction line's TTS follows — warm the connection.
     void import('./voice/tts').then((m) => m.prewarmTts()).catch(() => {});
@@ -3698,6 +3899,11 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
           /* shape only; leave it out */
         }
         console.log(`[sei] startup: first_view ${String(fv.view_kind)} +${String(fv.ms_since_process_start)}ms (auth wait ${String(fv.waited_auth_ms ?? 0)}ms)`);
+        // 261205 (T627): the renderer's own phases, ms since its navigation start.
+        const phases = Object.entries(fv)
+          .filter(([k]) => k.startsWith('renderer_') && k !== 'renderer_ms')
+          .map(([k, v]) => `${k.replace(/^renderer_/, '').replace(/_ms$/, '')}=${String(v)}`);
+        console.log(`[sei] startup: renderer ${String(fv.renderer_ms ?? '?')}ms: ${phases.join(' ')}`);
         trackAnalytics(event, fv);
         return;
       }
@@ -3992,6 +4198,26 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const args = VerifyEmailCodeSchema.parse(argsRaw);
     const { verifyEmailCode } = await import('./auth/authHandlers');
     return await verifyEmailCode(args);
+  });
+  // 261206 email + code login (emailCodeLogin.ts).
+  ipcMain.handle(IpcChannel.auth.emailCodeRequest, async (_e, argsRaw: unknown) => {
+    const args = EmailCodeRequestSchema.parse(argsRaw);
+    const { requestEmailCode } = await import('./auth/emailCodeLogin');
+    return await requestEmailCode(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailCodeVerify, async (_e, argsRaw: unknown) => {
+    const args = EmailLoginVerifySchema.parse(argsRaw);
+    const { verifyEmailLogin } = await import('./auth/emailCodeLogin');
+    return await verifyEmailLogin(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailSignupComplete, async (_e, argsRaw: unknown) => {
+    const args = EmailSignupCompleteSchema.parse(argsRaw);
+    const { completeEmailSignup } = await import('./auth/emailCodeLogin');
+    return await completeEmailSignup(args);
+  });
+  ipcMain.handle(IpcChannel.auth.emailSignupCancel, async () => {
+    const { cancelEmailSignup } = await import('./auth/emailCodeLogin');
+    cancelEmailSignup();
   });
   ipcMain.handle(IpcChannel.auth.sendPasswordReset, async (_e, argsRaw: unknown) => {
     const args = SendPasswordResetSchema.parse(argsRaw);
@@ -4900,6 +5126,37 @@ export function emitCreditsStatusUpdate(status: CreditsStatus): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(IpcChannel.credits.statusUpdate, status);
   }
+}
+
+/** 261207 (T643a): the persona moderation popup, in every renderer window. */
+export function emitPersonaBlocked(ev: PersonaBlockedEvent): void {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send(IpcChannel.moderation.personaBlocked, ev);
+  }
+}
+
+/**
+ * 261207 (T643a): end every main-side session of a character whose persona
+ * was just refused on cloud: the game bot, chess, Draw! and a backseat share.
+ * A voice call is the renderer's to end (it owns the mic and the TTS queue),
+ * which it does off the same push. Never throws.
+ */
+async function endPersonaFlaggedSessions(deps: Pick<IpcHandlerDeps, 'supervisor'>, id: string): Promise<void> {
+  try {
+    if (deps.supervisor.isActive(id)) await deps.supervisor.stop(id, 'persona_flagged');
+  } catch { /* best-effort */ }
+  try {
+    const chess = await import('./chess/chessService');
+    if (chess.isChessActive(id)) await chess.endChess(id);
+  } catch { /* best-effort */ }
+  try {
+    const draw = await import('./draw/drawService');
+    if (draw.isDrawActive(id)) await draw.endDraw(id);
+  } catch { /* best-effort */ }
+  try {
+    const backseat = await import('./backseat/backseatService');
+    if (backseat.getBackseatState(id)) await backseat.endBackseat(id, 'persona_flagged');
+  } catch { /* best-effort */ }
 }
 
 /**

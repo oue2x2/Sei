@@ -77,7 +77,9 @@ describe('attackEntity name lookup past 16 blocks', () => {
     setHandles([['#3', { kind: 'entity', entityId: 21, expiresAt: Date.now() + 10_000 }]])
     expect(handleForEntity(21)).toBe('#3')
     const r = await attackEntityAction({ entity: 'zombie' }, bot, {})
-    expect(r).toBe('no zombie within 16 blocks to attack. The nearest zombie is 25 blocks away at 25,64,0. To go after it, call attackEntity with target "#3"; it runs there on its own.')
+    // 261202: the test world has no blocks to see through, so both are out of
+    // her sight, and a lookup past 16 blocks only goes for one she can see.
+    expect(r).toBe('no zombie in sight within 64 blocks to attack. The nearest zombie is 25 blocks away at 25,64,0, out of your sight (behind terrain or underground). To go after it, call attackEntity with target "#3"; it runs there on its own.')
   })
 
   it('falls back to goTo when the mob has no live handle', () => {
@@ -85,8 +87,8 @@ describe('attackEntity name lookup past 16 blocks', () => {
     expect(fartherNote('zombie', bot)).toContain('goTo near it first')
   })
 
-  it('says nothing extra when none is within 48 blocks', () => {
-    const bot = world([{ id: 21, name: 'zombie', x: 60 }])
+  it('says nothing extra when none is within 64 blocks', () => {
+    const bot = world([{ id: 21, name: 'zombie', x: 70 }])
     expect(fartherNote('zombie', bot)).toBe('')
   })
 })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { groupTurns, repeatedOwnTerms, ownRepeatsNote, recentOwnTurns, repeatedOwnPhrases, repeatedOpener, repeatedPlayerAsk, repeatedAskNote, repeatedAskTurn, ASK_NEAR_BLOCKS, answersOwnLine, lineLeftUnanswered, ANSWERS_OWN_LINE_MS } from './ownRepeats.js'
+import { groupTurns, repeatedOwnTerms, ownRepeatsNote, recentOwnTurns, repeatedOwnPhrases, repeatedOpener, repeatedPlayerAsk, repeatedAskNote, repeatedAskTurn, ASK_NEAR_BLOCKS, answersOwnLine, lineLeftUnanswered, ANSWERS_OWN_LINE_MS, startedTurns, startedLinesNote, STARTED_WITHIN_MS } from './ownRepeats.js'
 
 // One say() line is recorded as several chat messages within a few ms; turns
 // are seconds apart.
@@ -225,7 +225,7 @@ describe('ownRepeatsNote, by kind of turn', () => {
   const QUOTE = `Your last lines to them were "hey alex, want to grab wood with me?" and then "i'll get the oak trees, can you keep an eye on me?". They already heard these.`
 
   it('keeps the full reply-turn wording, byte for byte', () => {
-    const reply = `${QUOTE} Sound like yourself as always, but do not reuse a joke, comeback, greeting, offer or plan from your recent lines in this one; find something new to say, or say less. Do not bring up your plan, a count or an offer again unless they ask about it or it has changed. If they ask how it is going, tell them where things stand, just not in the same words as before. If their line only acknowledges yours, a short reaction is enough.`
+    const reply = `${QUOTE} Sound like yourself as always, but do not reuse a joke, comeback, greeting, offer or plan from your recent lines in this one; find something new to say, or say less. Do not bring up your plan, a count or an offer again unless they ask about it or it has changed. If they ask how it is going, tell them where things stand, just not in the same words as before. If their line only acknowledges yours, a short reaction is enough. If they ask again for something you already promised, they still have your word, so a few words or what you are doing for it right now is enough.`
     expect(ownRepeatsNote(lines, [], { now, names: ['Alex'] })).toBe(reply)
     expect(ownRepeatsNote(lines, [], { now, names: ['Alex'], mode: 'reply' })).toBe(reply)
   })
@@ -598,5 +598,55 @@ describe('lineLeftUnanswered', () => {
     expect(lineLeftUnanswered([p(10, 'ok thx')], [s(5, 'eat up')], { now: T + 10_000 + ANSWERS_OWN_LINE_MS + 1 })).toBeNull()
     expect(lineLeftUnanswered([p(10, 'where are u')], [s(5, 'eat up')], { now: T + 16_000 })).toBeNull()
     expect(lineLeftUnanswered([], [s(5, 'eat up')], { now: T + 16_000 })).toBeNull()
+  })
+})
+
+// 261206 (quality pass 76): the lines she started on quiet turns of her own.
+describe('startedTurns / startedLinesNote', () => {
+  const T = 2_000_000_000_000
+  const self = [
+    { at: T, text: 'you doing ok down there?', started: true },
+    { at: T + 20_000, text: 'nice', started: false },
+    { at: T + 60_000, text: 'still here alex.', started: true },
+    { at: T + 60_001, text: 'not going anywhere' },
+    { at: T + 90_000, text: 'you still with me?', started: true },
+  ]
+  const player = [
+    { at: T + 10_000, who: 'Alex', text: 'yea im fine' },
+    { at: T + 15_000, who: 'Lyra', text: 'same', companion: true },
+    { at: T + 95_000, who: 'Alex', text: 'yes. eating' },
+  ]
+
+  it('keeps only her started turns, each with the first answer before her next turn', () => {
+    const now = T + 100_000
+    expect(startedTurns(self, player, { now })).toEqual([
+      { at: T, text: 'you doing ok down there?', reply: 'yea im fine' },
+      { at: T + 60_000, text: 'still here alex. not going anywhere', reply: null },
+      { at: T + 90_000, text: 'you still with me?', reply: 'yes. eating' },
+    ])
+  })
+
+  it('drops turns older than the window and keeps the newest three', () => {
+    const now = T + STARTED_WITHIN_MS + 30_000
+    expect(startedTurns(self, player, { now }).map((t) => t.text)).toEqual(['still here alex. not going anywhere', 'you still with me?'])
+    expect(startedTurns(self, player, { now: T + 100_000, max: 2 }).map((t) => t.text)).toEqual(['still here alex. not going anywhere', 'you still with me?'])
+  })
+
+  it('needs two started turns before it says anything', () => {
+    expect(startedLinesNote(self.slice(0, 2), player, { now: T + 30_000 })).toBeNull()
+    const note = startedLinesNote(self, player, { now: T + 100_000 })
+    expect(note).toMatch(/^Lines you started on your own in the last few minutes, oldest first: "you doing ok down there\?" \(they answered "yea im fine"\), then /)
+    expect(note).not.toMatch(/[—–]/)
+  })
+
+  it('rides on idle and result turns only', () => {
+    const now = T + 100_000
+    for (const mode of ['idle', 'result']) expect(ownRepeatsNote(self, player, { mode, now })).toContain('Lines you started on your own')
+    for (const mode of ['reply', 'greeted', 'checkin']) expect(ownRepeatsNote(self, player, { mode, now }) ?? '').not.toContain('Lines you started on your own')
+  })
+
+  it('lines with no tag (older sessions) never count', () => {
+    const plain = self.map(({ started, ...l }) => l)
+    expect(startedTurns(plain, player, { now: T + 100_000 })).toEqual([])
   })
 })

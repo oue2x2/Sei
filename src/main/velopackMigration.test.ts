@@ -19,6 +19,9 @@ const h = vi.hoisted(() => ({
   waitForExit: vi.fn(),
   ciMark: vi.fn(),
   capture: vi.fn(),
+  checkSigned: vi.fn(),
+  fetches: [] as Array<{ name: string; range: string | null }>,
+  appHandlers: {} as Record<string, Array<() => void>>,
 }));
 
 vi.mock('electron', () => ({
@@ -28,12 +31,25 @@ vi.mock('electron', () => ({
     getPath: (name: string) => path.join(h.dir, name),
     whenReady: () => Promise.resolve(),
     quit: () => {},
+    on: (event: string, fn: () => void) => {
+      (h.appHandlers[event] ??= []).push(fn);
+    },
   },
   net: {
-    fetch: async (url: string) => {
+    fetch: async (url: string, init?: { headers?: Record<string, string> }) => {
       const name = url.split('/').pop()!;
+      const range = init?.headers?.Range ?? null;
+      h.fetches.push({ name, range });
       if (name in h.feed) return new Response(JSON.stringify(h.feed[name]));
-      if (name === 'Sei-win-Setup.exe') return new Response(h.setupBytes);
+      if (name === 'Sei-win-Setup.exe') {
+        const from = range ? Number(/bytes=(\d+)-/.exec(range)![1]) : 0;
+        if (!from) return new Response(h.setupBytes);
+        const end = h.setupBytes.length - 1;
+        return new Response(h.setupBytes.subarray(from), {
+          status: 206,
+          headers: { 'content-range': `bytes ${from}-${end}/${h.setupBytes.length}` },
+        });
+      }
       return new Response('', { status: 404 });
     },
   },
@@ -49,6 +65,11 @@ vi.mock('./velopackBoot', () => ({
   velopackLog: () => {},
 }));
 vi.mock('./bootContext', () => ({ noteNeutralExit: () => {} }));
+// The real check needs Windows; each test says what it returned.
+vi.mock('./velopackVerify', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./velopackVerify')>()),
+  checkSigned: h.checkSigned,
+}));
 vi.mock('./configStore', () => ({ loadConfig: async () => ({}) }));
 vi.mock('./lazyAnalytics', () => ({ loadAnalytics: async () => ({ capture: h.capture }) }));
 // The real layout helpers build Windows paths; on this host the Velopack copy
@@ -62,7 +83,8 @@ vi.mock('./velopackMigrationPolicy', async (importOriginal) => {
   };
 });
 
-const { installVelopackForTest } = await import('./velopackMigration');
+const { installVelopackForTest, setSetupNotBeforeForTest } = await import('./velopackMigration');
+const { migrationBucket, migrationTempName, parseSetupManifest } = await import('./velopackMigrationPolicy');
 const { SPAWN_BUSY_DELAYS_MS } = await import('./velopackSpawnRetry');
 
 const nsis = { dir: '', exe: '', uninstaller: '', perMachine: false };
@@ -142,6 +164,9 @@ beforeEach(() => {
   h.waitForExit.mockReset().mockResolvedValue({ code: 0, timedOut: false });
   h.ciMark.mockReset();
   h.capture.mockReset();
+  h.checkSigned.mockReset().mockResolvedValue({ ok: true, skipped: true });
+  h.fetches = [];
+  setSetupNotBeforeForTest(0);
   deps.handOff.mockReset();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 });
@@ -245,5 +270,293 @@ describe('installVelopack: starting Setup', () => {
     expect(migrationState()).toMatchObject({ phase: 'failed' });
     expect(existsSync(path.join(h.dir, 'local', 'Sei'))).toBe(false);
     expect(tempLeft()).toEqual([]);
+  });
+});
+
+/** The folder this Setup downloads to, and the Setup inside it. */
+function setupPaths(): { dir: string; exe: string } {
+  const m = parseSetupManifest(h.feed['setup.win.json'])!;
+  const dir = path.join(h.dir, 'temp', migrationTempName(m));
+  return { dir, exe: path.join(dir, 'sei-velopack-setup.exe') };
+}
+
+function setupFetches(): Array<string | null> {
+  return h.fetches.filter((f) => f.name === 'Sei-win-Setup.exe').map((f) => f.range);
+}
+
+function skipped(): Record<string, unknown>[] {
+  return h.capture.mock.calls.filter((c) => c[0] === 'velopack_migration' && c[1].phase === 'skipped').map((c) => c[1]);
+}
+
+describe('installVelopack: short sessions (261207)', () => {
+  it('continues a download an earlier launch left half done', async () => {
+    const { dir, exe } = setupPaths();
+    mkdirSync(dir, { recursive: true });
+    const half = Math.floor(h.setupBytes.length / 2);
+    writeFileSync(`${exe}.part`, h.setupBytes.subarray(0, half));
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    await runInstall();
+
+    expect(setupFetches()).toEqual([`bytes=${half}-`]);
+    expect(marks('migration-downloaded')).toEqual([expect.objectContaining({ cached: false, resumedBytes: half })]);
+    expect(migrationState()).toMatchObject({ phase: 'installed', attempts: 1 });
+    expect(h.capture).toHaveBeenCalledWith('velopack_migration', expect.objectContaining({ phase: 'installed', resumed_mb: expect.any(Number) }));
+    expect(tempLeft()).toEqual([]);
+  });
+
+  it('starts over when the partial file is not a prefix of the Setup', async () => {
+    const { dir, exe } = setupPaths();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${exe}.part`, randomBytes(1024)); // wrong bytes
+    h.spawn.mockImplementationOnce(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    await runInstall();
+    // The resumed file fails its sha256 and goes; the GitHub fallback downloads it whole.
+    expect(setupFetches()).toEqual(['bytes=1024-', null]);
+    expect(migrationState()).toMatchObject({ phase: 'installed', attempts: 1 });
+  });
+
+  it('uses a Setup an earlier session downloaded, without downloading it again', async () => {
+    const { dir, exe } = setupPaths();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(exe, h.setupBytes);
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    await runInstall();
+
+    expect(setupFetches()).toEqual([]);
+    expect(marks('migration-downloaded')).toEqual([expect.objectContaining({ cached: true })]);
+    expect(migrationState()).toMatchObject({ phase: 'installed' });
+  });
+
+  it('waits for the Setup start time after the download', async () => {
+    setSetupNotBeforeForTest(Date.now() + 30_000);
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    let settled = false;
+    const p = installVelopackForTest(nsis, deps).finally(() => {
+      settled = true;
+    });
+    // Real I/O, no timers: the download runs on plain event-loop turns.
+    for (let i = 0; i < 20000 && !marks('migration-downloaded').length; i++) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    expect(existsSync(setupPaths().exe)).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(h.spawn).not.toHaveBeenCalled();
+    for (let i = 0; !settled && i < 5000; i++) {
+      await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    await p;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a quit while Setup runs gives the attempt back and keeps the download', async () => {
+    let release: (v: { code: number; timedOut: boolean }) => void = () => {};
+    const child = { pid: undefined, exitCode: null, signalCode: null, kill: vi.fn(), once: () => {}, on: () => {} };
+    h.spawn.mockImplementation(() => child);
+    h.waitForExit.mockImplementation(() => new Promise((r) => (release = r)));
+    let settled = false;
+    const p = installVelopackForTest(nsis, deps).finally(() => {
+      settled = true;
+    });
+    for (let i = 0; i < 2000 && !h.spawn.mock.calls.length; i++) {
+      await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(migrationState()).toMatchObject({ phase: 'installing', attempts: 1, pid: process.pid });
+
+    for (const fn of h.appHandlers.quit ?? []) fn();
+
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(migrationState()).toMatchObject({ phase: 'failed', attempts: 0, interrupts: 1 });
+    expect(marks('migration-interrupted')).toHaveLength(1);
+    expect(existsSync(setupPaths().exe)).toBe(true);
+    // (In the app the process ends here; let the test's promise finish.)
+    release({ code: 1, timedOut: false });
+    for (let i = 0; !settled && i < 5000; i++) {
+      await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    await p;
+  });
+
+  it('a quit outside Setup changes nothing', async () => {
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    await runInstall();
+    const before = migrationState();
+    for (const fn of h.appHandlers.quit ?? []) fn();
+    expect(migrationState()).toEqual(before);
+  });
+
+  it('removes downloads of other Setups and of the old random-named attempts', async () => {
+    const { dir } = setupPaths();
+    for (const n of ['sei-migration-0a1b2c3d', 'sei-migration-ffffffffffffffff', 'sei-repair-0a1b2c3d', 'unrelated']) {
+      mkdirSync(path.join(h.dir, 'temp', n), { recursive: true });
+      writeFileSync(path.join(h.dir, 'temp', n, 'x'), 'x');
+    }
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'sei-velopack-setup.exe.part'), h.setupBytes.subarray(0, 10));
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    await runInstall();
+    expect(readdirSync(path.join(h.dir, 'temp')).sort()).toEqual(['sei-repair-0a1b2c3d', 'unrelated']);
+    expect(setupFetches()).toEqual(['bytes=10-']);
+  });
+});
+
+describe('installVelopack: keeping the Setup across attempts (261211)', () => {
+  function failedEvents(): Record<string, unknown>[] {
+    return h.capture.mock.calls.filter((c) => c[0] === 'velopack_migration' && c[1].phase === 'failed').map((c) => c[1]);
+  }
+
+  it('keeps the Setup when the signature check did not run, and checks it again next time', async () => {
+    h.checkSigned.mockResolvedValueOnce({
+      ok: false,
+      reason: 'the signature check did not run (timeout)',
+      notRun: 'timeout',
+      checkMs: 180_000,
+    });
+    await runInstall();
+
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(existsSync(setupPaths().exe)).toBe(true);
+    expect(migrationState()).toMatchObject({ phase: 'failed', attempts: 1, error: 'setup signature: the signature check did not run (timeout)' });
+    expect(failedEvents()).toEqual([
+      expect.objectContaining({
+        stage: 'signature',
+        error: 'setup signature: the signature check did not run (timeout)',
+        sig_class: 'timeout',
+        check_ms: 180_000,
+        cached: false,
+      }),
+    ]);
+
+    // Next launch: no download, the hash and the signature are checked again, then Setup runs.
+    h.checkSigned.mockResolvedValueOnce({ ok: true, checkMs: 2000 });
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    const fetchesBefore = setupFetches().length;
+    await runInstall();
+    expect(setupFetches().length).toBe(fetchesBefore);
+    expect(marks('migration-downloaded').at(-1)).toMatchObject({ cached: true });
+    expect(h.checkSigned).toHaveBeenCalledTimes(2);
+    expect(h.checkSigned.mock.calls[1][0]).toEqual([setupPaths().exe]);
+    expect(migrationState()).toMatchObject({ phase: 'installed', attempts: 2 });
+    expect(h.capture).toHaveBeenCalledWith('velopack_migration', expect.objectContaining({ phase: 'installed', cached: true, check_ms: 2000 }));
+    expect(tempLeft()).toEqual([]);
+  });
+
+  it('a kept Setup whose bytes changed is downloaded again, never run', async () => {
+    h.checkSigned.mockResolvedValueOnce({ ok: false, reason: 'the signature check did not run (exit_1)', notRun: 'exit_1', checkMs: 4000 });
+    await runInstall();
+    writeFileSync(setupPaths().exe, randomBytes(h.setupBytes.length));
+    const fetchesBefore = setupFetches().length;
+    h.checkSigned.mockResolvedValueOnce({ ok: true, checkMs: 1 });
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    await runInstall();
+    expect(setupFetches().length).toBe(fetchesBefore + 1);
+    expect(marks('migration-downloaded').at(-1)).toMatchObject({ cached: false });
+    expect(h.checkSigned).toHaveBeenCalledTimes(2);
+  });
+
+  it('deletes the Setup on a definite rejection', async () => {
+    h.checkSigned.mockResolvedValueOnce({ ok: false, reason: 'file0: signed by CN=Someone Else', checkMs: 1500 });
+    await runInstall();
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(tempLeft()).toEqual([]);
+    expect(failedEvents()).toEqual([expect.objectContaining({ stage: 'signature', sig_class: 'rejected', check_ms: 1500 })]);
+  });
+
+  it('keeps the Setup after a Setup timeout, and checks it again before the next run', async () => {
+    h.spawn.mockImplementation(() => fakeChild());
+    h.waitForExit.mockResolvedValueOnce({ code: null, timedOut: true });
+    await runInstall();
+    expect(migrationState()).toMatchObject({ phase: 'failed', attempts: 1, error: 'setup timed out' });
+    expect(existsSync(setupPaths().exe)).toBe(true);
+
+    h.spawn.mockImplementation(() => {
+      installVelopackCopy();
+      return fakeChild();
+    });
+    const fetchesBefore = setupFetches().length;
+    await runInstall();
+    expect(setupFetches().length).toBe(fetchesBefore);
+    expect(h.checkSigned).toHaveBeenCalledTimes(2);
+    expect(migrationState()).toMatchObject({ phase: 'installed', attempts: 2 });
+    expect(tempLeft()).toEqual([]);
+  });
+
+  it('still deletes the Setup when it exits with an error', async () => {
+    h.spawn.mockImplementation(() => fakeChild());
+    h.waitForExit.mockResolvedValueOnce({ code: 1, timedOut: false });
+    await runInstall();
+    expect(migrationState()).toMatchObject({ phase: 'failed', error: 'setup exit 1' });
+    expect(tempLeft()).toEqual([]);
+  });
+});
+
+describe('installVelopack: why it did not start (velopack_migration skipped)', () => {
+  it('reports an install outside the rollout once per epoch', async () => {
+    // Allowed means bucket < percent, so percent == bucket leaves this install out.
+    const bucket = migrationBucket('install-1');
+    expect(bucket).toBeGreaterThan(0);
+    h.feed['migration.win.json'] = { percent: bucket, epoch: 0 };
+    await runInstall();
+    await runInstall();
+    expect(skipped()).toEqual([
+      { phase: 'skipped', reason: 'not_in_bucket', channel: 'win', epoch: 0, percent: bucket, attempts: 0, last_error: undefined },
+    ]);
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.feed['migration.win.json'] = { ...(h.feed['migration.win.json'] as object), epoch: 1 };
+    await runInstall();
+    expect(skipped().map((e) => [e.reason, e.epoch])).toEqual([
+      ['not_in_bucket', 0],
+      ['not_in_bucket', 1],
+    ]);
+  });
+
+  it('reports a missing rule as no_rule, and gave-up with its last error class', async () => {
+    delete h.feed['migration.win.json'];
+    await runInstall();
+    expect(skipped().map((e) => e.reason)).toEqual(['no_rule']);
+
+    h.feed['migration.win.json'] = { percent: 100, epoch: 0 };
+    writeFileSync(
+      path.join(h.dir, 'userData', 'velopack-migration.json'),
+      JSON.stringify({ phase: 'failed', attempts: 3, cleanupAttempts: 0, epoch: 0, at: 1, error: 'setup exit 1603' }),
+    );
+    await runInstall();
+    expect(skipped()[1]).toMatchObject({ reason: 'retries_exhausted', attempts: 3, last_error: 'setup_exit' });
+  });
+
+  it('a rule it cannot read is reported and leaves a download alone', async () => {
+    const { dir, exe } = setupPaths();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${exe}.part`, h.setupBytes.subarray(0, 10));
+    h.feed['migration.win.json'] = 'not a rule';
+    await runInstall();
+    expect(skipped().map((e) => e.reason)).toEqual(['rule_unreadable']);
+    expect(existsSync(`${exe}.part`)).toBe(true);
   });
 });

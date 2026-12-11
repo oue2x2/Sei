@@ -47,7 +47,7 @@ export function DeleteAccountModal({
       if (res.ok) {
         setPhase('success');
         // D-12: brief "scheduled for deletion" state then unmount; parent's
-        // SIGNED_OUT event drops the app to AuthChoice.
+        // SIGNED_OUT event drops the app to the sign-in card.
         setTimeout(() => onConfirmed(), 1200);
       } else {
         setError(

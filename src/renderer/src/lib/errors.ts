@@ -86,6 +86,9 @@ export const ERROR_COPY: Record<ErrorClass, string> = {
   WIZARD_PERMISSION_DENIED: "Sei doesn't have permission to write to your Minecraft folder. Grant access and try again.",
   CLOUD_CREDITS_DEPLETED: "You've used this week's credits. Upgrade or top up in Playtime, or switch to your own API key there.",
   DAILY_LIMIT_REACHED: "Too many requests right now. Wait a little and try again.",
+  // 261207 (T643a): the persona moderation popup explains it; this is the
+  // one-line copy for the launch panel and a refused minigame start.
+  CLOUD_PERSONA_FLAGGED: 'Cloud is not available for this character.',
   // 260828: pre-gate refusal — onboarding never captured a name. Previously
   // surfaced as BOT_CRASH ("Sei stopped unexpectedly. Press Summon to restart."),
   // which told users to retry the one thing that cannot work until they fix it.

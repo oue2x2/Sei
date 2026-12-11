@@ -992,6 +992,7 @@ async function synthesize(
   stability?: number,
   routeArg?: ElevenLabsRoute,
   context?: Record<string, string>,
+  opts: SpeakOpts = {},
 ): Promise<ArrayBuffer> {
   // Non-English pins the synthesis language (per-message via
   // ttsLanguageForText). An older deployed proxy strips the unknown field —
@@ -1011,6 +1012,9 @@ async function synthesize(
   // BYOK with no key: fail with the setup hint instead of trying the proxy
   // with a JWT a BYOK user may not have (and did not opt into being metered by).
   if (route.kind === 'unconfigured') throw new Error(NOT_CONFIGURED_BYOK);
+  // Text-chat read-aloud never speaks with Sei's cloud voices (see
+  // chatReadAloudTts): this is the last stop before /tts/speech.
+  if (opts.noCloud) throw new Error(VOICE_CLOUD_BLOCKED);
   const jwt = await getJwtOrNull();
   if (!jwt) throw new Error('VOICE_NO_SESSION: sign in to use voice calls');
   return fetchAudio(
@@ -1082,9 +1086,98 @@ export async function voiceTts(args: {
   }
 }
 
+/**
+ * Text-chat "Read replies aloud" (T630) speaks only with voices that cost Sei
+ * nothing: the on-device packs, or the user's own ElevenLabs / Fish key. Until
+ * the proxy meters TTS, a line that would go to Sei's cloud voices
+ * (/tts/speech on Sei's key: the cloud pool, a Voice Library voice, the
+ * own-voice stand-in, the Fish-on-cloud fallback, "Sei voices") is refused
+ * with this sentinel instead. Voice calls are unaffected.
+ */
+export const VOICE_CLOUD_BLOCKED = 'VOICE_CLOUD_BLOCKED: read-aloud does not use Sei cloud voices';
+
+interface SpeakOpts {
+  /** Refuse every route that reaches Sei's /tts/speech (read-aloud). */
+  noCloud?: boolean;
+}
+
+/** Where a read-aloud line for one companion would be spoken. `allowed`
+ * false means the route is Sei's cloud voices (reason 'cloud_tts'). */
+export interface ChatReadAloudRoute {
+  allowed: boolean;
+  provider: TtsProvider;
+  reason: 'cloud_tts' | null;
+}
+
+/**
+ * The route a read-aloud line for `characterId` takes, read with the same
+ * steps voiceTtsClip takes (Fish on cloud, local voices, then the ElevenLabs
+ * route of resolveTtsRoute). The composer shows the toggle only when allowed;
+ * voiceTtsClip refuses a cloud line on its own anyway (noCloud).
+ */
+export async function chatReadAloudRoute(characterId: string): Promise<ChatReadAloudRoute> {
+  const ok = (provider: TtsProvider): ChatReadAloudRoute => ({ allowed: true, provider, reason: null });
+  const character = await getCharacter(characterId);
+  // Nothing is synthesized for these (the line fails with its own notice).
+  if (!character || character.metadata?.voiceId === NO_VOICE_ID) return ok('unknown');
+  const backend = await aiBackendKind();
+  if (await fishOnCloud(backend)) return ok('fish_cloud');
+  if (await localTtsSelected(backend)) return ok((await fishSelected()) ? 'fish' : 'local');
+  const { route } = await resolveTtsRoute({ own: ownVoicePickOf(character) !== null });
+  if (route.kind === 'proxy') return { allowed: false, provider: providerOfRoute(route), reason: 'cloud_tts' };
+  return ok(providerOfRoute(route));
+}
+
+/** chat_read_aloud_suppressed goes out at most once per run. */
+let readAloudSuppressedReported = false;
+
+/** Read-aloud was wanted but the route is Sei's cloud voices (analytics,
+ * shape only). `stage`: the composer hid an enabled toggle, or main refused
+ * a line. */
+export function noteChatReadAloudSuppressed(stage: 'toggle' | 'speak', provider: TtsProvider): void {
+  if (readAloudSuppressedReported) return;
+  readAloudSuppressedReported = true;
+  void loadAnalytics()
+    .then((a) => a.capture('chat_read_aloud_suppressed', { reason: 'cloud_tts', stage, provider }))
+    .catch(() => {});
+}
+
+export function _resetChatReadAloudSuppressedForTests(): void {
+  readAloudSuppressedReported = false;
+}
+
+export type ChatReadAloudTtsResult =
+  | { ok: true; audio: ArrayBuffer; provider: TtsProvider }
+  | { ok: false; error: string; provider: TtsProvider };
+
+/**
+ * One read-aloud line (voice:chat-tts). Same synthesis as voiceTts with
+ * noCloud set, and it resolves with the provider main actually used (for
+ * chat_broadcast_spoken) instead of rejecting, so a failure keeps its
+ * provider across IPC. A cloud refusal is not a voice_tts_failed.
+ */
+export async function chatReadAloudTts(args: {
+  characterId: string;
+  text: string;
+  more?: boolean;
+  prev?: string;
+}): Promise<ChatReadAloudTtsResult> {
+  const trace = newTtsTrace();
+  try {
+    const audio = await voiceTtsClip(args, trace, { noCloud: true });
+    return { ok: true, audio, provider: trace.provider };
+  } catch (err) {
+    const error = String((err as Error)?.message ?? err ?? 'failed');
+    if (error.startsWith('VOICE_CLOUD_BLOCKED')) noteChatReadAloudSuppressed('speak', trace.provider);
+    else reportTtsFailure('clip', trace.provider, err);
+    return { ok: false, error, provider: trace.provider };
+  }
+}
+
 async function voiceTtsClip(
   args: { characterId: string; text: string; more?: boolean; prev?: string },
   trace: TtsTrace,
+  opts: SpeakOpts = {},
 ): Promise<ArrayBuffer> {
   const character = await getCharacter(args.characterId);
   if (!character) throw new Error('VOICE_TTS_FAILED: character not found');
@@ -1123,6 +1216,8 @@ async function voiceTtsClip(
       noteFishCloudSpoke('clip');
       return fish.audio;
     }
+    // Read-aloud has no Sei-voices fallback: the line fails as Fish's.
+    if (opts.noCloud) throw new Error(`VOICE_TTS_FAILED: fish ${fish.fail}`);
     noteFishCloudFallback(args.characterId, fish.fail, 'clip');
   }
   if (await localTtsSelected(backend)) {
@@ -1141,6 +1236,15 @@ async function voiceTtsClip(
       return clip;
     }
     return await synthesizeLocalClip(localText, voiceId, language, args.characterId, genderHint);
+  }
+  // Read-aloud: refuse a line bound for Sei's cloud voices before planSpeech
+  // emits stand-in notices for it (synthesize refuses any proxy route too).
+  if (opts.noCloud) {
+    const { route: base } = await resolveTtsRoute({ own: own !== null });
+    if (base.kind === 'proxy') {
+      trace.provider = providerOfRoute(base);
+      throw new Error(VOICE_CLOUD_BLOCKED);
+    }
   }
   // An own-account voice (261019) goes direct with the user's key, on cloud
   // too (261020); without a usable key on cloud it speaks the stand-in pool
@@ -1181,7 +1285,7 @@ async function voiceTtsClip(
     }
     try {
       return await withLibraryStandIn(plan, character, (id) =>
-        synthesize(text, id, language, stability, route, context),
+        synthesize(text, id, language, stability, route, context, opts),
       );
     } catch (err) {
       const reason = seiVoicesFallbackReason(err);
@@ -1193,12 +1297,13 @@ async function voiceTtsClip(
   }
   try {
     return await withLibraryStandIn(plan, character, (id) =>
-      synthesize(text, id, language, stability, route, context),
+      synthesize(text, id, language, stability, route, context, opts),
     );
   } catch (err) {
     // Cloud + own voice + a key ElevenLabs refused: speak this line with the
     // stand-in pool voice through the proxy (the notice already went out).
-    if (!ownKeyFallback(plan, character, err)) throw err;
+    // Never for read-aloud: that stand-in is Sei's cloud voice.
+    if (opts.noCloud || !ownKeyFallback(plan, character, err)) throw err;
     trace.provider = 'sei_cloud';
     const proxyText = clipForRoute(spoken, PROXY_ROUTE);
     return await synthesize(

@@ -27,7 +27,7 @@ For anything big, open an issue or ask on Discord first so we can agree on the a
 
 ## Talk to us
 
-Questions, feedback, and show-and-tell go on [Discord](https://discord.gg/GguvhaEKXU).
+Questions, feedback, and show-and-tell go on [Discord](https://discord.gg/WQC4wmZRCw).
 
 If you want to work more closely with us, email me at [ouen@sei.gg](mailto:ouen@sei.gg).
 

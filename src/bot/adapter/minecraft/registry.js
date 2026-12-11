@@ -17,7 +17,8 @@ import { resolveTerm } from './loose-terms.js'
 import { gatherAction } from './behaviors/mineVein.js'
 import { getHealedPos } from './observers/posHealer.js'
 import { setFollowTarget, getFollowTargetLabel } from './behaviors/follow.js'
-import { resolveEntity } from './observers/targeting.js'
+import { resolveEntity, normalizeEntityName, NAMED_ENTITY_TRACK_RANGE } from './observers/targeting.js'
+import { isDeadEntity } from './observers/entities.js'
 import { digToolAction } from './behaviors/digTool.js'
 import { pickBlock } from './behaviors/blockPick.js'
 import { exploreAction } from './behaviors/explore.js'
@@ -156,11 +157,14 @@ function findEntity(bot, name, maxDistance) {
   let best = null
   let bestD = Infinity
   for (const e of Object.values(bot.entities ?? {})) {
-    if (!e || e === bot.entity || e.name !== name || !e.position) continue
+    if (!e || e === bot.entity || e.name !== name || !e.position || isDeadEntity(bot, e)) continue
     const d = here && typeof e.position.distanceTo === 'function' ? e.position.distanceTo(here) : Infinity
     if (d <= maxDistance && d < bestD) { bestD = d; best = e }
   }
-  if (!best) return { found: false, reason: `no ${name} within ${maxDistance}m` }
+  if (!best) {
+    const sensed = maxDistance >= NAMED_ENTITY_TRACK_RANGE ? ', as far as you can sense mobs from here' : ''
+    return { found: false, reason: `no ${name} within ${maxDistance} blocks${sensed}` }
+  }
   const p = best.position
   return {
     found: true,
@@ -590,7 +594,9 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
         const idNums = ids.map(n => mcData.blocksByName[n]?.id).filter(v => v != null)
         if (idNums.length === 0) {
           // 261011: a creature name ("sheep") used to answer "no known IDs".
-          if (mcData.entitiesByName?.[ids[0]]) return findEntity(bot, ids[0], args.maxDistance)
+          // 261202: "skeletons", "wither skeleton" and the like name a mob too.
+          const ent = mcData.entitiesByName?.[ids[0]] ? ids[0] : normalizeEntityName(args.name, bot)
+          if (mcData.entitiesByName?.[ent]) return findEntity(bot, ent, args.maxDistance)
           return { found: false, reason: `no known IDs for ${args.name}` }
         }
         matching = idNums
@@ -631,6 +637,9 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
       const notes = []
       if (skipped) notes.push(`skipped ${skipped} you could not reach recently`)
       if (near) notes.push(`This one is only ${Math.max(1, Math.round(near.d))} blocks from one you could not reach, so the way to it is probably blocked the same way`)
+      // 261207 (quality pass 77): dry blocks come first, so this is only set
+      // when every one within maxDistance is under water.
+      if (pick.wet) notes.push(`Every ${args.name} within ${args.maxDistance}m is under water, this one too. Mining it means swimming down and running out of air, and the drops float off in the water. dig and gather by name leave it; look for ${args.name} on dry land farther off`)
       if (notes.length) out.note = notes.join('. ')
       return out
     }
@@ -674,7 +683,9 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
   // first air layer above the ground there (shelterBaseY).
   const ShelterSchema = z.object({
     center: Vec3Shape.optional(),
-    size: z.number().int().min(3).max(5).default(3),
+    // 261204 (pass 74): no default here; shelterAction picks 4 (room for
+    // two) when a player is with her, else 3.
+    size: z.number().int().min(3).max(5).optional(),
     material: z.string().min(1).default('cobblestone'),
   })
   registry.register('shelter', ShelterSchema, shelterAction)

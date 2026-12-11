@@ -28,6 +28,8 @@ import {
   requestRemoteEndCall,
   voiceCallPeers,
 } from '../voice/voiceBridge';
+import { notifyChatUserSend, offerChatLine } from '../voice/chatBroadcast';
+import { refOf, type ChatAttachmentUpload } from '@shared/chatAttachments';
 import { CHAT_HISTORY_PAGE, chatRowHidden } from '@shared/ipc';
 import type { ChatMessage, ChatPreview, ChatReplyRef, ChatSendResult } from '@shared/ipc';
 
@@ -84,7 +86,7 @@ interface ChatState {
      *  the line is still a call row but stays visible (ChatMessage.typed);
      *  her reply is spoken and hidden. While this companion is watching the
      *  player's screen (Backseat) the line goes to that loop instead. */
-    opts?: { interrupted?: { line: string }; typed?: boolean },
+    opts?: { interrupted?: { line: string }; typed?: boolean; attachments?: ChatAttachmentUpload[] },
   ) => Promise<ChatSendResult | null>;
   /**
    * 260705: drop the local cache for a character so the next load() refetches.
@@ -127,6 +129,15 @@ let offChatMessage: (() => void) | null = null;
 const pushQueue: Record<string, Promise<void>> = {};
 /** Bubbles queued but not yet revealed, per character. Drives `awaiting`. */
 const pushPending: Record<string, number> = {};
+/**
+ * sei#62: the send token of a typed (off-call) turn still waiting on main,
+ * per character. A line main pushes DURING the turn (the "let me check" before
+ * a web lookup) used to drop the typing indicator when it revealed, so the
+ * lookup and the answer's model call ran behind a silent screen; players read
+ * that as a stall and sent "???", which supersedes (aborts) the working turn.
+ * While this is set, a revealed push keeps `awaiting` up.
+ */
+const turnHold: Record<string, number> = {};
 
 /**
  * Account scope generation. Bumped by resetForScope(); every async path
@@ -306,8 +317,9 @@ export const useChatStore = create<ChatState>((set, get) => {
         appended = true;
         return {
           messages: { ...s.messages, [characterId]: [...list, message] },
-          // Stay "typing" while more of this burst is still queued behind us.
-          awaiting: { ...s.awaiting, [characterId]: (pushPending[characterId] ?? 0) > 0 },
+          // Stay "typing" while more of this burst is still queued behind us,
+          // or while the turn that pushed it is still running (sei#62).
+          awaiting: { ...s.awaiting, [characterId]: (pushPending[characterId] ?? 0) > 0 || turnHold[characterId] !== undefined },
         };
       });
       return appended;
@@ -355,8 +367,11 @@ export const useChatStore = create<ChatState>((set, get) => {
           // send() below is the blocking path's equivalent. Absent (an in-world
           // say() routed up, a system row) means a standalone line, which is
           // what an empty context already says.
-          if (revealPushed(characterId, message) && message.voice === true) {
-            notifyCompanionText(characterId, message.text, speech ?? {});
+          if (revealPushed(characterId, message)) {
+            if (message.voice === true) notifyCompanionText(characterId, message.text, speech ?? {});
+            // T630: "Read replies aloud" speaks a new text-chat line as it
+            // reveals (the broadcast skips call lines itself).
+            else offerChatLine(characterId, message, { prev: speech?.prev, more: speech?.more });
           }
         })
         .catch(() => {
@@ -474,6 +489,12 @@ export const useChatStore = create<ChatState>((set, get) => {
               messages: appendMessage(s.messages, characterId, fresh[i]),
               awaiting: { ...s.awaiting, [characterId]: i < fresh.length - 1 },
             }));
+            // T630: a greeting is a new reply, generated just now (history was
+            // empty). Read aloud like one; loaded history never is.
+            offerChatLine(characterId, fresh[i], {
+              prev: i > 0 ? fresh[i - 1].text : undefined,
+              more: i < fresh.length - 1,
+            });
           }
           if (fresh.length === 0) put((s) => ({ awaiting: { ...s.awaiting, [characterId]: false } }));
           // The card shows only after the whole greeting has been revealed. An
@@ -547,6 +568,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       else if (fm.status === 'armed' || fm.status === 'greeting') fm.greetingResult(characterId, false, 'typed_first');
     }
 
+    // T630: whatever was being read aloud is stale once she answers.
+    notifyChatUserSend(characterId);
+    const attachments = opts?.attachments?.length ? opts.attachments : undefined;
     const inCallEarly = isVoiceCallActive(characterId);
     // A message TYPED to a companion who is on the live call still has to reach
     // the voice director: it mirrors the text to the other companions and
@@ -585,6 +609,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       // row, is ever stamped `typed`: her reply is spoken and stays hidden.
       ...(inCallEarly ? { voice: true } : {}),
       ...(inCallEarly && typed ? { typed: true } : {}),
+      // T630: the bubble shows thumbnails / file chips at once (no payload).
+      ...(attachments ? { attachments: attachments.map(refOf) } : {}),
     };
     // "Realistic typing" (Appearance & feel): when ON, hold the typing indicator
     // back until the companion has "read" your message (task 2), then keep it up
@@ -609,6 +635,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       // Not sent (the share just ended, or no frame yet): the chat turn below
       // answers instead. Main persists its own copy of the line there.
     }
+    // sei#62: hold the typing indicator over lines main pushes mid-turn (see
+    // turnHold). Released the moment main answers, before the reveal below.
+    if (!inCall) turnHold[characterId] = token;
+    const releaseHold = (): void => {
+      if (turnHold[characterId] === token) delete turnHold[characterId];
+    };
     // Kick the reply off NOW so model generation overlaps the reading pause.
     const replyPromise = sei.chatSend({
       characterId,
@@ -617,7 +649,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       ...(effectivePeers.length ? { voicePeers: effectivePeers } : {}),
       ...(opts?.interrupted ? { interrupted: opts.interrupted } : {}),
       ...(typed ? { typed: true } : {}),
+      ...(attachments ? { attachments } : {}),
     });
+    void replyPromise.then(releaseHold, releaseHold);
     try {
       if (realism) {
         // Task 2 — "reading" pause before the companion starts typing, scaled to
@@ -634,6 +668,15 @@ export const useChatStore = create<ChatState>((set, get) => {
       const result = await replyPromise;
       // A newer send superseded us mid-flight — it owns the reply + awaiting now.
       if (!isCurrent()) return result;
+      // 261207 (T643a): refused on cloud, the persona is flagged. Main stored
+      // nothing and pushed the popup; take back the optimistic bubble.
+      if (result.blocked) {
+        put((s) => ({
+          messages: { ...s.messages, [characterId]: (s.messages[characterId] ?? []).filter((m) => m.id !== userMsg.id) },
+          awaiting: { ...s.awaiting, [characterId]: false },
+        }));
+        return result;
+      }
       // Task 4 — routed into a live game session: the reply comes back async over
       // the chat:message push, so keep the typing indicator up and let the push
       // handler append + clear it. Safety-clear after a timeout if nothing lands.
@@ -678,12 +721,19 @@ export const useChatStore = create<ChatState>((set, get) => {
         // Place the line inside its own reply: `prev` is the sibling just
         // spoken, `more` says another follows. Conditioning never crosses a
         // reply boundary (main/voice/tts.ts ttsContextFor).
-        if (replies[i].voice === true) {
-          notifyCompanionText(characterId, replies[i].text, {
-            prev: i > 0 ? replies[i - 1].text : undefined,
-            more: i < replies.length - 1,
-          });
-        }
+        const lineCtx = {
+          prev: i > 0 ? replies[i - 1].text : undefined,
+          more: i < replies.length - 1,
+        };
+        if (replies[i].voice === true) notifyCompanionText(characterId, replies[i].text, lineCtx);
+        // T630: "Read replies aloud" (off by default) speaks a text reply as
+        // its bubble lands; the broadcast drops it unless that chat is open.
+        else offerChatLine(characterId, replies[i], lineCtx);
+      }
+      // sei#62: every line of this turn was pushed early (or there was none):
+      // nothing above cleared the indicator the hold kept up.
+      if (!replies.length && !inCall) {
+        put((s) => ({ awaiting: { ...s.awaiting, [characterId]: (pushPending[characterId] ?? 0) > 0 } }));
       }
       // Voice calls (260705): the companion called end_call() this turn. Its
       // goodbye replies are already queued for TTS above; the voice store ends
@@ -751,6 +801,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     for (const k of Object.keys(sendSeq)) delete sendSeq[k];
     for (const k of Object.keys(pushQueue)) delete pushQueue[k];
     for (const k of Object.keys(pushPending)) delete pushPending[k];
+    for (const k of Object.keys(turnHold)) delete turnHold[k];
     set({
       messages: {},
       awaiting: {},
@@ -789,7 +840,9 @@ export function chatPreviewFor(s: ChatState, characterId: string): ChatPreview |
       const m = list[i];
       if (chatRowHidden(m)) continue;
       if (m.role === 'system' && m.event === undefined) continue;
-      return { role: m.role, text: m.text, ts: m.ts };
+      // T630: an attachment-only message previews as its first file's name.
+      const text = !m.text.trim() && m.attachments?.length ? m.attachments[0].name : m.text;
+      return { role: m.role, text, ts: m.ts };
     }
     return null;
   }

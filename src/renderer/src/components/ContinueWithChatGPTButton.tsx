@@ -2,7 +2,7 @@
  * ContinueWithChatGPTButton — OpenAI's approved "Continue with ChatGPT"
  * button (261017, issue #46).
  *
- * Like GoogleSignInButton, deliberately NOT built on <Button> and NOT on the
+ * Like Google's sign-in button, deliberately NOT built on <Button> and NOT on the
  * design tokens: OpenAI's sign-in button formats fix the label, the logo,
  * the colors (black or white only), 45px height, 20px gutter, 12px gap, 12px
  * radius, Inter 15px/500 and a 242px width. The literal values in the CSS

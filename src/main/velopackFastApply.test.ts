@@ -18,6 +18,9 @@ import {
   rolloutBucket,
   shouldApplyAtLaunch,
   stageArgs,
+  parseAppManifest,
+  quietRunLocator,
+  stageMayHoldUpdate,
   updateScreenText,
   velopackPathsFor,
 } from './velopackFastApply';
@@ -182,6 +185,42 @@ describe('staged rollout', () => {
   });
 });
 
+describe('stageMayHoldUpdate (261202 launch speed)', () => {
+  it('says no for a missing folder or one with nothing newer', () => {
+    expect(stageMayHoldUpdate([], '0.7.2')).toBe(false);
+    expect(
+      stageMayHoldUpdate(['v0.7.2', 'v0.7.2.ok', 'v0.7.2.sig', 'v0.7.1.ok', 'last-result.txt', 'applying.pid', 'relaunch'], '0.7.2'),
+    ).toBe(false);
+    expect(stageMayHoldUpdate(['v0.7.2-beta.3.ok'], '0.7.2')).toBe(false);
+  });
+
+  it('says yes for any newer marker, verdict or staged copy', () => {
+    expect(stageMayHoldUpdate(['v0.7.3.ok'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['V0.7.3.OK'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.3'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.3.sig'], '0.7.2')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.2-beta.2.ok'], '0.7.2-beta.1')).toBe(true);
+    expect(stageMayHoldUpdate(['v0.7.2.ok'], '0.7.2-beta.1')).toBe(true);
+  });
+
+  it('says yes when the folder could not be read', () => {
+    expect(stageMayHoldUpdate(null, '0.7.2')).toBe(true);
+  });
+
+  it('never says no where shouldApplyAtLaunch would apply (marker v<pending>.ok present)', () => {
+    const cases: Array<[string, string]> = [
+      ['0.7.3', '0.7.2'],
+      ['0.7.2', '0.7.2-beta.4'],
+      ['1.0.0-rc.1', '0.9.9'],
+      ['0.7.10', '0.7.9'],
+    ];
+    for (const [pending, current] of cases) {
+      expect(shouldApplyAtLaunch(pending, current, true, false, null)).toBe(true);
+      expect(stageMayHoldUpdate([`v${pending}.ok`], current)).toBe(true);
+    }
+  });
+});
+
 describe('shouldApplyAtLaunch', () => {
   it('applies a staged newer version', () => {
     expect(shouldApplyAtLaunch('0.7.1', '0.7.0', true, false, null)).toBe(true);
@@ -221,5 +260,92 @@ describe('stale applying.pid guard', () => {
     expect(isUpdaterImage('Squirrel.exe')).toBe(true);
     expect(isUpdaterImage('Sei.exe')).toBe(false);
     expect(isUpdaterImage('svchost.exe')).toBe(false);
+  });
+});
+
+describe('parseAppManifest / quietRunLocator (261206 launch speed)', () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd">
+<metadata>
+<id>Sei</id>
+<title>Sei</title>
+<version>0.7.2-beta.4</version>
+<channel>beta</channel>
+<mainExe>Sei.exe</mainExe>
+<shortcutAumid>com.sei.app</shortcutAumid>
+</metadata>
+</package>`;
+  const root = 'C:\\Users\\a\\AppData\\Local\\Sei';
+  const base = {
+    execPath: `${root}\\current\\Sei.exe`,
+    argv: [`${root}\\current\\Sei.exe`],
+    manifestXml: xml,
+    rootEntries: ['current', 'packages', 'Update.exe', 'sq.version'],
+    packagesEntries: ['Sei-0.7.2-beta.4-full.nupkg', 'SeiStaged', 'SeiOverlay', '.betaId', 'VelopackTemp'],
+    currentHasUpdateExe: false,
+  };
+
+  it('reads id, version and channel', () => {
+    expect(parseAppManifest(xml)).toEqual({ id: 'Sei', version: '0.7.2-beta.4', channel: 'beta' });
+    expect(parseAppManifest(xml.replace('<channel>beta</channel>', ''))).toEqual({
+      id: 'Sei',
+      version: '0.7.2-beta.4',
+      channel: '',
+    });
+    expect(parseAppManifest(null)).toBeNull();
+    expect(parseAppManifest('')).toBeNull();
+    expect(parseAppManifest(xml.replace('<version>0.7.2-beta.4</version>', ''))).toBeNull();
+    expect(parseAppManifest(xml.replace('<id>Sei</id>', '<id>S&amp;i</id>'))).toBeNull();
+    expect(parseAppManifest(xml + '<id>Other</id>')).toBeNull();
+  });
+
+  it('gives the create_config_from_root_dir locator with the root as PackagesDir when only the running version is there', () => {
+    expect(quietRunLocator(base)).toEqual({
+      RootAppDir: root,
+      UpdateExePath: `${root}\\Update.exe`,
+      PackagesDir: root,
+      ManifestPath: `${root}\\current\\sq.version`,
+      CurrentBinaryDir: `${root}\\current`,
+      IsPortable: false,
+    });
+    // the feed's name for a downloaded package carries the channel; names compare case-insensitively
+    expect(quietRunLocator({ ...base, packagesEntries: ['Sei-0.7.2-beta.4-beta-full.nupkg'] })).not.toBeNull();
+    expect(quietRunLocator({ ...base, packagesEntries: ['sei-0.7.2-BETA.4-full.NUPKG'] })).not.toBeNull();
+    expect(quietRunLocator({ ...base, packagesEntries: [] })).not.toBeNull();
+    expect(quietRunLocator({ ...base, rootEntries: [...base.rootEntries, '.portable'] })?.IsPortable).toBe(true);
+    // a delta or a partial download is not something the scan opens
+    expect(
+      quietRunLocator({ ...base, packagesEntries: ['Sei-0.7.2-beta.4-full.nupkg', 'Sei-0.7.3-delta.nupkg', 'x.partial'] }),
+    ).not.toBeNull();
+  });
+
+  it('leaves the full run() whenever the scan could apply or delete something', () => {
+    // an older package the scan would delete, a newer pending one it would keep
+    expect(
+      quietRunLocator({ ...base, packagesEntries: ['Sei-0.7.2-beta.2-full.nupkg', 'Sei-0.7.2-beta.4-full.nupkg'] }),
+    ).toBeNull();
+    expect(
+      quietRunLocator({ ...base, packagesEntries: ['Sei-0.7.2-beta.4-full.nupkg', 'Sei-0.7.2-beta.5-beta-full.nupkg'] }),
+    ).toBeNull();
+    // another version that shares the prefix, another channel, another id
+    expect(quietRunLocator({ ...base, packagesEntries: ['Sei-0.7.2-beta.4.1-full.nupkg'] })).toBeNull();
+    expect(quietRunLocator({ ...base, packagesEntries: ['Sei-0.7.2-beta.4-win-full.nupkg'] })).toBeNull();
+    expect(quietRunLocator({ ...base, packagesEntries: ['Other-0.7.2-beta.4-full.nupkg'] })).toBeNull();
+  });
+
+  it('leaves the full run() for hooks, unreadable folders and other layouts', () => {
+    for (const hook of ['--veloapp-install', '--veloapp-updated', '--veloapp-obsolete', '--VELOAPP-UNINSTALL']) {
+      expect(quietRunLocator({ ...base, argv: [base.execPath, hook, '0.7.2-beta.4'] })).toBeNull();
+    }
+    expect(quietRunLocator({ ...base, packagesEntries: null })).toBeNull();
+    expect(quietRunLocator({ ...base, rootEntries: null })).toBeNull();
+    expect(quietRunLocator({ ...base, manifestXml: null })).toBeNull();
+    expect(quietRunLocator({ ...base, rootEntries: ['current', 'packages'] })).toBeNull();
+    // a full package in the root would be scanned (and maybe deleted) there
+    expect(quietRunLocator({ ...base, rootEntries: [...base.rootEntries, 'Sei-0.7.1-full.nupkg'] })).toBeNull();
+    // Velopack takes current\ as the root when Update.exe sits next to Sei.exe
+    expect(quietRunLocator({ ...base, currentHasUpdateExe: true })).toBeNull();
+    // NSIS install or dev
+    expect(quietRunLocator({ ...base, execPath: 'C:\\Users\\a\\AppData\\Local\\Programs\\sei\\Sei.exe' })).toBeNull();
   });
 });

@@ -13,6 +13,7 @@
 // including a bot that never had a weapon, gets the event data back unchanged.
 
 import { lostWeaponUnarmed } from '../behaviors/weaponSelect.js'
+import { CRITICAL_HP, lowHpFacts } from '../behaviors/attack.js'
 
 /**
  * @param {any} bot
@@ -29,6 +30,16 @@ export function withWeaponState(bot, event, data) {
   // Only after a death dropped her weapon (weaponSelect lostWeaponUnarmed):
   // a bot that never had one keeps the dev text.
   let unarmed = false
-  try { unarmed = lostWeaponUnarmed(bot) } catch { return data }
-  return unarmed ? { ...data, unarmed: true } : data
+  try { unarmed = lostWeaponUnarmed(bot) } catch { unarmed = false }
+  // 261204 (quality pass 74): her health at or under attackEntity's critical
+  // line. Read here, when the turn is written, with the state the low-health
+  // texts state as fact (pass 74 rework, attack.js lowHpFacts): her weapon,
+  // what the player holds, her food bar and food (promptLibrary
+  // ATTACKED_LOW_HP_THEN, DEFEND_LOW_HP_STATE).
+  const hp = bot?.health
+  const lowHp = typeof hp === 'number' && Number.isFinite(hp) && hp > 0 && hp <= CRITICAL_HP ? Math.round(hp) : null
+  if (!unarmed && lowHp == null) return data
+  let facts = null
+  if (lowHp != null) { try { facts = lowHpFacts(bot) } catch { facts = null } }
+  return { ...data, ...(unarmed ? { unarmed: true } : {}), ...(lowHp != null ? { lowHp } : {}), ...(facts ? { lowHpFacts: facts } : {}) }
 }

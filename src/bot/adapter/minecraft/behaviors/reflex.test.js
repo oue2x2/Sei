@@ -371,3 +371,58 @@ describe('startReflex creeper flee (goal takeover + mutex + announcement)', () =
     dispose()
   })
 })
+
+// 261206 (quality pass 76): the creeper she is fighting on purpose
+// (attackEntity sets bot._seiOffensiveTarget). attack.js fights it
+// hit-and-back with its own retreat, so the distance flee leaves it alone;
+// a lit fuse still panics her away.
+describe('creeper flee and the creeper she is fighting (261206)', () => {
+  it('scanThreats does not report the committed creeper inside the flee band', () => {
+    const bot = makeBot()
+    bot.entities[7] = creeperAt(5)
+    bot._seiOffensiveTarget = 7
+    expect(scanThreats(bot, cfg().adapter.minecraft)).toBeNull()
+  })
+
+  it('still reports another creeper inside the band', () => {
+    const bot = makeBot()
+    bot.entities[7] = creeperAt(5)
+    bot._seiOffensiveTarget = 99
+    expect(scanThreats(bot, cfg().adapter.minecraft)?.kind).toBe('creeper')
+  })
+
+  it('a lit fuse on the committed creeper still panics', () => {
+    const bot = makeBot()
+    bot.entities[7] = creeperAt(4, { 16: 1 })
+    bot._seiOffensiveTarget = 7
+    const threat = scanThreats(bot, cfg().adapter.minecraft)
+    expect(threat?.kind).toBe('creeper')
+    expect(threat?.panic).toBe(true)
+  })
+
+  it('a fuse flee from the committed creeper ends once the fuse is out, even close', () => {
+    const bot = makeBot()
+    const dispose = startReflex(bot, cfg())
+    bot.entities[7] = creeperAt(4, { 16: 1 })
+    bot._seiOffensiveTarget = 7
+    bot.emit('physicsTick')
+    expect(bot._seiReflexActive).toBe(true)
+    bot.entities[7].position.x = 7.5
+    bot.entities[7].metadata = { 16: -1 }
+    bot.emit('physicsTick')
+    expect(bot._seiReflexActive).toBe(false)
+    dispose()
+  })
+
+  it('a flee from a creeper she is not fighting keeps the exit band', () => {
+    const bot = makeBot()
+    const dispose = startReflex(bot, cfg())
+    bot.entities[7] = creeperAt(4, { 16: 1 })
+    bot.emit('physicsTick')
+    bot.entities[7].position.x = 7.5
+    bot.entities[7].metadata = { 16: -1 }
+    bot.emit('physicsTick')
+    expect(bot._seiReflexActive).toBe(true)
+    dispose()
+  })
+})

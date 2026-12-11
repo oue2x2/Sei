@@ -7,6 +7,7 @@
 import type { ChatMessage } from '../../shared/ipc';
 import { formatChatTimestamp } from './foldPrompt';
 import { playStoryText } from './playSummary';
+import { attachmentNote } from '../../shared/chatAttachments';
 
 /**
  * Voice-call transcript window (261024). A call sends only the recent rows
@@ -47,6 +48,60 @@ export function voiceWindowStart(history: readonly ChatMessage[], base: number, 
   return counted[absStart - b];
 }
 
+/** The user-side marker toMessages puts where a memory note was saved. */
+export const SAVED_NOTE = '[you saved a note to your memory here]';
+
+/** A MEMORY.md entry as toMessages takes it: when it was written, and what it says. */
+export type SavedNote = { at: number; text?: string };
+
+const SAVED_NOTE_MAX_CHARS = 200;
+
+/**
+ * The marker for the notes saved in one gap between player messages. 261202
+ * (held-out check of pass 71): the bare marker held re-saves down, but after
+ * one save the model also skipped the NEXT new fact or a correction ("her
+ * name is Miso, not Mochi" right after saving Mochi: saved 7 of 12 turns, 12
+ * of 12 without the marker), as if the bare note meant "memory is handled".
+ * Quoting the note shows what is in memory and, by the same token, what is
+ * not yet; CHAT_MEMORY_CHECK says the marker holds just what it quotes. Six
+ * held-out characters, two runs each: correction 7/12 -> 12/12, exam moved to
+ * Friday 7/12 -> 11/12, re-saves 1 -> 1 of 24 conversations. Quoting alone
+ * (no sentence) fixed the correction but not the exam update (4/6).
+ * Editing or forgetting an entry changes the quote in past rows, so the
+ * cached prefix misses once after such an edit.
+ */
+export function savedNoteMarker(texts: readonly string[]): string {
+  const quoted = texts
+    .map((t) => String(t ?? '').trim())
+    .filter(Boolean)
+    .map((t) => `"${t.length > SAVED_NOTE_MAX_CHARS ? `${t.slice(0, SAVED_NOTE_MAX_CHARS - 3).trimEnd()}...` : t}"`);
+  if (!quoted.length) return SAVED_NOTE;
+  return quoted.length === 1
+    ? `[you saved a note to your memory here: ${quoted[0]}]`
+    : `[you saved notes to your memory here: ${quoted.join(', ')}]`;
+}
+
+/**
+ * The user-side note toMessages puts before a companion line written from a
+ * web lookup (ChatMessage.lookup), or null when the line had none. 261003b
+ * covered search queries (backseat); sei#62 adds the pages visit() opened, so
+ * a chat answer about a link reads as read only when the page really came back.
+ * A search-only lookup renders exactly as before (cached prefixes hold).
+ */
+export function lookupMarker(lookup: ChatMessage['lookup']): string | null {
+  const clean = (xs: unknown): string[] =>
+    (Array.isArray(xs) ? xs : []).filter((q): q is string => typeof q === 'string' && Boolean(q.trim())).map((q) => q.trim());
+  const queries = clean(lookup?.queries);
+  const pages = clean(lookup?.pages);
+  const parts: string[] = [];
+  if (queries.length) parts.push(`your web search for ${queries.map((q) => `"${q}"`).join(', ')}`);
+  if (pages.length) parts.push(`${pages.length === 1 ? 'the page' : 'the pages'} you opened (${pages.join(', ')})`);
+  if (!parts.length) return null;
+  return queries.length && !pages.length
+    ? `[results of ${parts[0]} came back here]`
+    : `[${queries.length ? `results of ${parts.join(' and ')}` : parts[0]} came back here]`;
+}
+
 /**
  * Map the persisted transcript into an alternating Anthropic messages array.
  * Exported for testing. Every emitted row — play rows included — flows through
@@ -74,9 +129,24 @@ export function voiceWindowStart(history: readonly ChatMessage[], base: number, 
  */
 export function toMessages(
   history: ChatMessage[],
-  opts: { appendOnly?: boolean } = {},
+  opts: { appendOnly?: boolean; memorySavedAt?: readonly (number | SavedNote)[] } = {},
 ): Array<{ role: 'user' | 'assistant'; content: unknown }> {
   const appendOnly = opts.appendOnly === true;
+  // 261201 (pass 71): when a memory note was saved between two player
+  // messages, the later one is led by a short user-side note saying so. The
+  // transcript keeps only text, so a remember() call left no trace in it, and
+  // the turns after it saved the same fact again in new words (2-3 of 6 turns
+  // in the voice harness, the goodbye look-back most of all) although the
+  // memory block already held it. With the marker, re-saves of an
+  // already-saved fact fell from 39 to 3 of 80 replayed turns while a new fact
+  // told later was still saved (29 of 30). Stamps come from MEMORY.md
+  // (memoryEntryTimes), so past rows render the same on every turn and the
+  // cached prefix holds. 261202: entries given with their text are quoted in
+  // the marker (savedNoteMarker).
+  const savedAt = (opts.memorySavedAt ?? [])
+    .map((e): SavedNote => (typeof e === 'number' ? { at: e } : e))
+    .filter((e) => Number.isFinite(e.at));
+  let prevUserTs: number | null = null;
   // Adds `text` to a message as a new row: a fresh block in appendOnly mode,
   // a "\n"-joined string otherwise. False when the message cannot take it.
   const appendRow = (msg: { content: unknown }, text: string): boolean => {
@@ -122,9 +192,13 @@ export function toMessages(
       // A quoted reply is surfaced to the model as a short lead-in so it knows
       // what the user is referring to, then the actual message text.
       content = m.text;
+      // T630: attachments show as their names only. The content itself rode
+      // the turn it was sent on (chatService appendUncachedBlocks).
+      const attached = attachmentNote(m.attachments);
+      if (attached) content = content.trim() ? `${content} ${attached}` : attached;
       if (m.replyTo) {
         const who = m.replyTo.role === 'companion' ? 'your earlier message' : 'their earlier message';
-        content = `(replying to ${who}: "${m.replyTo.text}")\n${m.text}`;
+        content = `(replying to ${who}: "${m.replyTo.text}")\n${content}`;
       }
       role = m.role === 'companion' ? 'assistant' : 'user';
       // 261003b: a line spoken from a real web lookup gets the lookup in front
@@ -132,17 +206,26 @@ export function toMessages(
       // answer, the way the results arrived. Without it a real lookup and a
       // "let me check" followed by a made-up answer looked the same in
       // history, and the model copied the made-up shape.
-      const queries = role === 'assistant' ? (m.lookup?.queries ?? []).filter((q) => typeof q === 'string' && q.trim()) : [];
-      if (queries.length) {
-        const note = `[results of your web search for ${queries.map((q) => `"${q.trim()}"`).join(', ')} came back here]`;
+      const note = role === 'assistant' ? lookupMarker(m.lookup) : null;
+      if (note) {
         const prev = out[out.length - 1];
         if (!(prev && prev.role === 'user' && appendRow(prev, note))) out.push({ role: 'user', content: note });
+      }
+      if (role === 'user' && prevUserTs !== null && savedAt.length) {
+        const from = prevUserTs;
+        const saved = savedAt.filter((e) => e.at > from && e.at < m.ts);
+        if (saved.length) {
+          const marker = savedNoteMarker(saved.map((e) => e.text ?? ''));
+          const prev = out[out.length - 1];
+          if (!(prev && prev.role === 'user' && appendRow(prev, marker))) out.push({ role: 'user', content: marker });
+        }
       }
       // 260703: stamp USER messages with their send time so the model can feel
       // gaps (overnight silence vs rapid-fire). Assistant turns stay unstamped —
       // stamping the model's own prior output teaches it to emit timestamps.
       if (role === 'user') content = `[${formatChatTimestamp(m.ts)}] ${content}`;
     }
+    if (role === 'user' && Number.isFinite(m.ts)) prevUserTs = m.ts;
     // Merge consecutive same-role turns. An interrupted turn (#9) leaves a user
     // message with no reply, and play rows arrive as user rows, so the transcript
     // can hold two user turns in a row; Anthropic requires strict alternation, so

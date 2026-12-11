@@ -101,6 +101,51 @@ export function lanFoundProps(meta: LanFoundMeta): Record<string, string | boole
   };
 }
 
+/**
+ * 261205 (user feedback 5014439d, "she randomly disconnects"): the process id
+ * of the Java process that hosted the latest world found, kept after that
+ * world closes. Main checks whether it is still running when a live session's
+ * world closes (did Minecraft exit or crash, or did it only leave the world)
+ * and whether a reopened world is in the same process. null when the source
+ * gave no pid (multicast).
+ */
+let lastWorldPid: number | null = null;
+
+export function lastLanWorldPid(): number | null {
+  return lastWorldPid;
+}
+
+/** Test seam. */
+export function _setLastLanWorldPid(pid: number | null): void {
+  lastWorldPid = pid;
+}
+
+/**
+ * 'alive' / 'gone' for a host pid, 'unknown' without one. `process.kill(pid, 0)`
+ * sends nothing: it only checks that the process exists (EPERM = it exists but
+ * belongs to someone else). Works on Windows and macOS.
+ */
+export function hostProcessState(
+  pid: number | null,
+  exists: (pid: number) => boolean = processExists,
+): 'alive' | 'gone' | 'unknown' {
+  if (pid == null || !Number.isInteger(pid) || pid <= 0) return 'unknown';
+  try {
+    return exists(pid) ? 'alive' : 'gone';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
 const trackFound = (meta: LanFoundMeta): void => {
   void loadAnalytics()
     .then((a) => a.capture(LAN_WORLD_FOUND_EVENT, lanFoundProps(meta)))
@@ -268,6 +313,7 @@ export function watchLan({
     }
     setLanDiagnosis(null);
     const { status, candidate } = world;
+    lastWorldPid = candidate.pid ?? null;
     win?.noteFound(candidate.sources[0]);
     foundMeta = {
       port: status.port,

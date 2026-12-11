@@ -20,6 +20,7 @@ import type { RoomState } from './seilinkRoom';
 import type { SeilinkAvailability, SeilinkHostStatus, SeilinkOfferVia, SeilinkOpenEditor, SeilinkStageRequest, SeilinkStageResult } from './seilinkHost';
 import type { SeilinkEditorEvent, SeilinkEditorSync } from './seilinkTogether';
 import type { OpenAtLoginState, OpenAtLoginUiSurface } from './openAtLogin';
+import type { RoomDisplayChoices } from './seilinkDisplay';
 import type { AnimaCutout, AnimaShownKind, AnimaStatus, AnimaTrigger } from './anima';
 import type { AvatarLibraryResult, AvatarLibraryView } from './avatarLibrary';
 import type { Live2DParamMap, Live2DParamOverrides } from './live2dParams';
@@ -44,7 +45,9 @@ import type { PopupAction } from './popupActions';
 import type { BackseatEndReasonArg, BackseatStartTrigger, CallEndReason, CaptureFailDetail } from './callEndReasons';
 import type { CallInterruptCounts } from './callInterrupts';
 import type { CallConnectTiming } from './callConnect';
+import type { PersonaAppealResult, PersonaBlockedEvent, PersonaCheckResult, PersonaLabelState } from './personaModeration';
 import type { FishAudioResult, FishFailureReason, FishOverrideResult } from './fishVoices';
+import type { TtsProvider } from './ttsEngine';
 export type { ErrorClass } from './errorClasses';
 import type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
 export type { ChessGameState, ChessDownloadProgress, ChessReplayData } from './chessIpc';
@@ -90,6 +93,7 @@ export type { OsPermissionKind, OsPermissionStatus, PermissionResume } from './p
 import type { McDashboardSnapshot, McDashboardSnapshotPush } from './mcDashboardIpc';
 import type { GameId, WorldState, WorldStates, GameDashboardSnapshot } from './gameIpc';
 import type { HomeNextStep } from './homeNextStep';
+import type { ChatAttachmentRef, ChatAttachmentUpload } from './chatAttachments';
 import { StardewIpcChannel, type StardewChooseFolderResult, type StardewGameRunning, type StardewInstallState, type StardewInstallProgressEvent, type StardewLaunchResult } from './stardewIpc';
 import { GameIpcChannel } from './gameIpc';
 export type { GameId, WorldState, WorldStates, GameDashboardSnapshot } from './gameIpc';
@@ -157,13 +161,18 @@ export type SessionEndReason =
   | 'disconnected'
   | 'credits_depleted'
   | 'rate_limited'
+  // 261207 (T643a): persona moderation flagged the character on cloud.
+  | 'persona_flagged'
   | 'crash'
   | 'error'
   | 'bot_exit'
   | 'unknown';
 
 /** The subset of end reasons a caller can pass to `supervisor.stop()`. */
-export type StopReason = Extract<SessionEndReason, 'user_stop' | 'companion_quit' | 'app_quit' | 'account_switch'>;
+export type StopReason = Extract<
+  SessionEndReason,
+  'user_stop' | 'companion_quit' | 'app_quit' | 'account_switch' | 'persona_flagged'
+>;
 
 export type BotStatus = BotStatusBase & {
   /**
@@ -591,13 +600,23 @@ export interface ChatMessage {
    */
   clip?: { path: string; reason: string };
   /**
+   * T630 (product call (261206)): images / documents the player attached to
+   * this message. Only the light reference is persisted (name, kind, size, a
+   * small thumbnail for images), never the payload: the content rode the one
+   * turn it was sent on, and history, folds and memory see attachmentNote().
+   * See shared/chatAttachments.ts.
+   */
+  attachments?: ChatAttachmentRef[];
+  /**
    * 261003b: set on the first companion line spoken from the results of a web
    * lookup (backseat game sessions), with the queries that ran. The chat brain
    * (toMessages) shows the results arriving before that line, so a lookup the
    * companion really did reads differently in its history from a "let me
    * check" it only wrote. Not rendered in the UI.
+   * sei#62: the chat and call hop loop sets it too, on the first line after
+   * search()/visit() results came back; `pages` are the pages visit() opened.
    */
-  lookup?: { queries: string[] };
+  lookup?: { queries: string[]; pages?: string[] };
   /**
    * Set on a `system` row that records a finished play session, so the UI can
    * render it with the game icon (Discord-style "You and X played Minecraft for
@@ -663,6 +682,12 @@ export interface ChatSendResult {
    * bookkeeping. Absent/false → the classic blocking path (renderer speaks them).
    */
   streamed?: boolean;
+  /**
+   * 261207 (T643a): the send was refused because this character's persona is
+   * flagged and the player is on Sei cloud. Nothing was sent or stored; main
+   * already pushed `moderation:persona-blocked` (the popup).
+   */
+  blocked?: 'persona_flagged';
 }
 
 /** One curated-pool voice, renderer-safe (creation-flow voice picker, 260705). */
@@ -1147,6 +1172,18 @@ export interface LogBatch {
 }
 
 /**
+ * 261203 (T615): how the Minecraft bot's Fabric API registry sync went.
+ * 'joined' = synced and spawned; 'accepted' = synced, the join failed later;
+ * 'refused' = the mods moved vanilla ids, so the bot turned the world down;
+ * 'n/a' = the server never asked (vanilla, Forge, older Fabric API).
+ * `namespaces` = how many mod namespaces the server's id map named.
+ */
+export interface FabricSyncOutcome {
+  status: 'joined' | 'accepted' | 'refused' | 'n/a';
+  namespaces: number | null;
+}
+
+/**
  * Internal main↔utilityProcess MessagePort message vocabulary.
  * Renderer never sees these directly — main translates to BotStatus.
  */
@@ -1162,6 +1199,8 @@ export type BotLifecycle =
       /** 260929: set by the Minecraft runtime on a post-spawn terminal drop. */
       endReason?: SessionEndReason;
       kickCode?: string;
+      /** 261203: Minecraft Fabric registry sync outcome (summon_failed). */
+      fabricSync?: FabricSyncOutcome;
     }
   | { type: 'chat'; from: string; text: string }
   /**
@@ -1170,7 +1209,7 @@ export type BotLifecycle =
    * renderer maps name+args to a verb line ("gathering wood…").
    */
   | { type: 'action'; name: string | null; args?: Record<string, unknown> }
-  | { type: 'summon-ready' }
+  | { type: 'summon-ready'; fabricSync?: FabricSyncOutcome }
   // 260929: `reason` 'quit' = the companion called quit() and left on its own.
   // 261008: `nextStepHook` = that quit's goodbye carried a next_time hook.
   // 261014: `nextStepLine` = that hook written to the player (Home card).
@@ -1552,7 +1591,7 @@ export interface AuthUser {
 
 /**
  * Top-level auth state. Two-state model per CONTEXT D-06:
- * there is no separate 'signed_out' — AuthChoice gates the app
+ * there is no separate 'signed_out' — the onboarding sign-in card gates the app
  * so 'local' is the resting-state when no session is loaded.
  */
 export type AuthState =
@@ -1730,6 +1769,43 @@ export type ResendVerificationResult =
 export type VerifyEmailCodeResult =
   | { ok: true; recovery: boolean }
   | { ok: false; code: 'invalid_code' | 'rate_limited' | 'network'; message: string };
+
+/**
+ * 261206 email + code login (one flow for sign-up and sign-in). Step 1 asks
+ * for a code with `requestEmailCode`; the address may or may not have an
+ * account, and nothing here says which (T-10-04 enumeration resistance: a new
+ * address and a registered one get the same answer).
+ *
+ * `cooldownSeconds` is how long the renderer keeps "Send a new code" disabled
+ * (Supabase refuses a second email to one address inside smtp_max_frequency,
+ * 60 s). `alreadySent` means a code went to this address moments ago and is
+ * still good, so the panel moves on to the code step without sending another.
+ */
+export type EmailCodeRequestResult =
+  | { ok: true; cooldownSeconds: number; alreadySent: boolean }
+  | {
+      ok: false;
+      code: 'invalid_email' | 'cooldown' | 'rate_limited' | 'network' | 'region_blocked';
+      message: string;
+      retryAfterSeconds?: number;
+    };
+
+/**
+ * Redeeming the code. `needsProfile` means the account is new (it has never
+ * accepted the Terms): main holds the session and signs in only after
+ * `completeEmailSignup` (date of birth + Terms). Otherwise the session is
+ * already live and the auth-state push routes onward.
+ *
+ * Supabase answers a wrong and an expired code the same way; main calls it
+ * `expired_code` only when the code it sent is older than its lifetime.
+ */
+export type EmailLoginVerifyResult =
+  | { ok: true; needsProfile: boolean; isNewUser: boolean }
+  | { ok: false; code: 'invalid_code' | 'expired_code' | 'rate_limited' | 'network'; message: string };
+
+export type EmailSignupCompleteResult =
+  | { ok: true }
+  | { ok: false; code: 'under_13' | 'expired' | 'network'; message: string };
 
 /**
  * Password-reset request result. Neutral by design (T-10-04 enumeration
@@ -2360,6 +2436,9 @@ export interface RendererApi {
      *  call the player's line stays visible (ChatMessage.typed); the reply is
      *  spoken and hidden. */
     typed?: boolean;
+    /** T630: images / docs attached in the composer (shared/chatAttachments.ts).
+     *  Typed chat only; main drops them on a call or a routed game turn. */
+    attachments?: ChatAttachmentUpload[];
   }): Promise<ChatSendResult>;
   /**
    * Multi-companion voice (260706): silently record a line spoken on the call
@@ -2536,6 +2615,12 @@ export interface RendererApi {
   /** 261107: "Open on login" (packaged macOS / Windows with WorldLink; `supported` false elsewhere). */
   seilinkLoginItemGet?(): Promise<OpenAtLoginState>;
   seilinkLoginItemSet?(enabled: boolean, surface: OpenAtLoginUiSurface): Promise<OpenAtLoginState>;
+  /** 261206 (T631): the room display picker's rows and preselection (shared/seilinkDisplay.ts). */
+  seilinkDisplayChoices?(): Promise<RoomDisplayChoices>;
+  /** 261206: remember the picked display (`null` = dismissed). False for a key that is not connected. */
+  seilinkDisplayChoose?(key: string | null): Promise<boolean>;
+  /** 261206: the picker came up (analytics). */
+  seilinkDisplayPickerShown?(): void;
   /**
    * Overlay window only (260806): stream a character's tile camera (zoom +
    * pan within the tile) while edit-mode wheel/drag adjusts it; `commit`
@@ -2827,6 +2912,25 @@ export interface RendererApi {
    * VOICE_TTS_FAILED.
    */
   voiceTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<ArrayBuffer>;
+  /**
+   * Text-chat "Read replies aloud" (T630): one line, synthesized like voiceTts
+   * but never with Sei's cloud voices (main refuses that route with
+   * VOICE_CLOUD_BLOCKED until the proxy meters TTS). Resolves, never rejects,
+   * with the provider main actually used.
+   */
+  voiceChatTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<
+    { ok: true; audio: ArrayBuffer; provider: TtsProvider } | { ok: false; error: string; provider: TtsProvider }
+  >;
+  /**
+   * Can read-aloud speak for this companion without Sei's cloud voices?
+   * `wanted`: the toggle is on, so a refusal is reported once per run
+   * (chat_read_aloud_suppressed).
+   */
+  voiceChatReadAloudRoute(args: { characterId: string; wanted?: boolean }): Promise<{
+    allowed: boolean;
+    provider: TtsProvider;
+    reason: 'cloud_tts' | null;
+  }>;
   /**
    * Streaming variant (260705): main starts the same synthesis but resolves
    * as soon as the upstream responds, with a stream id; the audio then
@@ -3251,6 +3355,14 @@ export interface RendererApi {
    * address is registered. See VerifyEmailCodeResult.
    */
   verifyEmailCode(args: { email: string; code: string }): Promise<VerifyEmailCodeResult>;
+  /** 261206 email + code login, step 1: email a sign-in code (creates the account if new). */
+  requestEmailCode(args: { email: string; resend?: boolean }): Promise<EmailCodeRequestResult>;
+  /** Step 2: redeem the code. See EmailLoginVerifyResult. */
+  verifyEmailLogin(args: { email: string; code: string }): Promise<EmailLoginVerifyResult>;
+  /** Step 3, new accounts only: date of birth (COPPA) + Terms, then sign in. */
+  completeEmailSignup(args: { dobYear: number; dobMonth: number; dobDay: number }): Promise<EmailSignupCompleteResult>;
+  /** The new-account step was abandoned (back / different email / closed): drop the held session. */
+  cancelEmailSignup(): Promise<void>;
   /**
    * Send a password-reset email. Neutral success (anti-enumeration): returns
    * { ok:true } whether or not the address is registered. The email carries a
@@ -3468,6 +3580,27 @@ export interface RendererApi {
    * Returns the unsubscribe fn.
    */
   onCreditsHardStop: (cb: (info: CreditsHardStopEvent) => void) => Unsubscribe;
+  /**
+   * 261207 (T643a) persona moderation: check a character draft before it is
+   * saved. Never throws; `flagged: false` when not on cloud or the check could
+   * not run (fail open). The draft's text goes only to the Sei proxy.
+   */
+  checkPersonaDraft?: (draft: {
+    id: string;
+    name: string;
+    description?: string | null;
+    persona: { source: string; expanded: string };
+  }) => Promise<PersonaCheckResult>;
+  /** 261207 (T643a): an interaction with a flagged character was refused on cloud. */
+  onPersonaBlocked?: (cb: (ev: PersonaBlockedEvent) => void) => Unsubscribe;
+  /**
+   * 261207: the profile header's NSFW label for a character (its cloud row's
+   * verdict; for the owner also this device's). Never throws: no label on any
+   * error.
+   */
+  personaLabelState?: (characterId: string) => Promise<PersonaLabelState>;
+  /** 261207: the owner's "I believe there's a mistake" for a labelled character. Never throws. */
+  personaAppeal?: (characterId: string) => Promise<PersonaAppealResult>;
   /**
    * 261120: a depleted-credit wall main still holds because the modal was not
    * closed yet (it may have hit while no window was open). null when none.
@@ -4267,6 +4400,10 @@ export const IpcChannel = {
   voice: {
     /** Invoke: synthesize a spoken line ({characterId, text} → ArrayBuffer of audio/mpeg). */
     tts: 'voice:tts',
+    /** Invoke: one read-aloud line, never Sei's cloud voices ({characterId, text} → {ok, audio?, provider}). */
+    chatTts: 'voice:chat-tts',
+    /** Invoke: may read-aloud speak for this companion ({characterId, wanted?} → {allowed, provider, reason}). */
+    chatReadAloudRoute: 'voice:chat-read-aloud-route',
     /** Invoke: streaming synthesis ({characterId, text} → {streamId}); audio follows on ttsChunk. */
     ttsStream: 'voice:tts-stream',
     /** Push (main → renderer): VoiceTtsChunkPush — ordered audio chunks for a ttsStream. */
@@ -4560,6 +4697,11 @@ export const IpcChannel = {
     // recovery; main tries both). Replaced the emailed-link round trip so the
     // inbox can be opened on a different device from the app.
     verifyEmailCode: 'auth:verify-email-code',
+    // 261206 email + code login: request, redeem, finish a new account.
+    emailCodeRequest: 'auth:email-code-request',
+    emailCodeVerify: 'auth:email-code-verify',
+    emailSignupComplete: 'auth:email-signup-complete',
+    emailSignupCancel: 'auth:email-signup-cancel',
     sendPasswordReset: 'auth:send-password-reset',
     updatePassword: 'auth:update-password',
     passwordRecovery: 'auth:password-recovery',
@@ -4658,6 +4800,14 @@ export const IpcChannel = {
     // renderer that guessed 'local' while main ran cloud-proxy billed the
     // user under a BYOK-looking UI (recurring incident, last on 260725).
     kindChanged: 'proxy:kind-changed',
+  },
+  // 261207 (T643a): character persona moderation (main/cloud/personaModeration.ts).
+  moderation: {
+    checkPersona: 'moderation:check-persona',
+    personaBlocked: 'moderation:persona-blocked',
+    // 261207: the World NSFW label and the owner's appeal.
+    labelState: 'persona:label-state',
+    appeal: 'persona:appeal',
   },
   credits: {
     get: 'credits:get',
@@ -4771,6 +4921,12 @@ export const IpcChannel = {
     loginItemGet: 'seilink:login-item-get',
     /** Invoke (261107): turn it on or off ({enabled, surface: setup|settings}) -> OpenAtLoginState after the OS read-back. */
     loginItemSet: 'seilink:login-item-set',
+    /** Invoke (261206): the room display picker's choices (RoomDisplayChoices). */
+    displayChoices: 'seilink:display-choices',
+    /** Invoke (261206): remember a picked display key, or null for dismissed -> boolean. */
+    displayChoose: 'seilink:display-choose',
+    /** Send (261206): the display picker came up (analytics). */
+    displayPickerShown: 'seilink:display-picker-shown',
   },
 } as const;
 

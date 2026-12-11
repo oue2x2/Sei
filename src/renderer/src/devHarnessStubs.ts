@@ -74,12 +74,15 @@ if (import.meta.env.DEV && w && w.sei == null && new URLSearchParams(w.location.
   // ?dashshot=art (261023): names over character art (DevArtShot). The
   // generic Proxy answers whatever the page, call and grid ask.
   const artMode = (params.get('dashshot') ?? '') === 'art';
-  // ?dashshot=authchoice|signinmodal (261023): the sign-in surfaces with
+  // ?dashshot=signinmodal (261023): the in-app sign-in card with
   // "Continue with ChatGPT". &reason=existing_account|new_device|unverified_email
   // picks the code step the stubbed login answers; &gpt=fail answers a
   // linked-elsewhere refusal instead. Code 000000 is "wrong", anything else
   // signs in.
-  const authMode = ['authchoice', 'signinmodal'].includes(params.get('dashshot') ?? '');
+  // ?dashshot=screen&modal=signin (261207): SignInModal over the app, same stubs.
+  const authMode =
+    params.get('dashshot') === 'signinmodal' ||
+    (params.get('dashshot') === 'screen' && params.get('modal') === 'signin');
   // ?dashshot=voicekey (261020, T158): the ElevenLabs key surfaces.
   // `&backend=local` for My key (default Sei Cloud), `&key=1` for a saved key.
   const voiceKeyMode = (params.get('dashshot') ?? '') === 'voicekey';
@@ -508,7 +511,7 @@ if (import.meta.env.DEV && w && w.sei == null && new URLSearchParams(w.location.
           },
         }
       : {}),
-    // The onboarding AuthPanel reuses the same ChatGPT stubs (?dashshot=onboard).
+    // The onboarding LoginCard reuses the same ChatGPT stubs (?dashshot=onboard).
     ...(authMode || onboardMode
       ? {
           regionStatus: async () => ({ blocked: false }),
@@ -529,6 +532,42 @@ if (import.meta.env.DEV && w && w.sei == null && new URLSearchParams(w.location.
               ? { ok: false, reason: 'invalid_code', message: 'wrong' }
               : { ok: true, kind: 'signed_in', created: false, planEnabled: true },
           chatgptLoginResendCode: async () => ({ ok: true }),
+          // 261206 email + code login. &email=busy|ip|cooldown|offline makes
+          // Continue fail that way; code 000000 is wrong, 111111 expired,
+          // 222222 an existing account (signs in), anything else a NEW
+          // address (the birthday + Terms step). Finishing with a 2020
+          // birthday shows the under-13 refusal.
+          requestEmailCode: async (req: { email: string; resend?: boolean }) => {
+            await new Promise((r) => setTimeout(r, 300));
+            const mode = params.get('email');
+            if (mode === 'busy')
+              return { ok: false, code: 'rate_limited', message: 'Sei is sending a lot of sign-in emails right now. Try again in a few minutes, or use Google or ChatGPT.' };
+            if (mode === 'ip')
+              return { ok: false, code: 'rate_limited', message: 'Too many sign-in codes were asked for from this network. Try again later, or use Google or ChatGPT.' };
+            if (mode === 'offline')
+              return { ok: false, code: 'network', message: "Couldn't reach Sei's sign-in server. Check your connection and try again." };
+            if (mode === 'cooldown' || req.resend)
+              return req.resend
+                ? { ok: true, cooldownSeconds: 60, alreadySent: false }
+                : { ok: true, cooldownSeconds: 42, alreadySent: true };
+            return { ok: true, cooldownSeconds: 60, alreadySent: false };
+          },
+          verifyEmailLogin: async (req: { email: string; code: string }) => {
+            await new Promise((r) => setTimeout(r, 300));
+            if (req.code === '000000')
+              return { ok: false, code: 'invalid_code', message: "That code didn't work. Check it, or send a new one." };
+            if (req.code === '111111')
+              return { ok: false, code: 'expired_code', message: 'That code expired. Send a new one.' };
+            if (req.code === '222222') return { ok: true, needsProfile: false, isNewUser: false };
+            return { ok: true, needsProfile: true, isNewUser: true };
+          },
+          completeEmailSignup: async (req: { dobYear: number }) => {
+            await new Promise((r) => setTimeout(r, 300));
+            if (req.dobYear >= new Date().getFullYear() - 12)
+              return { ok: false, code: 'under_13', message: 'Sorry, Sei accounts require you to be at least 13 years old. (COPPA compliance.)' };
+            return { ok: true };
+          },
+          cancelEmailSignup: async () => undefined,
         }
       : {}),
     // ?dashshot=creditwall&checkout=fail (261122): the checkout session

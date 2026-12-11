@@ -27,6 +27,9 @@ vi.mock('../characterStore', () => ({
 vi.mock('../configStore', () => ({
   loadConfig: vi.fn(async () => ({ preferred_name: 'Robin' })),
 }));
+// The persona gate (T643a) reads the backend kind through loadConfig; keep it
+// out of the way so the config failure below lands on the turn's own read.
+vi.mock('../cloud/personaModeration', () => ({ personaCloudAllowed: async () => true }));
 vi.mock('../llm/webSearchSettings', () => ({
   resolveWebSearchSettings: () => ({ provider: 'auto', api_key: '' }),
   getChatWebSession: () => ({ lastProvider: 'fake', beginTurn() {}, async runTool() { return { content: '', is_error: false }; } }),

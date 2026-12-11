@@ -80,6 +80,9 @@ export function describeArgs(name, args) {
   else if (typeof args.target === 'string') parts.push(args.target)
   else if (typeof args.item === 'string') parts.push(args.item)
   else if (typeof args.entity === 'string') parts.push(args.entity)
+  // 261203 (pass 73): follow({player}) and goTo({player}) rendered as a bare
+  // "follow()" and never said who.
+  else if (typeof args.player === 'string') parts.push(args.player)
   // gather({name}) rendered as a bare "gather()" in the in_flight line.
   else if (typeof args.name === 'string') parts.push(args.name)
 
@@ -125,7 +128,7 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
   const argblurb = describeArgs(entry.name, entry.args)
   let suffix = ''
   const p = entry.progress
-  const gatherLine = p ? heldGatherSuffix(p, opts?.inventory) : null
+  const gatherLine = p ? heldGatherSuffix(p, opts?.inventory, entry, now) : null
   if (gatherLine) {
     suffix = gatherLine
   } else if (p && typeof p.text === 'string' && p.text) {
@@ -173,12 +176,45 @@ export function getInFlightLineForSnapshot(entry, now = Date.now(), opts = {}) {
       : `, handing ${n}${entry.args.item} to ${to}. Nothing is handed over until the toss lands`
     suffix = `${walking}, so stopping it keeps them with you. They are meant for ${to}, so do not count them toward anything of yours`
   }
+  // 261203 (pass 73): say which way round a follow is. On "follow me" she
+  // said "leading the way, try to keep up" while follow() ran, and the line
+  // here was a bare "follow()" that never said she is the one behind.
+  if (!suffix && entry.name === 'follow') suffix = `, ${followingClause(followWho(entry.args))}`
   return `in_flight: ${entry.name}(${argblurb}) started=${elapsed}s ago${suffix}`
 }
 
+function followWho(args) {
+  for (const k of ['player', 'entity', 'target']) {
+    const v = args?.[k]
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return null
+}
+
+// What following means from her side: the other one leads and she walks
+// after them. Shared by the in_flight line and the idle line.
+export function followingClause(who) {
+  return who
+    ? `you are walking behind ${who} wherever they go. ${who} leads the way and you come after`
+    : 'you are walking behind them wherever they go. They lead the way and you come after'
+}
+
+// 261204 (quality pass 75b): how long a gather may go without a new item
+// before the line says so. In errands-02 of the pass 75 compare a coal gather
+// sat at 6 of 8 for a minute while she mined stone around the vein, the line
+// still read "2 to go", and she told the player "finishing this coal first"
+// to their log order.
+export const GATHER_STALL_MS = 20_000
+// entry -> { picked, at }: when the picked count last changed.
+const gatherMarks = new WeakMap()
+
 // Gather progress from what is in the inventory right now. Returns null when
 // the payload has no drop items or the caller has no inventory to read.
-function heldGatherSuffix(p, inventory) {
+// 261204 (pass 75b): the held total says how much of it she had before the
+// gather started. In work_session-02 of the pass 75 compare she held 5 logs
+// from earlier, a new gather of 10 had picked up 0, and she said "five logs
+// in, five to go".
+function heldGatherSuffix(p, inventory, entry = null, now = Date.now()) {
   if (!inventory || typeof inventory !== 'object') return null
   if (!Array.isArray(p.items) || p.items.length === 0 || typeof p.total !== 'number') return null
   if (typeof p.before !== 'number') return null
@@ -187,7 +223,20 @@ function heldGatherSuffix(p, inventory) {
   const picked = Math.max(0, held - p.before)
   const left = Math.max(0, p.total - picked)
   const label = p.items.length === 1 ? p.items[0] : p.items.join(' or ')
-  return ` — picked up ${picked} of the ${p.total} ${label} asked for so far, ${left} to go; you hold ${held} ${label} right now`
+  const prior = held - picked
+  const before = prior > 0 ? `, ${prior} of them from before this gather started` : ''
+  let stall = ''
+  if (entry && typeof entry === 'object') {
+    const mark = gatherMarks.get(entry)
+    if (!mark || mark.picked !== picked) {
+      gatherMarks.set(entry, { picked, at: (mark || picked > 0) ? now : (entry.startedAt ?? now) })
+    }
+    const since = now - gatherMarks.get(entry).at
+    if (left > 0 && since >= GATHER_STALL_MS) {
+      stall = `. No new ${label} has come in for ${Math.round(since / 1000)}s`
+    }
+  }
+  return ` — picked up ${picked} of the ${p.total} ${label} asked for so far, ${left} to go; you hold ${held} ${label} right now${before}${stall}`
 }
 
 // Actions too brief or too passive to be "what she was doing". A look or an
@@ -210,7 +259,7 @@ const IDLE_LAST_ACTION_MAX_MS = 10 * 60_000
  */
 export function idleLineForSnapshot({ recentActions = [], following = null, now = Date.now() } = {}) {
   const head = following
-    ? `idle: no action is running, but you are still following ${following}`
+    ? `idle: no action is running, but you are still following ${following}: ${followingClause(following)}`
     : 'idle: no action is running'
   const list = Array.isArray(recentActions) ? recentActions : []
   let last = null

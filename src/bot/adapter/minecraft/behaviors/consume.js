@@ -2,10 +2,21 @@
 import { reason } from '../../../brain/errStrings.js'
 
 export const DEFAULT_TIMEOUT_MS = 4000
+// Eaten even on a full food bar (vanilla).
+const ALWAYS_EDIBLE = new Set(['golden_apple', 'enchanted_golden_apple', 'chorus_fruit'])
 
 export async function consumeItemAction(args, bot, config) {
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
+
+  // Common case: food bar full means consume() will reject silently, so say
+  // so. 261204 (pass 74 rework): checked before the equip, which used to put
+  // the food in her hand in place of the sword mid-fight, and with what a
+  // full bar means for her health (she ate on a full bar at 2 hp expecting
+  // it to heal her).
+  if (typeof bot.food === 'number' && bot.food >= 20 && !ALWAYS_EDIBLE.has(args?.item)) {
+    return 'food bar full: you cannot eat until it drops, and while it stays full your health comes back by itself a little at a time'
+  }
 
   if (args?.item) {
     const invItem = bot.inventory.items().find((i) => i.name === args.item)
@@ -16,11 +27,6 @@ export async function consumeItemAction(args, bot, config) {
       const r = reason(err)
       return r ? `cannot hold ${args.item} to eat: ${r}` : `cannot hold ${args.item} to eat`
     }
-  }
-
-  // Common case: food bar full means consume() will reject silently — surface it.
-  if (typeof bot.food === 'number' && bot.food >= 20) {
-    return 'food bar full'
   }
 
   // Pitfall 3: clear control states so eat-while-moving doesn't silently fail.

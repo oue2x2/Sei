@@ -43,11 +43,23 @@ describe('snapshot while attackEntity runs (261106)', () => {
     bot._seiAttackRun = run()
     const snap = composeSnapshot(bot, { inFlight, pinUsername: 'Alex' })
     const flight = snap.split('\n').find((l) => l.startsWith('in_flight:'))
-    expect(flight).toMatch(/^in_flight: attackEntity\(zombie\) started=1\d\.\ds ago, 1 killed so far\. After this kill it goes on by itself to the zombie 11 blocks from Alex\.$/)
+    // 261206 (pass 76): the other zombie is out in deep water, so the chain
+    // after this kill does not go on to it (attack.js chainable).
+    expect(flight).toMatch(/^in_flight: attackEntity\(zombie\) started=1\d\.\ds ago, 1 killed so far\.$/)
     expect(flight).not.toMatch(/—/)
-    // The zombie it is on shows despite the water; the other one stays hidden.
-    expect(snap).toMatch(/ zombie @6,61,0 \(7 from you, 9 from Alex\)/)
+    // The zombie it is on shows despite the water, and says it is in deep
+    // water; the other one stays hidden.
+    expect(snap).toMatch(/ zombie @6,61,0 \(7 from you, 9 from Alex; in deep water\)/)
     expect(snap).not.toMatch(/zombie @7,61,3/)
+  })
+
+  it('names the next mob when it is on land (261206)', () => {
+    const bot = riverBot()
+    bot.entities[9].position = new Vec3(3, 64, 3)
+    bot._seiAttackRun = run()
+    const snap = composeSnapshot(bot, { inFlight, pinUsername: 'Alex' })
+    const flight = snap.split('\n').find((l) => l.startsWith('in_flight:'))
+    expect(flight).toMatch(/After this kill it goes on by itself to the zombie 7 blocks from Alex\.$/)
   })
 
   it('is the plain line once the attack has ended', () => {

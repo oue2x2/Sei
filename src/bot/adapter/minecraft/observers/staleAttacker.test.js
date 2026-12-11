@@ -135,7 +135,7 @@ describe('attackEntity no-target result names a mob that just died (261019)', ()
   it('is unchanged when nothing of that name died', async () => {
     const bot = makeBot()
     bot.nearestEntity = () => null
-    expect(await attackEntityAction({ entity: 'zombie' }, bot, {})).toBe('no zombie within 16 blocks to attack')
+    expect(await attackEntityAction({ entity: 'zombie' }, bot, {})).toBe('no zombie within 64 blocks to attack. That is as far out as you can sense mobs from here, so any zombie the player can see is farther away than that. Tell them how far you looked, and offer to go look for one or to follow them to it')
   })
 })
 
@@ -163,7 +163,8 @@ describe('snapshot low-health line (261019)', () => {
 
   it('appears at 6 hp or less and not above', () => {
     const low = composeSnapshot(snapBot(5), {})
-    expect(low).toContain('low health: attackEntity will not start a mob fight at 6 hp or less.')
+    expect(low).toContain('low health: two hits from dying. attackEntity still fights a mob that is on you or on the player')
+    expect(low).toContain('Your food bar is full, so eating does nothing right now')
     expect(low.split('\n').find((l) => l.startsWith('low health:'))).not.toMatch(/—/)
     expect(composeSnapshot(snapBot(7), {})).not.toContain('low health:')
     expect(composeSnapshot(snapBot(0), {})).not.toContain('low health:')

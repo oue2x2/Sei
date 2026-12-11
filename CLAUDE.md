@@ -188,6 +188,7 @@ The detailed notes for each area live in `docs/agents/`. This file stays short s
 | [`docs/agents/seilink-host.md`](docs/agents/seilink-host.md) | WorldLink desktop host: her room as the live wallpaper (native addon, host process, supervisor, CI check) |
 | [`docs/agents/seilink-analytics.md`](docs/agents/seilink-analytics.md) | WorldLink analytics: event table (did it show, health, pokes, move-in, editor funnel, errors) |
 | [`docs/agents/backseat.md`](docs/agents/backseat.md) | Backseat: screen watching, looks, chatter pacing |
+| [`docs/agents/chat-attachments-read-aloud.md`](docs/agents/chat-attachments-read-aloud.md) | Chat attachments (images, docs, PDF) and the composer's Read replies aloud toggle |
 | [`docs/agents/minecraft-setup-wizard.md`](docs/agents/minecraft-setup-wizard.md) | Minecraft setup wizard and target version |
 | [`docs/agents/game-adapters-stardew-dst.md`](docs/agents/game-adapters-stardew-dst.md) | Game adapters: Stardew Valley and Don't Starve Together (helper mods, IPC, eval) |
 | [`docs/agents/instrumenting-surfaces.md`](docs/agents/instrumenting-surfaces.md) | REQUIRED before adding or changing a game or timed surface: analytics events and limits |
@@ -195,7 +196,9 @@ The detailed notes for each area live in `docs/agents/`. This file stays short s
 | [`docs/agents/in-app-fullscreen.md`](docs/agents/in-app-fullscreen.md) | In-app fullscreen for game surfaces |
 | [`docs/agents/party-slots.md`](docs/agents/party-slots.md) | Party cap (4 slots), the Free a slot hint on every party-full surface, its analytics |
 | [`docs/agents/playtime.md`](docs/agents/playtime.md) | Playtime page: Sei / ChatGPT / My keys tabs, switching, usage ledger and spend alert, Sei voices on the ChatGPT plan, analytics |
+| [`docs/agents/persona-moderation.md`](docs/agents/persona-moderation.md) | Persona moderation for Sei cloud: the gate every cloud surface calls, the flagged popup, verdict store, analytics |
 | [`docs/agents/build-release.md`](docs/agents/build-release.md) | Build and release: CI, signing, notarization, feeds, rollout |
+| [`scripts/quality-eval/README.md`](scripts/quality-eval/README.md) | Companion quality evals: scorecard, rotating user characters (verify fixes on characters they were not tuned on), judges |
 
 ## Directory map
 
@@ -403,8 +406,18 @@ range (`A–Z`), never as prose punctuation.
   the renderer listens is lost as before; the LAN/world replay runs again at
   ipc-ready. Keep pre-window steps free of network awaits and heavy imports
   (`@anthropic-ai/sdk` and `jszip` load on first use: `lazyJszip.ts`).
+  Since 261201 they have no `await` at all (a test checks): any yield there
+  let the ready-time system-proxy install load the undici package (~110
+  files, synchronous) in front of the window.
   `startupMarks.ts` stamps each phase; `app_window_shown` and the renderer's
-  `app_first_view` carry them as `<phase>_ms` props. The window's first
+  `app_first_view` carry them as `<phase>_ms` props; `app_first_view` also
+  splits its `renderer_ms` into the renderer's own phases
+  (`renderer_<phase>_ms`, same clock, `shared/firstViewMarks.ts`; 261205).
+  A new await on the boot path gets a phase there. The renderer's navigation
+  commits through main's UI thread, so a long synchronous stretch in main
+  after `loadFile` delays `renderer_html_loaded` by about as much (261207,
+  T651); the preload runs after it (`renderer_preload_*`, node_env to
+  preload_start = the renderer's Node bootstrap). The window's first
   paint is a static copy of `BootSplash` in `src/renderer/index.html` (theme
   from localStorage `sei.bootTheme`, mark fade on the process-start clock via
   `--sei-process-start`, `lib/bootMark.ts`); change both together.

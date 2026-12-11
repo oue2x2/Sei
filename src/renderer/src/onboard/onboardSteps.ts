@@ -90,7 +90,10 @@ export const LINE_STEPS: Record<string, OnboardStep> = {
   ready: 'ready',
 };
 
-export type AuthSubStep = 'form' | 'code' | 'oauth_wait' | 'region_blocked';
+/** 'profile' (261206) is the email login's new-account step (birthday +
+ * Terms). It reports as `auth_tos`, the consent step it replaces for email
+ * accounts, so no step is added and later indexes do not move. */
+export type AuthSubStep = 'form' | 'code' | 'oauth_wait' | 'region_blocked' | 'profile';
 export type LocalSubStep = 'key' | 'model' | 'stt' | 'tts';
 
 /** The minimal phase shape stepFor needs (mirrors OnboardApp's Phase). */
@@ -121,7 +124,7 @@ export function stepFor(
     case 'line':
       return LINE_STEPS[phase.id] ?? null;
     case 'auth':
-      return sub.needsTos ? 'auth_tos' : (`auth_${sub.auth}` as OnboardStep);
+      return sub.needsTos || sub.auth === 'profile' ? 'auth_tos' : (`auth_${sub.auth}` as OnboardStep);
     case 'local-setup':
       return `local_${sub.local}` as OnboardStep;
     case 'setup':

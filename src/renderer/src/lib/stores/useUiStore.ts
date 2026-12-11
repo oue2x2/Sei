@@ -21,17 +21,14 @@ import type { PlaytimeTab } from '../playtimeTabs';
 
 export type View =
   | { kind: 'loading' }
-  | { kind: 'auth-choice' }
   // First-run Sui onboarding scene (260728): the full-window animated ritual
-  // (OnboardApp). Fresh installs and fresh accounts land here; the legacy
-  // 'onboarding' QuestionShell flow below remains for Settings re-onboard.
+  // (OnboardApp). Fresh installs and fresh accounts land here.
   // signin (260729): mount directly at the sign-in panel on the empty sky —
   // no walk-in, no dialogue. Used wherever an already-onboarded profile
   // needs to (re)auth: BOOT while signed out, and sign-out from Settings
   // (both replaced AuthChoice). One click to proceed, like the old chooser;
   // the panel's "I'm new here" link remounts the full scene.
   | { kind: 'onboard'; signin?: boolean }
-  | { kind: 'onboarding'; isReonboard: boolean }
   // Full-screen Minecraft skin setup page (wizard inline). Legacy resume
   // surface: onboarding no longer arms UserConfig.skin_setup_pending (260725,
   // skin setup moved to the first Minecraft open — see lib/gameLaunch.ts),
@@ -237,6 +234,14 @@ interface UiState {
    */
   chatPanelHidden: boolean;
   /**
+   * T630: "Read replies aloud" in text chat (composer speaker toggle).
+   * Persisted via UserConfig.chat_read_aloud, hydrated at App.tsx bootstrap.
+   */
+  chatReadAloud: boolean;
+  /** T630: the one quiet notice shown when reading a reply aloud failed
+   * (lib/voice/chatBroadcastSpeaker.ts). Chat itself is never affected. */
+  chatReadAloudNotice: string | null;
+  /**
    * Phase 15 (D-10/VIS-03) — whether the active bot's LLM provider is
    * vision-capable. Fed by the `vision:capability` push (bot→main→renderer,
    * subscribed in useDataStore.subscribeIpc). The 15-05 Settings auto-render
@@ -374,6 +379,8 @@ interface UiState {
   setRealisticTyping: (v: boolean) => void;
   setAnalyticsOptOut: (v: boolean) => void;
   setChatPanelHidden: (v: boolean) => void;
+  setChatReadAloud: (v: boolean) => void;
+  setChatReadAloudNotice: (v: string | null) => void;
   /** Phase 15 (D-10/VIS-03): set from the vision:capability push. */
   setVisionCapable: (v: boolean) => void;
   /** china-compat W1: set from the llm:capability push/seed. */
@@ -428,6 +435,8 @@ export const useUiStore = create<UiState>((set) => ({
   analyticsOptOut: false,
   // Panel open by default; App.tsx re-hydrates from UserConfig.chat_panel_hidden.
   chatPanelHidden: false,
+  chatReadAloud: false,
+  chatReadAloudNotice: null,
   // Phase 15 (D-10/VIS-03): fail-closed — false until a VLM-backed bot reports
   // capabilities.vision === true over the vision:capability push.
   visionCapable: false,
@@ -475,6 +484,8 @@ export const useUiStore = create<UiState>((set) => ({
   setRealisticTyping: (v) => set({ realisticTyping: v }),
   setAnalyticsOptOut: (v) => set({ analyticsOptOut: v }),
   setChatPanelHidden: (v) => set({ chatPanelHidden: v }),
+  setChatReadAloud: (v) => set({ chatReadAloud: v }),
+  setChatReadAloudNotice: (v) => set({ chatReadAloudNotice: v }),
   setVisionCapable: (v) => set({ visionCapable: v }),
   setLlmVision: (v) => set({ llmVision: v }),
   setLlmModel: (v) => set({ llmModel: v }),

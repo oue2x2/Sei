@@ -102,6 +102,25 @@ const MIN_LOUD_FRAMES = 2;
 const GATE_SCALE_MIN = 0.5;
 const GATE_SCALE_MAX = 2;
 const MAX_UTTERANCE_MS = 15_000;
+// 261202 slow speakers (ja feedback: speaking slowly cut sentences in two and
+// each half came back misheard). A pause longer than END_SILENCE_MS closes an
+// utterance, but its transcript is not delivered until STT answers. When the
+// player starts talking again before that, with no companion audio in
+// between, the closed clip is taken back and the new speech continues it: one
+// clip, one STT pass over the whole sentence, one turn. That costs no latency,
+// since the wait already existed. A speech onset this long after the last
+// utterance ended is never a continuation.
+const CONTINUE_MAX_GAP_MS = 2_000;
+// Learned per call: once a player has been heard going on after a pause that
+// closed their utterance (merged or not), every later transcript is held until
+// that pause plus CONTINUE_HOLD_MARGIN_MS has passed since their speech ended,
+// capped at CONTINUE_HOLD_MAX_MS, so the next pause of that length merges too.
+// Each utterance that closes without a continuation steps it back down by
+// CONTINUE_HOLD_DECAY_MS. A player who never pauses mid-sentence keeps 0 (no
+// added latency, the pre-261202 behavior).
+const CONTINUE_HOLD_MARGIN_MS = 400;
+const CONTINUE_HOLD_MAX_MS = 1_600;
+const CONTINUE_HOLD_DECAY_MS = 100;
 // Frames kept before speech opens. The trigger frame itself lands in preRoll
 // (pushed before the threshold check), so this is trigger + 2 true
 // pre-trigger frames (~256ms of onset context).
@@ -775,6 +794,11 @@ export async function createDictation(opts: {
    * absence both mean "not echo".
    */
   echoCheck?: (info: MicEchoInfo) => boolean | Promise<boolean>;
+  /** 261202: the player went on after a pause that had closed their
+   *  utterance. 'merged': its transcript was still out, so the two parts were
+   *  rejoined into one clip and one turn. 'split': the first part had already
+   *  been delivered as its own turn. Counts only (voice_call_ended). */
+  onContinuation?: (kind: 'merged' | 'split') => void;
   /**
    * 261030: whether a screen share is live right now. Read per frame under
    * hold; while true the barge bars stop scaling with the room noise floor
@@ -1085,6 +1109,61 @@ export async function createDictation(opts: {
   };
   let eager: Eager | null = null;
 
+  /** 261202 (CONTINUE_MAX_GAP_MS): the last closed utterance whose transcript
+   *  has not been delivered yet, and the frames heard since it closed. Taken
+   *  back (merged) when the player goes on before it is delivered. */
+  type Tail = {
+    frames: Float32Array[];
+    gap: Float32Array[];
+    loudFrames: number;
+    merged: boolean;
+    settled: boolean;
+  };
+  let tail: Tail | null = null;
+  /** Where the last ordinary utterance's speech ended (performance clock), and
+   *  whether companion audio has started since. A speech onset soon after it,
+   *  with no companion audio in between, is the player going on. */
+  let lastEnd: { at: number; companion: boolean } | null = null;
+  /** The current utterance began as a continuation of the previous one. */
+  let continuing = false;
+  /** The learned hold (CONTINUE_HOLD_*): 0 until this player is heard going
+   *  on after a pause that had closed their utterance. */
+  let continueHoldMs = 0;
+  const holdTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  /** A speech onset outside hold: if it continues the previous utterance,
+   *  learn the pause and, when that utterance's transcript is still out, take
+   *  it back so this speech extends it. */
+  function noteOnset(frameMs: number): void {
+    const prev = lastEnd;
+    const t = tail;
+    lastEnd = null;
+    tail = null;
+    if (!prev || prev.companion) return;
+    const pause = performance.now() - frameMs - prev.at;
+    if (pause > CONTINUE_MAX_GAP_MS) return;
+    continueHoldMs = Math.min(
+      CONTINUE_HOLD_MAX_MS,
+      Math.max(continueHoldMs, Math.round(pause) + CONTINUE_HOLD_MARGIN_MS),
+    );
+    if (!t || t.settled || t.merged) {
+      // Too late: the first part already went out as its own turn.
+      opts.onContinuation?.('split');
+      return;
+    }
+    const merged = [...t.frames, ...t.gap];
+    if (speechMsOf(merged) >= MAX_UTTERANCE_MS) {
+      opts.onContinuation?.('split');
+      return;
+    }
+    t.merged = true;
+    utterance = merged;
+    speechMs = speechMsOf(merged);
+    loudFrames += t.loudFrames;
+    continuing = true;
+    opts.onContinuation?.('merged');
+  }
+
   function cancelEager(): void {
     if (!eager) return;
     eager.cancelled = true;
@@ -1170,6 +1249,7 @@ export async function createDictation(opts: {
     speechMs = 0;
     loudFrames = 0;
     utterance = [];
+    continuing = false;
     cancelEager();
     // Abandoning an utterance that was still provisional (mute, teardown, a
     // hold transition) leaves playback ducked with nothing coming to un-duck
@@ -1286,12 +1366,44 @@ export async function createDictation(opts: {
     const speechEnd = t1 - silenceMs;
     const fallback = s ? null : committedWord;
     committedWord = null;
-    const deliver = (text: string): void =>
+    const send = (text: string): void =>
       settleDelivery(orCommitted(text, fallback), t0, t1, env, barge, false, speechEnd);
     // 261127: one loud frame inside a clip of pre-roll and silence is a click
     // or a breath, never a word (MIN_LOUD_FRAMES). A barge is exempt: the
     // barge machinery decides those (its utterances start at the bar).
     const transient = !s && !fallback && loudFrames < MIN_LOUD_FRAMES;
+    // 261202: an ordinary utterance (no barge, no committed word, no companion
+    // audio) can still be continued until its transcript is delivered.
+    const endAt = performance.now() - silenceMs;
+    const open: Tail | null =
+      !s && !fallback && !hold && !transient && speechMsOf(frames) >= MIN_UTTERANCE_MS
+        ? { frames, gap: [], loudFrames, merged: false, settled: false }
+        : null;
+    tail = open;
+    lastEnd = open ? { at: endAt, companion: false } : null;
+    if (open && !continuing) continueHoldMs = Math.max(0, continueHoldMs - CONTINUE_HOLD_DECAY_MS);
+    continuing = false;
+    const deliver = (text: string): void => {
+      if (!open) {
+        send(text);
+        return;
+      }
+      if (open.merged) return; // the player went on: the merged clip owns it
+      // A player known to pause mid-sentence: hold the turn until their
+      // usual pause has passed (CONTINUE_HOLD_*), so it can still merge.
+      const wait = continueHoldMs - (performance.now() - endAt);
+      if (wait > 0) {
+        const timer = setTimeout(() => {
+          holdTimers.delete(timer);
+          deliver(text);
+        }, wait);
+        holdTimers.add(timer);
+        return;
+      }
+      open.settled = true;
+      if (tail === open) tail = null;
+      send(text);
+    };
     inSpeech = false;
     silenceMs = 0;
     speechMs = 0;
@@ -1637,6 +1749,8 @@ export async function createDictation(opts: {
     if (muted) {
       if (inSpeech) resetUtterance();
       preRoll.length = 0;
+      tail = null; // muted: nothing after this continues what came before
+      lastEnd = null;
       return;
     }
     let sum = 0;
@@ -1744,9 +1858,16 @@ export async function createDictation(opts: {
       // Adapt the noise floor only outside speech so talking doesn't raise it.
       noiseFloor = noiseFloor * (1 - NOISE_ADAPT) + rms * NOISE_ADAPT;
       const threshold = openThresholdOf(noiseFloor, gateScale);
-      preRoll.push(frame.slice());
+      const copy = frame.slice();
+      preRoll.push(copy);
       if (preRoll.length > PRE_ROLL_FRAMES) preRoll.shift();
-      if (rms >= threshold) openSpeech(frameMs);
+      // 261202: what follows an utterance whose transcript is still out is
+      // kept, so a continuation carries the whole pause with it.
+      if (tail && !tail.settled) tail.gap.push(copy);
+      if (rms >= threshold) {
+        openSpeech(frameMs);
+        noteOnset(frameMs);
+      }
       return;
     }
 
@@ -1794,7 +1915,9 @@ export async function createDictation(opts: {
           // than the pause's remainder (local-worker modes only; a cloud
           // round-trip never beats it), and the brain handles back-to-back
           // messages fine.
-          if (eager === e && inSpeech) {
+          // 261202: not for a player who pauses mid-sentence (the learned
+          // hold): their turn waits for the flush, which holds it.
+          if (eager === e && inSpeech && silenceMs >= continueHoldMs) {
             eager = null; // consumed — resetUtterance's cancelEager is a no-op
             const t1 = Date.now();
             const t0 = t1 - speechMsOf(utterance) - 150;
@@ -1849,6 +1972,12 @@ export async function createDictation(opts: {
       // stiffer BAR still applies from here — that part is the point of the
       // slot-level hold (a noise in the synthesis gap must not trip the much
       // lower normal speech threshold).
+      if (h) {
+        // 261202: companion audio from here, so the next speech answers her
+        // rather than continuing the player's last utterance.
+        if (lastEnd) lastEnd.companion = true;
+        tail = null;
+      }
       if (h && !hold) {
         holdPeakRms = 0;
         holdPeakBar = 0;
@@ -1900,6 +2029,8 @@ export async function createDictation(opts: {
       void ctx.close().catch(() => {});
       stream.getTracks().forEach((t) => t.stop());
       worker?.terminate();
+      for (const timer of holdTimers) clearTimeout(timer);
+      holdTimers.clear();
       inflight.clear();
       localWaiters.clear();
     },

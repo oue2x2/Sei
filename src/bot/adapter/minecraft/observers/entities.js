@@ -65,6 +65,25 @@ export const RECENT_LOSS_MS = 60_000
 // and every arrow in a skeleton fight was kept as a "disappeared" entry.
 const NOT_A_MOB = new Set(['object', 'orb', 'global', 'other', 'projectile', 'player'])
 
+// 261204 (quality pass 74): the mobs she is fighting herself (hit her, or
+// she hit them) in the last FOUGHT_MS. The owner-threat watch (combat.js)
+// leaves these to her own fight: in the 12-04 combat_night run three zombies
+// that were on her followed her back to the player, the watch woke a fresh
+// turn about them 1s after she had told the player she was pulling back, and
+// she said it again ("three of them now ... pulling back" / "three on me,
+// falling back").
+export const FOUGHT_MS = 10_000
+export function noteFought(bot, id, now = Date.now()) {
+  if (!bot || id == null) return
+  const m = bot._seiFoughtAt instanceof Map ? bot._seiFoughtAt : (bot._seiFoughtAt = new Map())
+  m.set(id, now)
+  if (m.size > 64) for (const [k, at] of m) if (now - at > FOUGHT_MS) m.delete(k)
+}
+export function foughtRecently(bot, id, now = Date.now()) {
+  const at = bot?._seiFoughtAt instanceof Map ? bot._seiFoughtAt.get(id) : undefined
+  return Number.isFinite(at) && now - at <= FOUGHT_MS
+}
+
 export function trackEntityDeaths(bot) {
   if (!bot || bot._seiDeadEntityIds) return
   const ids = new Set()
@@ -181,7 +200,10 @@ export function isDeadEntity(bot, entity) {
  * line-of-sight filter), for the mob her running attackEntity is fighting.
  *
  * @param {{ radius?:number, count?:number, pin?:string|null, pins?:string[], pinIds?:number[], requireLineOfSight?:boolean }} [opts]
- * @returns {{ entries: Array<{ entity:any, distance:number }>, more:number }}
+ * `dropped` holds the in-view entities the count cap left out, nearest first
+ * (`more` is its length).
+ *
+ * @returns {{ entries: Array<{ entity:any, distance:number }>, more:number, dropped: Array<{ entity:any, distance:number }> }}
  */
 export function nearbyEntities(bot, opts = {}) {
   const radius = opts.radius ?? 24
@@ -195,7 +217,7 @@ export function nearbyEntities(bot, opts = {}) {
   const pinIds = new Set((opts.pinIds ?? []).filter((id) => id != null))
   const isPinned = (e) => !!e && ((e.username && pinSet.has(e.username)) || pinIds.has(e.id))
   const me = bot.entity
-  if (!me) return { entries: [], more: 0 }
+  if (!me) return { entries: [], more: 0, dropped: [] }
   const all = []
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e || e === me) continue
@@ -249,6 +271,7 @@ export function nearbyEntities(bot, opts = {}) {
     }
     entries.sort((a, b) => a.distance - b.distance)
   }
-  const more = Math.max(0, all.length - entries.length)
-  return { entries, more }
+  const kept = new Set(entries.map((x) => x.entity))
+  const dropped = all.filter((x) => !kept.has(x.entity))
+  return { entries, more: dropped.length, dropped }
 }
