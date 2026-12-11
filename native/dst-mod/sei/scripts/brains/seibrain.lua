@@ -282,6 +282,16 @@ local function attacking(inst)
     return false
 end
 
+-- A survival reflex is holding the body where it is: running from a fight,
+-- walking to (or standing in) a light it found, warming at a fire. The
+-- leader catch-up waits for it (sei/leader.lua).
+local function reflexHolds(inst)
+    if shouldRunAway(inst) or fleeing(inst) then return true end
+    if needsLight(inst) and seekLightTarget(inst) ~= nil then return true end
+    if inst.IsFreezing ~= nil and inst:IsFreezing() and warmFireTarget(inst) ~= nil then return true end
+    return false
+end
+
 local function actionSlot(inst)
     return inst.sei ~= nil and not inst.sei.paused and Commands.IsActionSlot(inst.sei.cmd)
 end
@@ -342,7 +352,7 @@ function SeiBrain:OnStart()
                 self:Defend(now)
                 -- Keep up with the leader (wormholes, boats, rides) and
                 -- notice them turning into a ghost (261212).
-                Leader.Tick(inst, self.leader, now)
+                Leader.Tick(inst, self.leader, now, reflexHolds)
                 -- Gear up once per new fight target.
                 local t = inst.components.combat ~= nil and inst.components.combat.target or nil
                 if t ~= nil and t ~= self.gearTarget then

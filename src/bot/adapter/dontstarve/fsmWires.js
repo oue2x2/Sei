@@ -27,7 +27,8 @@
 //   bodydied    -> onDeath       (P1) emitted by the RUNTIME, not the mod
 //   caughtup    -> onAttacked    attackerKind 'reflex', survivalKind 'caughtup'
 //                  (mod 0.3.4: the body was left far behind, a wormhole, a
-//                  boat, a ride, and reappeared near the player)
+//                  boat, a ride, and reappeared near the player; at most one
+//                  turn per CAUGHT_UP_TURN_GAP_MS)
 //   leaderghost -> onAttacked    attackerKind 'reflex', survivalKind 'hostghost'
 //                  / 'hostrevived' (mod 0.3.4: the player she follows died
 //                  and is a ghost, or came back)
@@ -49,17 +50,22 @@
 
 import { isDarknessHit, torchShortfall } from './darkness.js'
 
+/** Catch-ups closer together than this start no new brain turn (still counted). */
+export const CAUGHT_UP_TURN_GAP_MS = 3 * 60_000
+
 const ADDRESS_RE = (name) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}\\b`, 'i')
 
 /**
  * @param {import('node:events').EventEmitter} link  the runtime's event bus
  * @param {import('../../brain/types.js').AdapterHandlers} handlers
  * @param {{ botName: string, companions: () => string[], playerName?: string|null,
- *   hasCaps?: () => boolean, darkNeedsBrain?: () => boolean, state?: () => object }} opts
+ *   hasCaps?: () => boolean, darkNeedsBrain?: () => boolean, state?: () => object,
+ *   now?: () => number }} opts
  * @returns {() => void} dispose
  */
 export function wireLinkEvents(link, handlers, opts) {
   if (!link) throw new Error('wireLinkEvents: link required')
+  const now = typeof opts?.now === 'function' ? opts.now : Date.now
   if (!handlers) throw new Error('wireLinkEvents: handlers required')
   const botName = String(opts?.botName ?? 'Sei')
   const addressed = ADDRESS_RE(botName)
@@ -180,7 +186,13 @@ export function wireLinkEvents(link, handlers, opts) {
     })
   })
 
+  // One turn per stretch of catch-ups: on a beefalo ride or a run of
+  // wormholes they come every ~12 s, and each would start a turn.
+  let lastCaughtUpTurn = -Infinity
   const onCaughtUp = safe('onCaughtUp', (p) => {
+    const t = now()
+    if (t - lastCaughtUpTurn < CAUGHT_UP_TURN_GAP_MS) return
+    lastCaughtUpTurn = t
     handlers.onAttacked?.({
       attacker: null,
       attackerLabel: 'falling behind',

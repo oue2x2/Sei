@@ -10,7 +10,8 @@
 --              (VERY_FAR, a wormhole or teleport). Then the body reappears
 --              on walkable ground near the leader, out of their view when
 --              there is room (it walks the last stretch in by Follow). Only
---              while nothing else runs: no order, no fight, not asleep.
+--              while nothing else runs: no order, no fight, not asleep, not
+--              fleeing, no survival reflex (light, warmth, run away).
 --              Never onto a boat: while the leader is at sea the body waits
 --              where it is and catches up once they land.
 --   ghost      the leader died and is a ghost now, or came back: one event
@@ -42,9 +43,14 @@ local function landed(p)
     return TheWorld.Map:IsPassableAtPoint(x, 0, z, false, true)
 end
 
-local function busy(inst)
+local function busy(inst, reflex)
     local sei = inst.sei
     if sei.paused or sei.cmd ~= nil then return true end
+    if sei.flee ~= nil and GetTime() < sei.flee then return true end
+    -- A survival reflex holds the body (running from a fight on low health,
+    -- walking to a light, warming at a fire): a teleport would undo it and
+    -- the reflex would walk back, every cooldown (review 261212).
+    if reflex ~= nil and reflex(inst) then return true end
     if inst.components.health ~= nil and inst.components.health:IsDead() then return true end
     local c = inst.components.combat
     if c ~= nil and c.target ~= nil then return true end
@@ -77,8 +83,8 @@ local function moveTo(inst, spot)
     if inst.sg ~= nil and not inst.sg:HasStateTag("idle") then inst.sg:GoToState("idle") end
 end
 
-local function catchUp(inst, st, leader, now)
-    if busy(inst) or not landed(leader) then
+local function catchUp(inst, st, leader, now, reflex)
+    if busy(inst, reflex) or not landed(leader) then
         st.farSince, st.best = nil, nil
         return
     end
@@ -120,8 +126,9 @@ local function watchGhost(st, leader)
     Events.Post("leaderghost", { player = leader.name or "", userid = leader.userid or "", ghost = ghost })
 end
 
---- One brain tick. `st` is the brain's own table (kept across ticks).
-function Leader.Tick(inst, st, now)
+--- One brain tick. `st` is the brain's own table (kept across ticks);
+--- `reflex(inst)` says a survival reflex is holding the body.
+function Leader.Tick(inst, st, now, reflex)
     local sei = inst.sei
     local leader = sei ~= nil and sei.follow or nil
     if leader == nil or not leader:IsValid() or leader == inst then
@@ -129,7 +136,7 @@ function Leader.Tick(inst, st, now)
         return
     end
     watchGhost(st, leader)
-    catchUp(inst, st, leader, now)
+    catchUp(inst, st, leader, now, reflex)
 end
 
 return Leader
