@@ -51,7 +51,7 @@ Status, Global Positions and Show Me: no errors, same results.
 `DST_SWEEP_WORK` (default `~/.cache/sei-dst-sweep`) holds the cluster root
 and the default output. Each shard runs in its own `systemd-run --user
 --scope -p MemoryMax=3G` scope (a shard uses 1 to 1.5 GB). A full run takes
-about 20 to 25 minutes; boot is about 35 s. Ctrl-C kills both shards.
+about 15 minutes (28 scenarios, 842 s on 261212); boot is about 35 s. Ctrl-C kills both shards.
 
 Output in `<out>/`: `results.md` (the table), `results.json`,
 `master.log` / `caves.log` (full server logs). A scenario passes when its
