@@ -138,9 +138,13 @@ function Companion.OnPlayerMigrating(data)
         from = TheShard ~= nil and tostring(TheShard:GetShardId()) or "",
     }
     print("[sei] " .. tostring(move.name) .. " is leaving for shard " .. move.worldid .. ", the body follows")
-    -- Next tick: this runs inside the migrator's event push.
+    -- Next tick: this runs inside the migrator's event push. A body that
+    -- died in between stays a death (the respawn finds the host), and its
+    -- things stay at the corpse.
     TheWorld:DoTaskInTime(0, function()
-        if Companion.inst == inst then Companion.Despawn("followed host", { migrate = move }) end
+        if Companion.inst ~= inst or not inst:IsValid() then return end
+        if inst.components.health ~= nil and inst.components.health:IsDead() then return end
+        Companion.Despawn("followed host", { migrate = move })
     end)
 end
 
@@ -172,16 +176,24 @@ function Companion.Despawn(reason, opts)
     if inst.components.locomotor ~= nil then pcall(function() inst.components.locomotor:Stop() end) end
     if inst.components.combat ~= nil then pcall(function() inst.components.combat:SetTarget(nil) end) end
     local gone = { reason = tostring(reason or "") }
-    if opts ~= nil and opts.migrate ~= nil then
+    local dead = inst.components.health ~= nil and inst.components.health:IsDead()
+    if opts ~= nil and opts.migrate ~= nil and not dead then
         gone.migrate = opts.migrate
         step("Carry.Pack", function()
-            local recs, items = Carry.Pack(inst)
+            -- Like a player's migration (player_common), irreplaceable
+            -- things (Eye Bone, Glommer's Flower, ...) stay on this shard.
+            if inst.components.inventory ~= nil then
+                inst.components.inventory:DropEverythingWithTag("irreplaceable")
+            end
+            local recs, items, idx = Carry.Pack(inst)
             if recs == nil then
                 print("[sei] carry: dropping instead (" .. tostring(items) .. ")")
                 return
             end
+            -- Stashed, not deleted: the new body's confirm removes them, no
+            -- confirm drops them here (carry.lua).
+            Carry.Stash(inst, recs, items, idx)
             gone.carry = recs
-            Carry.Remove(inst, items)
         end)
     end
     if inst.components.inventory ~= nil then

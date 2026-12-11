@@ -282,10 +282,21 @@ local function guardShutdownSave()
         if isshutdown then
             local ok, err = pcall(function() require("sei/companion").Despawn("world shutdown") end)
             if not ok then log("shutdown despawn failed: " .. tostring(err)) end
+            -- Things stashed for a follow that has not confirmed yet go on
+            -- the ground so the save keeps them.
+            pcall(function() require("sei/carry").DropAll() end)
         end
         return save(self, cb, isshutdown, ...)
     end
 end
+
+-- ── follow confirm between shards (261212) ──────────────────────────────────
+-- The new body, after unpacking what it carried, tells the shard it came
+-- from which records arrived (sei/carry.lua): that shard removes those
+-- stashed items and drops the rest.
+AddShardModRPCHandler("sei", "carried", function(_, key, okList)
+    pcall(function() require("sei/carry").Confirm(key, okList) end)
+end)
 
 AddSimPostInit(function()
     local TheWorld = GLOBAL.TheWorld
