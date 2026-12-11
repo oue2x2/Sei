@@ -90,6 +90,7 @@ export function companionMovements(bot, opts = {}) {
   m.digCost = 8
   m.maxDropDown = 4
   protectBuiltBlocks(bot, m)
+  if (!opts.portals) avoidPortals(bot, m)
   if (opts.canDig === false) m.canDig = false
   // (mineflayer-pathfinder spells the field `scafoldingBlocks`.)
   const items = bot?.registry?.itemsByName
@@ -108,6 +109,23 @@ export function companionMovements(bot, opts = {}) {
     m.scafoldingBlocks = m.scafoldingBlocks.filter((id) => !keep.has(items[id]?.name))
   }
   return m
+}
+
+/**
+ * 261212 (MC sweep): portal blocks have no collision box, so the pathfinder
+ * planned walks straight across them. An end portal or end gateway moves
+ * whoever touches it at once, and a nether portal after a few seconds
+ * standing in it, so a walk past one could carry her into another dimension.
+ * Only the follow catch-up (walking after a player who used the portal)
+ * passes { portals: true }.
+ */
+export function avoidPortals(bot, m) {
+  const blocks = bot?.registry?.blocksByName
+  if (!blocks || !m?.blocksToAvoid?.add) return
+  for (const name of ['nether_portal', 'end_portal', 'end_gateway']) {
+    const id = blocks[name]?.id
+    if (id != null) m.blocksToAvoid.add(id)
+  }
 }
 
 /**
