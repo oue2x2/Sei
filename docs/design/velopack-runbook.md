@@ -118,6 +118,12 @@ Follow the normal release steps in the workspace CLAUDE.md (bump, tag, watch
    kept for the next try, which hashes and signature-checks it again before
    Setup starts; a `rejected` check or a Setup that exited with an error
    deletes it.
+   ConstrainedLanguage hosts (AppLocker / WDAC) get a real verdict since
+   261211: the script avoids everything CLM refuses (.NET calls,
+   `[pscustomobject]`, Add-Type) and opens packages with Windows'
+   `System32\tar.exe` there (one entry per folder; a missing tar, an entry
+   listed twice or an odd name is `script_error`, i.e. fail closed). Before
+   that every CLM check ended `exit_1`.
    Proposal, not built: if `sig_class` shows mostly `timeout` / `exit_1` /
    `script_error` with `ConstrainedLanguage`, replace the PowerShell call with
    a small signed native helper that calls WinVerifyTrust and
@@ -333,7 +339,8 @@ that touch the updater code (and on dispatch):
 - **authenticode**: the client's signature check against signed, unsigned,
   tampered, someone-else-signed and decoy files and packages, in a folder and
   TEMP with Chinese characters, plus the real CI package as built and
-  re-signed (`scripts/velopack-ci/authenticode.ps1`).
+  re-signed, all again under ConstrainedLanguage (`__PSLockdownPolicy=4`)
+  (`scripts/velopack-ci/authenticode.ps1`).
 
 - **e2e-signed** (dispatch only, 261126): the beta path on REAL signed
   releases with the real publisher check, nothing built:
