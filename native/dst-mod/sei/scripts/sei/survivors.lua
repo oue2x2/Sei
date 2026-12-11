@@ -53,6 +53,16 @@ Survivors.TABLE = {
 
 Survivors.DEFAULT = "wilson"
 
+-- Sei's survivor id -> the game's prefab name, where they differ. Wigfrid's
+-- prefab is "wathgrithr": SpawnPrefab("wigfrid") returns nil, so every
+-- Wigfrid summon failed (found by the headless sweep, 261212). The Sei id
+-- stays the key everywhere else (inst.sei.prefab, this table, stored picks).
+Survivors.GAME_PREFAB = { wigfrid = "wathgrithr" }
+
+function Survivors.GamePrefab(prefab)
+    return Survivors.GAME_PREFAB[prefab] or prefab
+end
+
 function Survivors.Get(prefab)
     return Survivors.TABLE[prefab] or Survivors.TABLE[Survivors.DEFAULT]
 end

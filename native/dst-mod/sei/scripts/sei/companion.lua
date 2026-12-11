@@ -46,8 +46,8 @@ function Companion.Summon(offer)
     end
     local prefab = Survivors.IsEligible(offer.prefab) and offer.prefab or Survivors.DEFAULT
     local near = Util.FindPlayer(offer.nearUserid)
-    local inst = SpawnPrefab(prefab)
-    if inst == nil then return nil, "SpawnPrefab(" .. prefab .. ") returned nil" end
+    local inst = SpawnPrefab(Survivors.GamePrefab(prefab))
+    if inst == nil then return nil, "SpawnPrefab(" .. Survivors.GamePrefab(prefab) .. ") returned nil" end
     local x, y, z = spawnPoint(near)
     inst.Transform:SetPosition(x, y, z)
     inst.name = tostring(offer.name or "Sei")
