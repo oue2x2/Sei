@@ -105,7 +105,7 @@ export const ACTION_DESCRIPTIONS = {
   take: 'Take `count` of `item` out of a chest (`container` handle).',
   sleep: 'Sleep in a tent or bedroll (`target`), or the nearest one. Restores sanity and health, costs hunger; only at night.',
   drop: 'Drop an `item` from your inventory on the ground (for the player to pick up).',
-  give: 'Hand `count` (default 1) of `item` from your inventory or your hands to the player, or to `player` by exact name. It goes straight into their inventory; what does not fit drops at their feet. Walks to them first. A player who is a ghost can only take a telltale heart, and it brings them back to life.',
+  give: 'Hand `count` (default 1) of `item` from your inventory or your hands to the player, or to `player` by exact name. It goes straight into their inventory; what does not fit drops at their feet. Walks to them first.',
 }
 
 /** Mod 0.3.0+ descriptions that differ: the body equips the right tool itself. */
@@ -115,12 +115,17 @@ export const ACTION_DESCRIPTIONS_CAPS = {
   mine: 'Mine a boulder or rock (`target`) until it breaks. It needs a pickaxe in your inventory, which your body equips for you.',
 }
 
+/** Helper 0.3.4+ (modVersion.js GHOST_REVIVE_MIN_MOD): give revives a ghost. */
+export const GIVE_GHOST_NOTE = ' A player who is a ghost can only take a telltale heart, and it brings them back to life.'
+
 /**
  * @param {string} name
  * @param {boolean} [hasCaps]  does the connected helper run mod 0.3.0+?
+ * @param {boolean} [ghostRevive]  does it run 0.3.4+ (a give revives a ghost)?
  */
-export function describeAction(name, hasCaps = false) {
-  return (hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? ''
+export function describeAction(name, hasCaps = false, ghostRevive = false) {
+  const text = (hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? ''
+  return name === 'give' && text && ghostRevive ? text + GIVE_GHOST_NOTE : text
 }
 
 export const IDLE_TICK_TEXT = `\n\nIDLE TICK. {quiet} with no new events. Act according to your PROACTIVENESS rule in the system prompt, and lean toward involving the player rather than soloing. Survival chores are always fair game: gather twigs and grass, keep the fire fed, cook before dusk, make sure you have an axe and a pickaxe, eat when hungry. Watch the phase line: at dusk, make the fire the priority; at night, stay in the light. A quiet tick is also the natural opening for one real question about the PLAYER, or a follow-up to something they told you earlier; that counts as a full, correct use of this tick. Do not narrate the snapshot or your inventory. If your last line was a question the player has not answered, do not restate it. If you are already where you meant to be, do not re-issue goTo. If you have been moving toward a place and your position has not changed since the last tick, the path is not working: {stuck}. On a quiet tick with nothing real to add, not calling say() is fine.`

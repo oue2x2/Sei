@@ -69,6 +69,10 @@ describe('DST prompts', () => {
     expect(describeAction('chop', true)).toMatch(/needs an axe in your inventory, which your body equips for you; without one the chop fails/)
     expect(describeAction('chop', true)).toMatch(/keeps the torch in hand/)
     expect(describeAction('give', true)).toMatch(/by exact name/)
+    // 261212 review: the ghost note only for a helper that can revive (0.3.4+).
+    expect(describeAction('give', true)).not.toMatch(/telltale heart/)
+    expect(describeAction('give', true, true)).toMatch(/ghost can only take a telltale heart/)
+    expect(describeAction('chop', true, true)).not.toMatch(/telltale/)
     expect(describeAction('goTo', true)).toBe(ACTION_DESCRIPTIONS.goTo)
   })
 
