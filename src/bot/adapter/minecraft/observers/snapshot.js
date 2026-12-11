@@ -193,6 +193,42 @@ function agoText(ms) {
  * @param {{x:number,y:number,z:number}|null} [selfPos]  her position, for the distance to their things
  * @param {number} [nowMs]
  */
+// 261212 (MC sweep): the player got into bed and the night did not pass.
+// In most worlds the night only skips when every player is in bed, the
+// companion included (playersSleepingPercentage defaults to 100), and the
+// snapshot never said the player was in bed, so she could not know to sleep.
+const POSE_SLEEPING = 2
+/** The entity lies in a bed (its pose metadata is SLEEPING). */
+export function isEntitySleeping(bot, ent) {
+  if (!ent?.metadata) return false
+  let idx = 6
+  try {
+    const keys = bot?.registry?.entitiesByName?.player?.metadataKeys
+    const i = Array.isArray(keys) ? keys.indexOf('pose') : -1
+    if (i >= 0) idx = i
+  } catch { /* keep 6 */ }
+  return ent.metadata[idx] === POSE_SLEEPING
+}
+
+/** Owner-line clause for a player in bed, with the nearest free bed if one is in sight. */
+export function ownerInBedClause(bot) {
+  let bed = null
+  try {
+    if (!bot.isSleeping && typeof bot.findBlocks === 'function') {
+      const ids = Object.values(bot.registry?.blocksByName ?? {}).filter((b) => b?.name?.endsWith('_bed')).map((b) => b.id)
+      // Their own bed is the nearest one and it is taken: skip occupied beds.
+      const spots = ids.length ? bot.findBlocks({ matching: ids, maxDistance: 24, count: 8 }) : []
+      for (const p of spots ?? []) {
+        const b = bot.blockAt?.(p)
+        if (b && b.getProperties?.()?.occupied !== true) { bed = b; break }
+      }
+    }
+  } catch { bed = null }
+  if (bot.isSleeping) return '. They are in bed, and so are you'
+  const where = bed?.position ? ` (the nearest bed is a ${bed.name} @${bed.position.x},${bed.position.y},${bed.position.z}; sleep() walks there)` : ''
+  return `. They are in bed to skip the night. In most worlds the night only passes when every player is in bed, you included, so get in a bed too unless they asked you to do something else${where}`
+}
+
 export function ownerStateClause(hp, death, ownerEnt, selfPos = null, nowMs = Date.now()) {
   const age = death && Number.isFinite(death.at) ? nowMs - death.at : NaN
   const recent = age >= 0 && age <= OWNER_DEATH_NOTE_MS ? death : null
@@ -649,7 +685,9 @@ export function composeSnapshot(bot, opts = {}) {
       const liveName = owner?.username && owner.username !== pinUsername ? ` (in-game ${owner.username})` : ''
       let hpClause = ''
       try { hpClause = ownerStateClause(ownerHealth(bot.registry, ownerEnt), bot._seiOwnerDeath, ownerEnt, me.position) } catch { /* leave it out */ }
-      lines.push(`owner ${pinUsername}${liveName}: @${ox},${oy},${oz}${dist != null ? ` (${dist} blocks away)` : ''}${hpClause}`)
+      let bedClause = ''
+      try { bedClause = isEntitySleeping(bot, ownerEnt) ? ownerInBedClause(bot) : '' } catch { bedClause = '' }
+      lines.push(`owner ${pinUsername}${liveName}: @${ox},${oy},${oz}${dist != null ? ` (${dist} blocks away)` : ''}${hpClause}${bedClause}`)
       if (/\bdied\b/.test(hpClause)) markOwnerDeathShown(bot)
       // Who the hostiles are on (260731). Only worth printing when the two of
       // us are close enough for it to be ONE fight — see AGGRO_PAIR_RANGE. Not
