@@ -717,7 +717,10 @@ export async function createRuntime(config, hooks) {
     if (_stopped || (_deathState !== 'respawning' && _deathState !== 'migrating')) return
     const moving = _deathState === 'migrating'
     logger.info(`[sei] DST ${moving ? 'follow to the other shard' : 'respawn'} abandoned: ${why}`)
-    if (moving && _awaitingSpawn?.carried) logger.info(`[sei] DST ${_awaitingSpawn.carried} carried items are lost with the move`)
+    if (moving && _awaitingSpawn?.carried) logger.info(`[sei] DST ${_awaitingSpawn.carried} carried items stay on the shard she left (the helper drops them where she stood)`)
+    // The offer may still be queued in main's watcher (strict, 120 s): a
+    // host arriving later would get a body no brain drives.
+    try { postPortMessage?.({ type: 'dst-offer-cancel' }) } catch {}
     _awaitingSpawn = null
     _respawnPending = false
     void dropBrain().then(() => {

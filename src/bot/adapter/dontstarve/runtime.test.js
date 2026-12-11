@@ -334,6 +334,8 @@ describe('createRuntime + fake mod', () => {
     await mod.stop()
     await waitFor(() => h.onError.mock.calls.length === 1)
     expect(h.onError.mock.calls[0][0]).toMatchObject({ error: 'GAME_WORLD_NOT_OPEN', endReason: 'world_closed' })
+    // The strict offer still queued in main must not spawn a body later.
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-offer-cancel' })
   })
 
   it('a plain despawn by the world still ends the session', async () => {
