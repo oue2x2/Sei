@@ -47,6 +47,7 @@ local TAG_FLAGS = {
     { "_combat", "combat" },
     { "player", "player" },
     { "sei_companion", "companion" },
+    { "playerghost", "ghost" },
     { "tent", "sleep" },
     { "bedroll", "sleep" },
     { "BURNABLE_fuel", "fuel" },

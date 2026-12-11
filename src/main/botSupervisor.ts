@@ -40,7 +40,7 @@ import { effectiveMcUsername, type Character } from '../shared/characterSchema';
 import type { CreditWallContext } from './creditWall';
 import { isGameId, type GameId } from '../shared/gameIpc';
 import { getGameModule, type GameModule, type GameJoinContext } from './games';
-import type { DstGameModule, DstOfferResult } from './games/dontstarve';
+import { handleDstPortMessage, type DstOfferModule } from './games/dontstarve/listenGlue';
 import { companionLanguageFor } from './companionLanguage';
 import { buildLlmInitSection, type LlmInitSection } from './llmInitSection';
 import { botProxySnapshot, SYSTEM_PROXY_ENV } from './systemProxy';
@@ -132,9 +132,6 @@ function summonCancelledError(): Error {
 }
 
 /** Per-attempt cancel handle, owned by summon() and armed by _summon. */
-/** The slice of the DST module the port handlers use (261104). */
-type DstOfferModule = Pick<DstGameModule, 'setSummonOffer'>;
-
 interface SummonControl {
   cancelled: boolean;
   /** Set once the child is forked: kill it and reject the summon now. */
@@ -1766,37 +1763,14 @@ export function createBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
       // listener is up; hand {port, token} to the DST module so its watcher
       // can offer the summon to the mod on the next heartbeat. Not a
       // BotStatus event — return before lifecycleToStatus.
-      if ((data as { type?: string }).type === 'dst-listen') {
-        const replyRespawn = (r: DstOfferResult): void => {
-          try { port1.postMessage({ type: 'dst-respawn-offer', ...r }); } catch { /* port gone: the bot's own deadline ends it */ }
-        };
-        void (async () => {
-          let respawn = false;
-          try {
-            const { DstListenMessageSchema } = await import('../shared/dstIpc');
-            const msg = DstListenMessageSchema.parse(data);
-            respawn = msg.respawn === true;
-            const mod = getGameModule('dontstarve') as DstOfferModule | null;
-            const res = await mod?.setSummonOffer?.(characterId, {
-              port: msg.port,
-              token: msg.token,
-              respawn: msg.respawn,
-              nearUserid: msg.nearUserid,
-            });
-            // 261104: a respawn waits on this answer (no host = the session
-            // ends as DST_BODY_DIED instead of a body at the portal).
-            if (respawn) replyRespawn(res ?? { ok: false, reason: 'no_world' });
-          } catch (err) {
-            logger.warn(`dst-listen handoff failed for ${characterId}: ${(err as Error).message}`);
-            if (respawn) replyRespawn({ ok: false, reason: 'no_world' });
-          }
-        })();
-        return;
-      }
-      // 261104: the bot stopped while a respawn offer was still queued.
-      if ((data as { type?: string }).type === 'dst-offer-cancel') {
-        const mod = getGameModule('dontstarve') as DstOfferModule | null;
-        void mod?.setSummonOffer?.(characterId, null)?.catch(() => undefined);
+      if ((data as { type?: string }).type === 'dst-listen' || (data as { type?: string }).type === 'dst-offer-cancel') {
+        void handleDstPortMessage({
+          module: getGameModule('dontstarve') as DstOfferModule | null,
+          characterId,
+          data,
+          reply: (r) => port1.postMessage(r),
+          warn: (m) => logger.warn(m),
+        });
         return;
       }
       // 261104: DST deaths and respawns, for bot_session_ended. Not a status.

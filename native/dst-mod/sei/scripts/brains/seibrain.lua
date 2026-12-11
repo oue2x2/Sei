@@ -20,7 +20,9 @@
 --               Commands.Tick)
 --   6. command  DoAction over Commands.NextAction (chop/mine/pick/eat/build/
 --               gather/container/light fire/give), re-issued until done
---   7. follow   trail the leader (Follow) when nothing else is running
+--   7. follow   trail the leader (Follow) when nothing else is running;
+--               sei/leader.lua puts the body back near a leader it cannot
+--               walk to (wormhole, boat, a ride) from the tick
 --   8. stand    still. The brain decides; the body does not wander.
 --
 -- Reflexes here never wait on the LLM (plan decision 4). What they did is
@@ -36,6 +38,7 @@ require("behaviours/standstill")
 
 local Commands = require("sei/commands")
 local Events = require("sei/events")
+local Leader = require("sei/leader")
 local Reflexes = require("sei/reflexes")
 local Survivors = require("sei/survivors")
 local Util = require("sei/util")
@@ -279,6 +282,16 @@ local function attacking(inst)
     return false
 end
 
+-- A survival reflex is holding the body where it is: running from a fight,
+-- walking to (or standing in) a light it found, warming at a fire. The
+-- leader catch-up waits for it (sei/leader.lua).
+local function reflexHolds(inst)
+    if shouldRunAway(inst) or fleeing(inst) then return true end
+    if needsLight(inst) and seekLightTarget(inst) ~= nil then return true end
+    if inst.IsFreezing ~= nil and inst:IsFreezing() and warmFireTarget(inst) ~= nil then return true end
+    return false
+end
+
 local function actionSlot(inst)
     return inst.sei ~= nil and not inst.sei.paused and Commands.IsActionSlot(inst.sei.cmd)
 end
@@ -313,6 +326,7 @@ function SeiBrain:OnStart()
     self.lastDefendReport = 0
     self.lastDefendThreat = nil
     self.gearTarget = nil
+    self.leader = {}
     if self.tickTask ~= nil then self.tickTask:Cancel() end
     self.tickTask = inst:DoPeriodicTask(TICK_S, function()
         Util.Guard("brain.tick", function()
@@ -336,6 +350,9 @@ function SeiBrain:OnStart()
             if inst.sei ~= nil and not inst.sei.paused then
                 Reflexes.StowDayTorch(inst)
                 self:Defend(now)
+                -- Keep up with the leader (wormholes, boats, rides) and
+                -- notice them turning into a ghost (261212).
+                Leader.Tick(inst, self.leader, now, reflexHolds)
                 -- Gear up once per new fight target.
                 local t = inst.components.combat ~= nil and inst.components.combat.target or nil
                 if t ~= nil and t ~= self.gearTarget then

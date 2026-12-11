@@ -58,6 +58,15 @@ describe('DST snapshot composer', () => {
     expect(text).toContain('recent_events: health -30')
   })
 
+  it('261212: a player who is a ghost is marked as one', () => {
+    const { st, mod } = fixtureState()
+    const composer = createSnapshotComposer({ state: st, handles: createHandleRegistry(), dst: { prefab: 'wilson' } })
+    const f = mod.frame(true)
+    f.ents = f.ents.map((e) => (e.n === 'Steve' ? { ...e, f: [...e.f, 'ghost'] } : e))
+    st.apply(f)
+    expect(composer.next({})).toMatch(/Steve [^\n]*a GHOST, needs reviving/)
+  })
+
   it('says so when no observation has arrived', () => {
     const st = createObservationState()
     const composer = createSnapshotComposer({ state: st, handles: createHandleRegistry(), dst: {} })

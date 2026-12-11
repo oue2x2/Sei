@@ -1,11 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { wireLinkEvents } from './fsmWires.js'
+import { wireLinkEvents, CAUGHT_UP_TURN_GAP_MS } from './fsmWires.js'
 
-function setup({ hasCaps = false, darkNeedsBrain, state } = {}) {
+function setup({ hasCaps = false, darkNeedsBrain, state, now } = {}) {
   const link = new EventEmitter()
   const handlers = { onAttacked: vi.fn(), onIdleNudge: vi.fn(), onChat: vi.fn() }
-  const dispose = wireLinkEvents(link, handlers, { botName: 'Sui', companions: () => [], hasCaps: () => hasCaps, darkNeedsBrain, state: state ? () => state : undefined })
+  const dispose = wireLinkEvents(link, handlers, { botName: 'Sui', companions: () => [], hasCaps: () => hasCaps, darkNeedsBrain, state: state ? () => state : undefined, now })
   return { link, handlers, dispose }
 }
 
@@ -40,10 +40,36 @@ describe('DST fsm wires: survival routing', () => {
     expect(calls[2]).toMatchObject({ attackerLabel: 'spider', player: 'Steve' })
   })
 
+  it('261212: catching up and the leader turning ghost wake the brain (any helper caps)', () => {
+    const { link, handlers } = setup({ hasCaps: true })
+    link.emit('caughtup', { player: 'Steve', dist: 80, why: 'far' })
+    link.emit('leaderghost', { player: 'Steve', ghost: true })
+    link.emit('leaderghost', { player: 'Steve', ghost: false })
+    expect(handlers.onAttacked.mock.calls.map((c) => [c[0].attackerKind, c[0].survivalKind, c[0].player])).toEqual([
+      ['reflex', 'caughtup', 'Steve'], ['reflex', 'hostghost', 'Steve'], ['reflex', 'hostrevived', 'Steve'],
+    ])
+  })
+
+  it('261212 review: catch-ups in a row (a beefalo ride) start one turn, the next only after the gap', () => {
+    let t = 1_000_000
+    const { link, handlers } = setup({ hasCaps: true, now: () => t })
+    link.emit('caughtup', { player: 'Steve', dist: 80, why: 'far' })
+    t += 12_000
+    link.emit('caughtup', { player: 'Steve', dist: 70, why: 'far' })
+    t += 12_000
+    link.emit('caughtup', { player: 'Steve', dist: 60, why: 'stuck' })
+    expect(handlers.onAttacked).toHaveBeenCalledTimes(1)
+    t += CAUGHT_UP_TURN_GAP_MS
+    link.emit('caughtup', { player: 'Steve', dist: 90, why: 'far' })
+    expect(handlers.onAttacked).toHaveBeenCalledTimes(2)
+  })
+
   it('dispose unhooks everything', () => {
     const { link, handlers, dispose } = setup({ hasCaps: true })
     dispose()
     link.emit('survival', { what: 'retreat' })
+    link.emit('caughtup', { player: 'Steve' })
+    link.emit('leaderghost', { player: 'Steve', ghost: true })
     expect(handlers.onAttacked).not.toHaveBeenCalled()
   })
 })

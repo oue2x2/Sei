@@ -114,7 +114,9 @@ local function helloBody()
     local ws = TheWorld and TheWorld.state or {}
     local players = {}
     for _, p in ipairs(GLOBAL.AllPlayers or {}) do
-        if p:IsValid() and not p:HasTag("sei_companion") then
+        -- A player fading out at the stairs (playerspawner's _despawning,
+        -- 13 frames) is leaving: listing them sent a follow back here.
+        if p:IsValid() and not p:HasTag("sei_companion") and not p._despawning then
             players[#players + 1] = { userid = p.userid or "", name = p.name or "", prefab = p.prefab }
         end
     end
@@ -228,6 +230,74 @@ local function heartbeat()
     end
 end
 
+-- ── the world's player-despawn events (261212) ─────────────────────────────
+-- Stairs, sinkholes, a cave warp, c_despawn and the portal all push one of
+-- these on TheWorld for a "player"-tagged entity, and playerspawner's
+-- handler then calls player.components.playercontroller:Enable(false). The
+-- companion has no playercontroller (Klei adds it in OnSetOwner), so the
+-- server crashed if SHE was the one (the headless sweep's self-migrate case). Her
+-- own ones are swallowed here and handled as a plain despawn (or ignored,
+-- for a migration: she stays where she is). The host's migration is the
+-- cue for her to follow them to the other shard.
+local DESPAWN_EVENTS = {
+    ms_playerdespawn = true,
+    ms_playerdespawnanddelete = true,
+    ms_playerdespawnandmigrate = true,
+}
+local function guardPlayerDespawnEvents(world)
+    local push = world.PushEvent
+    world.PushEvent = function(self, event, data, ...)
+        if DESPAWN_EVENTS[event] then
+            local who = type(data) == "table" and data.player or data
+            local isBody = type(who) == "table" and who.HasTag ~= nil and who:HasTag("sei_companion")
+            if isBody then
+                log("ignoring " .. tostring(event) .. " for the companion")
+                if event ~= "ms_playerdespawnandmigrate" then
+                    pcall(function() require("sei/companion").Despawn("removed by the world") end)
+                end
+                return
+            end
+            if event == "ms_playerdespawnandmigrate" then
+                pcall(function() require("sei/companion").OnPlayerMigrating(data) end)
+            end
+        end
+        return push(self, event, data, ...)
+    end
+end
+
+-- ── the world closing with her out (261212) ────────────────────────────────
+-- The body is never saved (persists=false), and the save skips everything
+-- parented to it, so what she carried vanished whenever the host quit (the
+-- 0.3.3 listener waited for an "ms_shutdown" event the game never pushes).
+-- The shutdown save (Save and Quit, c_shutdown, the server stopping) calls
+-- ShardGameIndex:SaveCurrent(cb, true) after despawning the players: despawn
+-- her right before it, so her things are saved on the ground where she
+-- stood. An ordinary autosave leaves her alone.
+local function guardShutdownSave()
+    local idx = GLOBAL.ShardGameIndex
+    if idx == nil or idx.SaveCurrent == nil or idx._seiGuarded then return end
+    idx._seiGuarded = true
+    local save = idx.SaveCurrent
+    idx.SaveCurrent = function(self, cb, isshutdown, ...)
+        if isshutdown then
+            local ok, err = pcall(function() require("sei/companion").Despawn("world shutdown") end)
+            if not ok then log("shutdown despawn failed: " .. tostring(err)) end
+            -- Things stashed for a follow that has not confirmed yet go on
+            -- the ground so the save keeps them.
+            pcall(function() require("sei/carry").DropAll() end)
+        end
+        return save(self, cb, isshutdown, ...)
+    end
+end
+
+-- ── follow confirm between shards (261212) ──────────────────────────────────
+-- The new body, after unpacking what it carried, tells the shard it came
+-- from which records arrived (sei/carry.lua): that shard removes those
+-- stashed items and drops the rest.
+AddShardModRPCHandler("sei", "carried", function(_, key, okList)
+    pcall(function() require("sei/carry").Confirm(key, okList) end)
+end)
+
 AddSimPostInit(function()
     local TheWorld = GLOBAL.TheWorld
     if TheWorld == nil or not TheWorld.ismastersim then
@@ -243,11 +313,8 @@ AddSimPostInit(function()
     TheWorld:DoStaticPeriodicTask(HEARTBEAT_S, function()
         pcall(heartbeat)
     end, 1)
-    -- A world shutting down takes the body with it; drop it cleanly so the
-    -- inventory lands on the ground and the runtime hears despawned.
-    TheWorld:ListenForEvent("ms_shutdown", function()
-        pcall(function() require("sei/companion").Despawn("world shutdown") end)
-    end)
+    guardPlayerDespawnEvents(TheWorld)
+    guardShutdownSave()
 end)
 
 -- Keep the json global referenced so a stripped build cannot drop it before

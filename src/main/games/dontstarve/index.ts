@@ -31,6 +31,19 @@ import { launchDst } from './launch';
 /** The offer lives this long past the bot's report (the supervisor's summon
  *  watchdog is 30 s; a heartbeat lands every 2 s). */
 const OFFER_TTL_MS = 30_000;
+/**
+ * 261212: a body following its host to the other shard waits for the host
+ * to show up there. Loading the caves (or the surface) takes a real client
+ * 20-60 s; the bot runtime's own deadline (MIGRATE_SPAWN_WAIT_MS) is the
+ * same size and ends the session if the host never arrives.
+ */
+const MIGRATE_OFFER_TTL_MS = 120_000;
+/**
+ * 261212 review: for this long a follow is never handed to the shard the
+ * host left. It can still list them while they fade out at the stairs, and
+ * nobody loads the other shard and comes back that fast.
+ */
+const MIGRATE_AVOID_FROM_MS = 20_000;
 
 export interface DstModuleDeps {
   loadConfig(): Promise<UserConfig>;
@@ -55,7 +68,7 @@ export interface DstGameModule extends GameModule {
    */
   setSummonOffer(
     characterId: string,
-    listen: Pick<DstListenMessage, 'port' | 'token' | 'respawn' | 'nearUserid'> | null,
+    listen: Pick<DstListenMessage, 'port' | 'token' | 'respawn' | 'nearUserid' | 'migrate' | 'fromShard' | 'carry'> | null,
   ): Promise<DstOfferResult>;
   getInstallState(): Promise<DstInstallState>;
   /**
@@ -75,6 +88,11 @@ export interface DstOfferResult {
   reason?: 'no_world' | 'no_host';
   nearUserid?: string;
   nearName?: string;
+  /**
+   * 261212: queued for a host who is on no shard's list right now (between
+   * shards); the body appears when they arrive, which can take a minute.
+   */
+  waiting?: boolean;
 }
 
 /**
@@ -256,12 +274,33 @@ export function createDontStarveGameModule(overrides: Partial<DstModuleDeps> = {
         Promise.resolve(watcher.latestHeartbeat()),
       ]);
       let near = hb?.players[0] ?? null;
-      if (listen.respawn) {
+      let strict = false;
+      if (listen.migrate) {
+        // 261212: the host took stairs or a sinkhole and the body followed.
+        // The host is on no shard's list while their client loads the other
+        // shard, so the offer waits (strict) for them to appear there.
+        if (!hb) return { ok: false, reason: 'no_world' };
+        if (!listen.nearUserid) return { ok: false, reason: 'no_host' };
+        near = hb.players.find((p) => p.userid === listen.nearUserid) ?? { userid: listen.nearUserid, name: '' };
+        strict = true;
+      } else if (listen.respawn) {
         // A respawn never spawns at the portal with nobody there: no world
         // or no player means the session ends the way it did before.
         if (!hb) return { ok: false, reason: 'no_world' };
         near = pickRespawnHost(hb.players, listen.nearUserid);
+        if (!near && listen.nearUserid) {
+          // 261212: nobody is listed, but the host may be between shards
+          // (she died as they took the stairs): wait for them on the shard
+          // they arrive on. `waiting` tells the runtime to allow the longer
+          // migration deadline; a host who quit never arrives and it ends.
+          near = { userid: listen.nearUserid, name: '' };
+          strict = true;
+        }
         if (!near) return { ok: false, reason: 'no_host' };
+        // Only ever beside that player: if they take the stairs before the
+        // offer is handed out, it follows them instead of putting the body
+        // at the portal of the shard they left.
+        strict = true;
       }
       const stored = cfg?.dst_survivor?.[characterId]?.prefab;
       const prefab = isDstSurvivorPrefab(stored) ? stored : DST_DEFAULT_SURVIVOR;
@@ -272,11 +311,17 @@ export function createDontStarveGameModule(overrides: Partial<DstModuleDeps> = {
         prefab,
         nearUserid: near?.userid ?? '',
         announce: true,
-        expiresAt: Date.now() + OFFER_TTL_MS,
+        shardFollow: true,
+        ...(strict ? { strict: true } : {}),
+        ...(listen.carry?.length ? { carry: listen.carry } : {}),
+        ...(listen.migrate && listen.fromShard ? { avoidShard: listen.fromShard, avoidUntil: Date.now() + MIGRATE_AVOID_FROM_MS } : {}),
+        expiresAt: Date.now() + (strict ? MIGRATE_OFFER_TTL_MS : OFFER_TTL_MS),
       };
       watcher.setSummonOffer(characterId, offer);
-      log(`${listen.respawn ? 'respawn' : 'summon'} offer queued for ${offer.name} (${prefab}) -> bot port ${listen.port}`);
-      return { ok: true, nearUserid: near?.userid ?? '', nearName: near?.name ?? '' };
+      const what = listen.migrate ? 'follow-across-shards' : listen.respawn ? 'respawn' : 'summon';
+      log(`${what} offer queued for ${offer.name} (${prefab}) -> bot port ${listen.port}${strict ? ', waits for the host on their shard' : ''}${offer.carry ? `, carrying ${offer.carry.length} items` : ''}`);
+      const listed = !!near && !!hb?.players.some((p) => p.userid === near?.userid);
+      return { ok: true, nearUserid: near?.userid ?? '', nearName: near?.name ?? '', ...(strict && !listed ? { waiting: true } : {}) };
     },
     getInstallState: () => refreshInstall(),
     async runInstall(onProgress, opts = {}) {

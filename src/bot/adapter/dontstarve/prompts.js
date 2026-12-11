@@ -115,12 +115,17 @@ export const ACTION_DESCRIPTIONS_CAPS = {
   mine: 'Mine a boulder or rock (`target`) until it breaks. It needs a pickaxe in your inventory, which your body equips for you.',
 }
 
+/** Helper 0.3.4+ (modVersion.js GHOST_REVIVE_MIN_MOD): give revives a ghost. */
+export const GIVE_GHOST_NOTE = ' A player who is a ghost can only take a telltale heart, and it brings them back to life.'
+
 /**
  * @param {string} name
  * @param {boolean} [hasCaps]  does the connected helper run mod 0.3.0+?
+ * @param {boolean} [ghostRevive]  does it run 0.3.4+ (a give revives a ghost)?
  */
-export function describeAction(name, hasCaps = false) {
-  return (hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? ''
+export function describeAction(name, hasCaps = false, ghostRevive = false) {
+  const text = (hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? ''
+  return name === 'give' && text && ghostRevive ? text + GIVE_GHOST_NOTE : text
 }
 
 export const IDLE_TICK_TEXT = `\n\nIDLE TICK. {quiet} with no new events. Act according to your PROACTIVENESS rule in the system prompt, and lean toward involving the player rather than soloing. Survival chores are always fair game: gather twigs and grass, keep the fire fed, cook before dusk, make sure you have an axe and a pickaxe, eat when hungry. Watch the phase line: at dusk, make the fire the priority; at night, stay in the light. A quiet tick is also the natural opening for one real question about the PLAYER, or a follow-up to something they told you earlier; that counts as a full, correct use of this tick. Do not narrate the snapshot or your inventory. If your last line was a question the player has not answered, do not restate it. If you are already where you meant to be, do not re-issue goTo. If you have been moving toward a place and your position has not changed since the last tick, the path is not working: {stuck}. On a quiet tick with nothing real to add, not calling say() is fine.`
@@ -180,6 +185,18 @@ export function darkHitNeed(need, caps) {
 }
 
 export const ENTER_DARK_ADDENDUM = 'You just stepped into darkness ({phase}). If you have no torch lit, that is deadly in seconds: lightFire(), craft(torch) + equip(torch), or goTo a fire, this turn.'
+/**
+ * 261212: she followed the host through stairs or a sinkhole (runtime
+ * `bodymoved`). Not a death and not an emergency: one natural line.
+ */
+export const MOVED_ADDENDUM = 'You just followed {player} {where}, and you are standing next to them again.{items}{dark} Say one short line to {player} about it in your own voice, the way you would really react, then carry on with what you two were doing.'
+export const MOVED_DARK = ' It is dark down here, so stay close to a light.'
+// 261212 (mod 0.3.4, sei/leader.lua): she fell far behind (a wormhole, a
+// boat, a ride) and her body found its way back to the player.
+export const CAUGHT_UP_ADDENDUM = 'You fell far behind {player} and just caught up with them again; they are close by now. If it fits, say one short line to {player} about it in your own voice, then carry on with what you two were doing.'
+export const HOST_GHOST_ADDENDUM = '{player} just died and is a ghost now. A ghost comes back to life when someone gives it a telltale heart (you can craft one from grass and a spider gland, it costs you some health), or at a touch stone, a meat effigy or with a life giving amulet. Say one short line to {player} in your own voice, the way you would really react, and if you can help bring them back, offer to or just do it.'
+export const HOST_REVIVED_ADDENDUM = '{player} is alive again. Say one short line to them about it in your own voice if it fits, then carry on.'
+
 export const DEATH_ADDENDUM = 'You DIED{cause}. In Don\'t Starve Together an ownerless survivor does not come back as a ghost the player can revive, so this is the end of your body for now: everything you carried dropped where you fell (~{x},{z}). React in character in ONE short say() line (the player will need to summon you again), and if this session left something worth keeping, call remember() in the same turn.'
 // 261104: Sei brings her back (runtime.js + respawn.js). The line is hers,
 // so the prompt gives the facts and the job, never a line to copy.
@@ -187,6 +204,20 @@ export const DEATH_RESPAWNED_ADDENDUM = 'You DIED{cause} and you just came back 
 export const DEATH_FINAL_ADDENDUM = 'You DIED{cause}, and this time you are not coming back this session: {why}. Everything you carried dropped where you fell (around {x},{z}). Say ONE short goodbye to {player} with say(), in your own voice (they can summon you again from Sei later). Call remember() in the same turn with what killed you, and anything else from this session worth keeping.'
 
 const fill = (tpl, vars) => Object.entries(vars).reduce((s, [k, v]) => s.split(`{${k}}`).join(String(v ?? '')), tpl)
+
+function movedAddendum(data) {
+  const expected = Number(data?.expected) || 0
+  const carried = Number(data?.carried) || 0
+  const items = expected <= 0 ? ''
+    : carried >= expected ? ' Everything you carried came along.'
+      : ` ${expected - carried} of the things you carried did not make it.`
+  return fill(MOVED_ADDENDUM, {
+    player: data?.player || 'the player',
+    where: data?.caves ? 'down into the caves' : 'back up to the surface',
+    items,
+    dark: data?.caves ? MOVED_DARK : '',
+  })
+}
 
 /**
  * The adapter's eventAddendum: the ONLY source of DST event prose.
@@ -227,6 +258,10 @@ export function eventAddendum(event, data, opts = {}) {
       if (data?.survivalKind === 'alert') return fill(ALERT_ADDENDUM, { text: data?.alertText ?? label, hint: alertHint(data?.alert) }).trim()
       if (data?.survivalKind === 'dark') return fill(caps ? SURVIVAL_DARK_CAPS : SURVIVAL_DARK, { phase: data?.phase ?? 'night' })
       if (data?.survivalKind === 'ate') return fill(SURVIVAL_ATE, { item: data?.item ?? 'food' })
+      if (data?.survivalKind === 'moved') return movedAddendum(data)
+      if (data?.survivalKind === 'caughtup') return fill(CAUGHT_UP_ADDENDUM, { player: data?.player || 'the player' })
+      if (data?.survivalKind === 'hostghost') return fill(HOST_GHOST_ADDENDUM, { player: data?.player || 'the player' })
+      if (data?.survivalKind === 'hostrevived') return fill(HOST_REVIVED_ADDENDUM, { player: data?.player || 'the player' })
       return fill(SURVIVAL_RETREAT, { label })
     }
     if (kind === 'player') return fill(ATTACKED_ADDENDUM_PLAYER, { label })

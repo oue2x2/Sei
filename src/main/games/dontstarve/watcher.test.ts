@@ -150,6 +150,42 @@ describe('createDstWatcher with a caves world (two shards)', () => {
     expect(w.handleHello(forestOld()).summon).toMatchObject({ nearUserid: 'KU_host' });
   });
 
+  it('261212 review: a follow is never handed back to the shard the host left, even while it still lists them', () => {
+    let t = 0;
+    const w = createDstWatcher({ now: () => t, log: quiet, port: 0 });
+    stops.push(() => w.stop());
+    const host = [{ userid: 'KU_host', name: 'Host' }];
+    const master = (players = host) => ({ ...forestOld(players), mod: '0.3.4', shard: '1', mastershard: true });
+    const caves = (players: typeof host = []) => ({ ...cavesOld(players), mod: '0.3.4', shard: '99', mastershard: false });
+    w.handleHello(master());
+    w.handleHello(caves());
+    w.setSummonOffer('c1', { ...offerFor('KU_host'), strict: true, shardFollow: true, avoidShard: '1', avoidUntil: 20_000 });
+    // The host is still fading out on the master: no offer there.
+    t = 500;
+    expect(w.handleHello(master()).summon).toBeUndefined();
+    t = 1000;
+    expect(w.handleHello(master([])).summon).toBeUndefined();
+    // They arrive in the caves: the offer goes there, without the main-only fields.
+    t = 6000;
+    const got = w.handleHello(caves(host)).summon as Record<string, unknown> | undefined;
+    expect(got).toMatchObject({ nearUserid: 'KU_host', shardFollow: true });
+    expect(got).not.toHaveProperty('avoidShard');
+    expect(got).not.toHaveProperty('avoidUntil');
+    expect(got).not.toHaveProperty('strict');
+  });
+
+  it('261212 review: after the avoid window the host\'s shard gets the follow again (they came back)', () => {
+    let t = 0;
+    const w = createDstWatcher({ now: () => t, log: quiet, port: 0 });
+    stops.push(() => w.stop());
+    const master = { ...forestOld(), mod: '0.3.4', shard: '1', mastershard: true };
+    w.setSummonOffer('c1', { ...offerFor('KU_host'), strict: true, avoidShard: '1', avoidUntil: 20_000 });
+    t = 1000;
+    expect(w.handleHello(master).summon).toBeUndefined();
+    t = 21_000;
+    expect(w.handleHello(master).summon).toMatchObject({ nearUserid: 'KU_host' });
+  });
+
   it('keys shards by the 0.3.1 shard id and mastershard flag when the helper sends them', () => {
     let t = 0;
     const w = createDstWatcher({ now: () => t, log: quiet, port: 0 });
@@ -175,6 +211,9 @@ describe('createDstWatcher with a caves world (two shards)', () => {
     expect(dstOfferShard('', [emptyMaster, caves])).toBe('caves');
     expect(dstOfferShard('KU_x', [caves])).toBeNull();
     expect(dstOfferShard('', [])).toBeNull();
+    // strict (a follow between shards, 261212): only the player's shard.
+    expect(dstOfferShard('KU_b', [master, caves], true)).toBe('caves');
+    expect(dstOfferShard('KU_x', [master, caves], true)).toBeNull();
   });
 });
 

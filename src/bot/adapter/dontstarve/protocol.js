@@ -23,6 +23,8 @@ export const PERCEPTION_RADIUS = 24
 export const EVENT_KINDS = Object.freeze([
   'chat', 'attacked', 'death', 'enterdark', 'enterlight', 'actionfailed', 'phase',
   'survival', 'spawned', 'spawnfailed', 'despawned', 'result',
+  // mod 0.3.4 (261212): sei/leader.lua
+  'caughtup', 'leaderghost',
 ])
 
 /** Command kinds the mod dispatches (commands.lua dispatch). */

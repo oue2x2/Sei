@@ -58,7 +58,7 @@ describe('dontstarve GameModule', () => {
     watcher.handleHello({ session: 'SESS', players: [{ userid: 'KU_1', name: 'Steve' }] });
     await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678' });
     const r = watcher.handleHello({ session: 'SESS', players: [{ userid: 'KU_1', name: 'Steve' }] });
-    expect(r.summon).toEqual({ token: 'tok-12345678', botPort: 5000, name: 'Marv the Bold', prefab: 'wortox', nearUserid: 'KU_1', announce: true });
+    expect(r.summon).toEqual({ token: 'tok-12345678', botPort: 5000, name: 'Marv the Bold', prefab: 'wortox', nearUserid: 'KU_1', announce: true, shardFollow: true });
     // Unknown character / no pick: Wilson under the fallback name.
     await mod.setSummonOffer('zz', { port: 5001, token: 'tok-abcdefgh' });
     expect(watcher.handleHello({ session: 'SESS' }).summon).toMatchObject({ name: 'Sei', prefab: 'wilson', botPort: 5001 });
@@ -82,11 +82,45 @@ describe('dontstarve GameModule', () => {
     const { mod, watcher } = build();
     expect(await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', respawn: true, nearUserid: 'KU_1' })).toEqual({ ok: false, reason: 'no_world' });
     watcher.handleHello({ session: 'SESS', players: [] });
-    expect(await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', respawn: true, nearUserid: 'KU_1' })).toEqual({ ok: false, reason: 'no_host' });
+    expect(await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', respawn: true })).toEqual({ ok: false, reason: 'no_host' });
     expect(watcher.handleHello({ session: 'SESS', players: [] }).summon).toBeUndefined();
     // A first summon keeps the old rule (no player = the portal).
     expect((await mod.setSummonOffer('c1', { port: 5000, token: 'tok-32345678' })).ok).toBe(true);
     expect(watcher.handleHello({ session: 'SESS', players: [] }).summon).toMatchObject({ nearUserid: '' });
+  });
+
+  it('a follow to the other shard waits for the host there (strict), carries the inventory, and never falls back to the master', async () => {
+    const { mod, watcher, tick } = build();
+    const master = { session: 'SESS', shard: '1', mastershard: true, caves: false };
+    const caves = { session: 'SESS', shard: '1337', mastershard: false, caves: true };
+    watcher.handleHello({ ...master, players: [{ userid: 'KU_1', name: 'Steve' }] });
+    watcher.handleHello({ ...caves, players: [] });
+    const carry = [{ v: { h: 1 } }, { e: 'hands', r: { prefab: 'torch' } }];
+    const res = await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', migrate: true, nearUserid: 'KU_1', fromShard: '1', carry });
+    // Still listed on the master when the body left (the host's entity goes right after).
+    expect(res).toEqual({ ok: true, nearUserid: 'KU_1', nearName: 'Steve' });
+    // A master beat during the host's fade-out still lists them: never back there.
+    expect(watcher.handleHello({ ...master, players: [{ userid: 'KU_1', name: 'Steve' }] }).summon).toBeUndefined();
+    // The host is between shards: on nobody's list. No shard gets the offer.
+    expect(watcher.handleHello({ ...master, players: [] }).summon).toBeUndefined();
+    expect(watcher.handleHello({ ...caves, players: [] }).summon).toBeUndefined();
+    // Still waiting after the normal 30 s offer life.
+    tick(45_000);
+    expect(watcher.handleHello({ ...master, players: [] }).summon).toBeUndefined();
+    // The host arrives in the caves: that shard gets it, with the carry.
+    const r = watcher.handleHello({ ...caves, players: [{ userid: 'KU_1', name: 'Steve' }] });
+    expect(r.summon).toMatchObject({ nearUserid: 'KU_1', token: 'tok-12345678', carry, shardFollow: true });
+    expect(r.summon).not.toHaveProperty('strict');
+    // A respawn while the host is between shards (on nobody's list) waits
+    // for them, strictly, and says so (the runtime's longer deadline).
+    const { mod: mod3, watcher: w3 } = build();
+    w3.handleHello({ ...master, players: [] });
+    expect(await mod3.setSummonOffer('c1', { port: 5000, token: 'tok-42345678', respawn: true, nearUserid: 'KU_1' })).toEqual({ ok: true, nearUserid: 'KU_1', nearName: '', waiting: true });
+    expect(w3.handleHello({ ...master, players: [] }).summon).toBeUndefined();
+    expect(w3.handleHello({ ...caves, players: [{ userid: 'KU_1', name: 'Steve' }] }).summon).toMatchObject({ nearUserid: 'KU_1', token: 'tok-42345678' });
+    // No world at all: refused.
+    const { mod: mod2 } = build();
+    expect(await mod2.setSummonOffer('c1', { port: 5000, token: 'tok-22345678', migrate: true, nearUserid: 'KU_1' })).toEqual({ ok: false, reason: 'no_world' });
   });
 
   it('pickRespawnHost prefers the original player', () => {

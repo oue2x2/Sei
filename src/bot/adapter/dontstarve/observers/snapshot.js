@@ -90,6 +90,8 @@ export function createSnapshotComposer({
       if (victim) parts.push(`attacking ${victim}`)
     }
     if (e.flags.includes('player')) {
+      // mod 0.3.4: a dead player haunting as a ghost (a telltale heart revives them).
+      if (e.flags.includes('ghost')) parts.push('a GHOST, needs reviving')
       const act = activityText(e)
       if (act) parts.push(act)
       if (e.hold) parts.push(`holding ${e.hold}`)

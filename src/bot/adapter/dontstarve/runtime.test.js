@@ -288,6 +288,67 @@ describe('createRuntime + fake mod', () => {
     expect(rt.lives.respawns).toBe(2)
   })
 
+  it('follows the host to the other shard: a strict listen with the carry, the same brain, a bodymoved turn, no death counted (261212)', async () => {
+    const h = hooks()
+    h.handlers.onAttacked = vi.fn()
+    const rt = await createRuntime(dstConfig(), h)
+    cleanup.push(() => rt.stop())
+    const { mod } = await bringLive(h)
+    // A command in flight when the body leaves ends with the move as its reason.
+    const pending = rt.link.send({ kind: 'goto', x: 5, z: 5 }, { timeoutMs: 5_000 })
+    const carry = [{ v: { h: 0.8, u: 0.5, s: 0.9 } }, { e: 'hands', r: { prefab: 'torch' } }, { i: 1, r: { prefab: 'log', data: { stackable: { stack: 6 } } } }]
+    await mod.event('despawned', { reason: 'followed host', migrate: { userid: 'KU_fake', name: 'Steve', worldid: '1337', from: '1' }, carry })
+    const offer = await nextListen(h, 2)
+    expect(offer).toMatchObject({ type: 'dst-listen', migrate: true, nearUserid: 'KU_fake', fromShard: '1', carry })
+    expect(offer.respawn).toBeUndefined()
+    expect(offer.token).not.toBe(h.postPortMessage.mock.calls[0][0].token)
+    expect(await pending).toMatch(/interrupted: you followed Steve/)
+    await mod.stop()
+    // Not a session end while the host loads the other shard.
+    await sleep(1_700)
+    expect(h.onError).not.toHaveBeenCalled()
+
+    rt.handlePortMessage({ type: 'dst-respawn-offer', ok: true, nearUserid: 'KU_fake', nearName: 'Steve' })
+    const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, spawnExtra: { caves: true, carried: 2 } })
+    cleanup.push(() => mod2.stop())
+    await mod2.start()
+    await waitFor(() => h.handlers.onAttacked.mock.calls.some((c) => c[0]?.survivalKind === 'moved'))
+    const moved = h.handlers.onAttacked.mock.calls.find((c) => c[0]?.survivalKind === 'moved')[0]
+    expect(moved).toMatchObject({ attackerKind: 'reflex', player: 'Steve', caves: true, carried: 2, expected: 2 })
+    expect(h.adapter.eventAddendum('sei:attacked', moved)).toMatch(/followed Steve down into the caves/)
+    expect(h.createBrain).toHaveBeenCalledTimes(1)
+    expect(h.onConnected).toHaveBeenCalledTimes(1)
+    expect(h.handlers.onDeath).not.toHaveBeenCalled()
+    expect(rt.lives).toEqual({ respawns: 0, deaths: 0, lastDeathCause: null })
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 0, lastDeathCause: null, migrations: 1 })
+    expect(h.onError).not.toHaveBeenCalled()
+  })
+
+  it('ends as GAME_WORLD_NOT_OPEN (world_closed) when the host never arrives on the other shard', async () => {
+    const h = hooks()
+    const rt = await createRuntime(dstConfig({ migrate_timeout_ms: 300 }), h)
+    cleanup.push(() => rt.stop())
+    const { mod } = await bringLive(h)
+    await mod.event('despawned', { reason: 'followed host', migrate: { userid: 'KU_fake', name: 'Steve', worldid: '1337' } })
+    await nextListen(h, 2)
+    await mod.stop()
+    await waitFor(() => h.onError.mock.calls.length === 1)
+    expect(h.onError.mock.calls[0][0]).toMatchObject({ error: 'GAME_WORLD_NOT_OPEN', endReason: 'world_closed' })
+    // The strict offer still queued in main must not spawn a body later.
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-offer-cancel' })
+  })
+
+  it('a plain despawn by the world still ends the session', async () => {
+    const h = hooks()
+    const rt = await createRuntime(dstConfig(), h)
+    cleanup.push(() => rt.stop())
+    const { mod } = await bringLive(h)
+    await mod.despawned('removed by the world')
+    await waitFor(() => h.onError.mock.calls.length === 1)
+    expect(h.onError.mock.calls[0][0].error).toBe('GAME_WORLD_NOT_OPEN')
+    expect(h.postPortMessage.mock.calls.filter((c) => c[0].type === 'dst-listen')).toHaveLength(1)
+  })
+
   it('a stop while waiting for the new body cancels the offer in main', async () => {
     const h = hooks()
     const rt = await createRuntime(dstConfig({ respawn_delay_ms: 20 }), h)

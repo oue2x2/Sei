@@ -25,6 +25,16 @@
 //   death       -> onDying       the moment she dies: in-flight turns of the
 //                                dead body are dropped (orchestrator noteDeath)
 //   bodydied    -> onDeath       (P1) emitted by the RUNTIME, not the mod
+//   caughtup    -> onAttacked    attackerKind 'reflex', survivalKind 'caughtup'
+//                  (mod 0.3.4: the body was left far behind, a wormhole, a
+//                  boat, a ride, and reappeared near the player; at most one
+//                  turn per CAUGHT_UP_TURN_GAP_MS)
+//   leaderghost -> onAttacked    attackerKind 'reflex', survivalKind 'hostghost'
+//                  / 'hostrevived' (mod 0.3.4: the player she follows died
+//                  and is a ghost, or came back)
+//   bodymoved   -> onAttacked    attackerKind 'reflex', survivalKind 'moved'
+//                                (P1) emitted by the RUNTIME (261212): she
+//                                followed the host to the other shard
 //                                (261104): after the respawn (or, for her last
 //                                death, right away), with the cause, where her
 //                                items dropped and what happens next (detail)
@@ -40,17 +50,22 @@
 
 import { isDarknessHit, torchShortfall } from './darkness.js'
 
+/** Catch-ups closer together than this start no new brain turn (still counted). */
+export const CAUGHT_UP_TURN_GAP_MS = 3 * 60_000
+
 const ADDRESS_RE = (name) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}\\b`, 'i')
 
 /**
  * @param {import('node:events').EventEmitter} link  the runtime's event bus
  * @param {import('../../brain/types.js').AdapterHandlers} handlers
  * @param {{ botName: string, companions: () => string[], playerName?: string|null,
- *   hasCaps?: () => boolean, darkNeedsBrain?: () => boolean, state?: () => object }} opts
+ *   hasCaps?: () => boolean, darkNeedsBrain?: () => boolean, state?: () => object,
+ *   now?: () => number }} opts
  * @returns {() => void} dispose
  */
 export function wireLinkEvents(link, handlers, opts) {
   if (!link) throw new Error('wireLinkEvents: link required')
+  const now = typeof opts?.now === 'function' ? opts.now : Date.now
   if (!handlers) throw new Error('wireLinkEvents: handlers required')
   const botName = String(opts?.botName ?? 'Sei')
   const addressed = ADDRESS_RE(botName)
@@ -157,6 +172,48 @@ export function wireLinkEvents(link, handlers, opts) {
     })
   })
 
+  const onBodyMoved = safe('onBodyMoved', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: 'the trip',
+      attackerKind: 'reflex',
+      survivalKind: 'moved',
+      player: p.player ? String(p.player) : null,
+      caves: p.caves === true,
+      carried: Number.isFinite(p.carried) ? p.carried : 0,
+      expected: Number.isFinite(p.expected) ? p.expected : 0,
+      count: 1,
+    })
+  })
+
+  // One turn per stretch of catch-ups: on a beefalo ride or a run of
+  // wormholes they come every ~12 s, and each would start a turn.
+  let lastCaughtUpTurn = -Infinity
+  const onCaughtUp = safe('onCaughtUp', (p) => {
+    const t = now()
+    if (t - lastCaughtUpTurn < CAUGHT_UP_TURN_GAP_MS) return
+    lastCaughtUpTurn = t
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: 'falling behind',
+      attackerKind: 'reflex',
+      survivalKind: 'caughtup',
+      player: p.player ? String(p.player) : null,
+      count: 1,
+    })
+  })
+
+  const onLeaderGhost = safe('onLeaderGhost', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: p.ghost ? 'a death' : 'a revival',
+      attackerKind: 'reflex',
+      survivalKind: p.ghost ? 'hostghost' : 'hostrevived',
+      player: p.player ? String(p.player) : null,
+      count: 1,
+    })
+  })
+
   const onSpawned = safe('onSpawn', () => { handlers.onSpawn?.() })
 
   const onPhase = safe('onPhase', (p) => {
@@ -176,6 +233,9 @@ export function wireLinkEvents(link, handlers, opts) {
   link.on('enterdark', onEnterDark)
   link.on('death', onDying)
   link.on('bodydied', onBodyDied)
+  link.on('bodymoved', onBodyMoved)
+  link.on('caughtup', onCaughtUp)
+  link.on('leaderghost', onLeaderGhost)
   link.on('spawned', onSpawned)
   link.on('phase', onPhase)
   link.on('playerjoined', onPlayerJoined)
@@ -188,6 +248,9 @@ export function wireLinkEvents(link, handlers, opts) {
     link.off('enterdark', onEnterDark)
     link.off('death', onDying)
     link.off('bodydied', onBodyDied)
+    link.off('bodymoved', onBodyMoved)
+    link.off('caughtup', onCaughtUp)
+    link.off('leaderghost', onLeaderGhost)
     link.off('spawned', onSpawned)
     link.off('phase', onPhase)
     link.off('playerjoined', onPlayerJoined)

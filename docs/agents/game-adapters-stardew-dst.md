@@ -813,7 +813,8 @@ not in analytics). `watcher.ts` now keeps one beat per shard, merges them
 for the world state, and hands an offer only to the shard listing the
 player (`dstOfferShard`; else the master; never a cave shard alone), and a
 0.3.1 helper on a secondary shard refuses an offer for a player it does not
-have. The body still cannot follow the host between shards.
+have. Since 261212 (helper 0.3.4) the body follows the host between shards
+(see below).
 
 **A death respawns the body (261104, app side, any helper).** An ownerless
 survivor cannot be revived, so a death used to end every DST session. Now
@@ -896,7 +897,91 @@ ownerless body does. modmain now wraps `GetTemperatureAtXZ` on every instance
 (the host's client loads the helper: the crash screen lists it) to answer
 `TheWorld.state.temperature` while `TheWorld.net` is nil. Friends' clients do
 not load the helper and are not covered; see the README section for the
-console repro.
+console repro. The headless sweep's client-build scenario simulates a
+friend's client: all 15 survivors throw there (frostybreather), so a friend joining a world where she is out can still
+crash if the body reaches them before `TheWorld.net`. Unconfirmed on a real
+client.
+
+**Headless sweep (261212).** `scripts/dst-sweep/` (README there) boots a
+forest + caves cluster with the helper and a probe mod, drives the REAL main
+module, watcher, port glue (`listenGlue.ts`, shared with botSupervisor) and
+bot runtime with a recording stub brain (no model), and runs scenarios:
+client-side builds of every survivor, every survivor summon, phases,
+seasons, inventory and crafting, deaths and respawns, the ocean, bosses,
+host ghost, second player, the companion herself at a portal, shard
+follows, catch-up, boats, app gone, save and reload, host quits. Rerun it
+after any change to the helper or the DST runtime. What it found: Wigfrid
+never spawned (game prefab `wathgrithr`, `Survivors.GamePrefab`); building
+at a science machine always failed ("could not learn", KnowsRecipe is false
+until the first craft); the world's player-despawn events crash on her
+missing playercontroller (modmain's PushEvent guard); what she carried was
+lost whenever the host quit (the `ms_shutdown` listener waited for an event
+the game never pushes; now a wrapper on `ShardGameIndex:SaveCurrent`
+despawns her before the shutdown save so it is saved on the ground); at
+night with no light she stood beside the host's ghost forever (a ghost has
+the `lightsource` tag but lights nobody, so the seek-light node "arrived"
+every tick and starved every order; `NearestLight` excludes `playerghost`).
+Scenarios start in daytime (`--phase`); `--workshop` loads Workshop mods.
+
+**Follow across shards (261212, helper 0.3.4).** When the player she
+follows takes stairs or a sinkhole, the helper's PushEvent guard sees the
+host's `ms_playerdespawnandmigrate` and `Companion.OnPlayerMigrating` packs
+her inventory, equipment and vitals (`sei/carry.lua`, the items' own
+`GetSaveRecord()`, max 64 records / 48 KB) and despawns her with
+`despawned {migrate, carry}`. `runtime.js followHost` sets `_deathState =
+'migrating'`, rotates the token, posts `dst-listen {migrate: true,
+nearUserid, carry}`; main queues a STRICT offer (`strict`: only the shard
+listing that player, never the master fallback) with `shardFollow` and
+`carry`, alive 120 s (`MIGRATE_OFFER_TTL_MS`, runtime deadline
+`MIGRATE_SPAWN_WAIT_MS`, test override `dst.migrate_timeout_ms`). The new
+body unpacks the records (`spawned {carried, caves}`), `onMigrated` emits
+`bodymoved` and fsmWires turns it into a reflex event with
+`MOVED_ADDENDUM` (her own line, no greeting). Not a death, not counted
+against MAX_RESPAWNS; `dst-lives.migrations` goes to bot_session_ended. A
+host who never arrives ends the session as GAME_WORLD_NOT_OPEN
+(`world_closed`) and posts `dst-offer-cancel` (so a late host never gets a
+brainless body). A respawn asked for while the host is on no list waits for
+them the same way (`waiting: true` in the reply; the runtime stretches its
+deadline). `DST_CARRY_MAX_ITEMS` mirrors `Carry.MAX_ITEMS`.
+
+Follow safety (review 261212): `irreplaceable` items drop first
+(`DropEverythingWithTag`, as `player_common` does), so no second Chester.
+Packed items are STASHED out of scene on the old shard (`Carry.Stash`,
+key + shard id ride the vitals record as `k`/`f`), never removed up front;
+the new body's `Carry.Unpack` sends shard RPC `sei/carried` (key, restored
+record indexes) and the old shard removes those and drops the rest. No
+confirm in `Carry.STASH_TTL_S` (150 s) or a world shutdown drops them all
+where she stood, so no failure path deletes items (a lost confirm RPC could
+duplicate instead). Save records are sanitized (inf/nan -> 0). A failed
+re-equip falls back to GiveItem, then the ground at the body. The leaving
+shard still lists the host for the 13-frame fade (`_despawning`): the
+helper skips such players in the heartbeat and `Util.FindPlayer`, and main
+keeps the follow offer off the shard in the runtime's `fromShard` for 20 s
+(`avoidShard`/`avoidUntil`, `MIGRATE_AVOID_FROM_MS`, stripped before the
+wire). Dead in the same tick: the deferred follow and Despawn re-check
+`IsDead`, items drop at the corpse. Paused travels as vitals `p`.
+
+**Keeping up with the leader (261212, helper 0.3.4).** `sei/leader.lua`
+runs from the brain tick. Catch-up: the leader is over 30 units away and
+walking has not closed the gap for 8 s (or they are over 64 away, a wormhole
+or teleport, for 2 s), she is not on an order, in a fight, asleep, fleeing
+or held by a reflex (`reflexHolds` in seibrain: low-health run-away, a light
+to walk to, freezing with a fire in sight; without this she was teleported
+out of the warmth every cooldown), and the leader stands on land: the body is put on walkable ground near them
+(22 units out first, out of their view, with a clear walk in;
+`FindWalkableOffset` with walls blocking) and posts `caughtup`. Never onto
+a boat: while the leader is at sea she waits on land and catches up when
+they land. Ghost: the leader turning into a ghost or coming back posts
+`leaderghost`; fsmWires maps both to reflex events (`CAUGHT_UP_ADDENDUM`
+only for the first catch-up in `CAUGHT_UP_TURN_GAP_MS` = 3 min, the rest
+silent,
+`HOST_GHOST_ADDENDUM`, which says how a ghost is revived,
+`HOST_REVIVED_ADDENDUM`). Perception flags a ghost player (`ghost`) and the
+snapshot says "a GHOST, needs reviving". `give` of a reviver (telltale
+heart) to a ghost goes through the ghost's trader like a player's give and
+revives them (the give description mentions it only for helper >= 0.3.4,
+`GHOST_REVIVE_MIN_MOD`); anything else is refused with the reason. `catchups` rides
+`dst-lives` to bot_session_ended.
 
 **Credits:** every reused project is in `CREDITS.md` (linked from the README
 License section) with its license (user decision 7); copied code carries a header

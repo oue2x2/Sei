@@ -22,6 +22,12 @@
 //     cap / bad spot: the brain's death turn, then terminal
 //              DST_DIED_TOO_OFTEN / DST_DANGEROUS_SPOT
 //     no host, or no new body in time: terminal DST_BODY_DIED
+//   host takes stairs / a sinkhole (261212, helper 0.3.4+): the mod
+//     despawns the body with its inventory packed (`despawned` + migrate,
+//     carry); a new body goes beside the host on the shard they arrive on
+//     (dst-listen migrate:true, a strict offer), the inventory unpacked
+//     there, then the brain's `bodymoved` turn. Not a death: no respawn
+//     counted. Host never arrives: terminal GAME_WORLD_NOT_OPEN.
 //   stop()                                 => despawn command, brain stop, close
 //
 // The four exports every game runtime provides (see adapter/minecraft/runtime.js):
@@ -50,6 +56,14 @@ const DESPAWN_WAIT_MS = 2_500
 // and the brain keeps holding while it is true (261120).
 const RESPAWN_DELAY_MS = 4_000
 const RESPAWN_SPAWN_WAIT_MS = 15_000
+/**
+ * 261212: from the body leaving with its host to the new body on the other
+ * shard. The host's client loads that shard first (20-60 s on a real
+ * machine); MIRROR of MIGRATE_OFFER_TTL_MS in main/games/dontstarve/index.ts.
+ */
+const MIGRATE_SPAWN_WAIT_MS = 120_000
+/** MIRROR of DST_CARRY_MAX_ITEMS (src/shared/dstIpc.ts) and Carry.MAX_ITEMS (sei/carry.lua). */
+const DST_CARRY_MAX_ITEMS = 64
 /** How recent a darkness hit must be for a cause-less death to be the dark. */
 const DARK_DEATH_WINDOW_MS = 15_000
 
@@ -368,15 +382,21 @@ export async function createRuntime(config, hooks) {
   let _hbTimer = null
   let _deathTimer = null
   // 261104 respawn. _deathState: null (alive), 'respawning' (corpse going,
-  // fresh body on its way) or 'final' (the last death turn, then the end).
+  // fresh body on its way), 'migrating' (261212: the body followed the host
+  // to the other shard, the new one is on its way) or 'final' (the last
+  // death turn, then the end).
   let _deathState = null
   let _respawnTimer = null
   /** From a death that will respawn until the new body is up or the respawn
    * is abandoned (the brain holds its turns while this is true). */
   let _respawnPending = false
   let _respawnDeadline = null
-  /** The death being recovered from, until the fresh body spawns. */
+  /** The death being recovered from (or the move, {migrate}), until the
+   * fresh body spawns. */
   let _awaitingSpawn = null
+  let _migrations = 0
+  // 261212: times sei/leader.lua put the body back beside a lost host.
+  let _catchups = 0
   const policy = createRespawnPolicy({
     maxRespawns: Number.isFinite(dst.max_respawns) ? dst.max_respawns : MAX_RESPAWNS,
     quickDeathMs: Number.isFinite(dst.quick_death_ms) ? dst.quick_death_ms : QUICK_DEATH_MS,
@@ -385,7 +405,7 @@ export async function createRuntime(config, hooks) {
   /** Shape-only lives counters for bot_session_ended (main merges them). */
   function postLives() {
     try {
-      postPortMessage?.({ type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause })
+      postPortMessage?.({ type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause, ...(_migrations ? { migrations: _migrations } : {}), ...(_catchups ? { catchups: _catchups } : {}) })
     } catch {}
   }
 
@@ -456,6 +476,10 @@ export async function createRuntime(config, hooks) {
       onRespawned(info)
       return
     }
+    if (_deathState === 'migrating' && _awaitingSpawn) {
+      onMigrated(info)
+      return
+    }
     if (_spawned) return
     _spawned = true
     _spawnedAt = Date.now()
@@ -469,7 +493,7 @@ export async function createRuntime(config, hooks) {
     _hbTimer = setInterval(() => {
       // Between the corpse going and the fresh body arriving the mod has no
       // link at all; the respawn has its own deadline.
-      if (_stopped || _deathState === 'respawning') return
+      if (_stopped || _deathState === 'respawning' || _deathState === 'migrating') return
       const gap = Date.now() - link.lastSeenAt
       const limit = Number.isFinite(dst.heartbeat_loss_ms) ? dst.heartbeat_loss_ms : HEARTBEAT_LOSS_MS
       if (gap > limit) {
@@ -489,9 +513,13 @@ export async function createRuntime(config, hooks) {
     if (_spawned || _stopped) return
     fail(`DST_SPAWN_FAILED: ${String(ev?.reason ?? 'the mod could not spawn the survivor')}`)
   })
-  link.events.on('despawned', () => {
+  link.events.on('despawned', (ev) => {
     // Our own despawn of a corpse (respawn, or the end after a final death).
     if (_stopped || _deathState) return
+    if (ev && typeof ev.migrate === 'object' && ev.migrate) {
+      followHost(ev)
+      return
+    }
     logger.info('[sei] DST body despawned by the world.')
     void dropBrain().then(() => {
       try { onDisconnected({ reason: 'despawned', willRetry: false }) } catch {}
@@ -502,6 +530,7 @@ export async function createRuntime(config, hooks) {
   // reports the cause as "NIL". The killing blow's `attacked` is posted
   // after the death, but the hit before it (5-11 s earlier) names it.
   let _lastDarkHitAt = 0
+  link.events.on('caughtup', () => { _catchups += 1; postLives() })
   link.events.on('attacked', (p) => { if (isDarknessHit(p, link.state)) _lastDarkHitAt = Date.now() })
   link.events.on('death', (raw) => {
     if (_stopped || _deathState) return
@@ -629,13 +658,82 @@ export async function createRuntime(config, hooks) {
     emitBodyDied(death, { outcome: 'respawned' })
   }
 
+  /**
+   * 261212: the body followed its host off this shard (the mod despawned it
+   * with the inventory packed). Ask main for a body beside the host on the
+   * shard they arrive on; the brain holds its turns until it is up.
+   */
+  function followHost(ev) {
+    const move = ev.migrate
+    const carry = Array.isArray(ev.carry) ? ev.carry.slice(0, DST_CARRY_MAX_ITEMS) : undefined
+    const who = typeof move.name === 'string' && move.name ? move.name : link.playerName() ?? 'the host'
+    _deathState = 'migrating'
+    _respawnPending = true
+    // In-flight commands end with this reason (the tool result the brain sees).
+    const token = link.rotateToken(`interrupted: you followed ${who} to the other part of the world`)
+    _awaitingSpawn = { migrate: { userid: String(move.userid ?? ''), name: who, worldid: String(move.worldid ?? ''), from: String(move.from ?? '') }, carried: carry ? carry.filter((r) => r && r.r).length : 0 }
+    logger.info(`[sei] DST body follows ${who} to shard ${String(move.worldid ?? '?').slice(0, 16)}${carry ? ` carrying ${_awaitingSpawn.carried} items` : ''}`)
+    const wait = Number.isFinite(dst.migrate_timeout_ms) ? dst.migrate_timeout_ms : MIGRATE_SPAWN_WAIT_MS
+    _respawnDeadline = setTimeout(() => {
+      _respawnDeadline = null
+      giveUpRespawn('the host did not arrive on the other shard in time')
+    }, wait)
+    try {
+      postPortMessage?.({
+        type: 'dst-listen', port: link.port, token, migrate: true,
+        nearUserid: _awaitingSpawn.migrate.userid || dst.nearUserid || '',
+        ...(_awaitingSpawn.migrate.from ? { fromShard: _awaitingSpawn.migrate.from.slice(0, 64) } : {}),
+        ...(carry ? { carry } : {}),
+      })
+    } catch (err) {
+      logger.warn(`postPortMessage threw: ${err && err.message}`)
+    }
+  }
+
+  function onMigrated(info) {
+    clearTimeout(_respawnDeadline); _respawnDeadline = null
+    const move = _awaitingSpawn
+    _awaitingSpawn = null
+    _respawnPending = false
+    _deathState = null
+    _migrations += 1
+    postLives()
+    logger.info(`[sei] DST survivor followed ${move.migrate.name} (${info?.prefab ?? dst.prefab}), ${Number(info?.carried) || 0} of ${move.carried} items with her`)
+    // Next tick, after the wires' onSpawn (greeting-guarded) has run.
+    setImmediate(() => {
+      if (_stopped) return
+      try {
+        link.events.emit('bodymoved', {
+          player: move.migrate.name,
+          caves: info?.caves === true,
+          carried: Number(info?.carried) || 0,
+          expected: move.carried,
+        })
+      } catch (err) { logger.warn(`[sei] DST bodymoved emit threw: ${err && err.message}`) }
+    })
+  }
+
   function giveUpRespawn(why) {
-    if (_stopped || _deathState !== 'respawning') return
-    logger.info(`[sei] DST respawn abandoned: ${why}`)
+    if (_stopped || (_deathState !== 'respawning' && _deathState !== 'migrating')) return
+    const moving = _deathState === 'migrating'
+    logger.info(`[sei] DST ${moving ? 'follow to the other shard' : 'respawn'} abandoned: ${why}`)
+    if (moving && _awaitingSpawn?.carried) logger.info(`[sei] DST ${_awaitingSpawn.carried} carried items stay on the shard she left (the helper drops them where she stood)`)
+    // The offer may still be queued in main's watcher (strict, 120 s): a
+    // host arriving later would get a body no brain drives.
+    try { postPortMessage?.({ type: 'dst-offer-cancel' }) } catch {}
     _awaitingSpawn = null
     _respawnPending = false
     void dropBrain().then(() => {
-      try { onDisconnected({ reason: 'died', willRetry: false }) } catch {}
+      try { onDisconnected({ reason: moving ? 'heartbeat lost' : 'died', willRetry: false }) } catch {}
+      if (moving) {
+        // The host left the world (or their shard) mid-move: the same end as
+        // a world that stopped answering.
+        fail(
+          "GAME_WORLD_NOT_OPEN: Your companion went to follow you to the other part of the world, but you did not arrive there. Host the world again and press Play.",
+          { endReason: 'world_closed' },
+        )
+        return
+      }
       fail(BODY_DIED_MESSAGE)
     })
   }
@@ -647,11 +745,22 @@ export async function createRuntime(config, hooks) {
    */
   function handlePortMessage(data) {
     if (!data || typeof data !== 'object') return
-    if (data.type !== 'dst-respawn-offer' || _deathState !== 'respawning' || !_awaitingSpawn) return
+    if (data.type !== 'dst-respawn-offer' || (_deathState !== 'respawning' && _deathState !== 'migrating') || !_awaitingSpawn) return
     if (data.ok !== true) {
       clearTimeout(_respawnDeadline); _respawnDeadline = null
       giveUpRespawn(`main refused the offer (${String(data.reason ?? 'unknown').slice(0, 40)})`)
       return
+    }
+    // 261212: the host is between shards; the new body waits for them on
+    // the shard they arrive on, which takes as long as a follow.
+    if (data.waiting === true) {
+      clearTimeout(_respawnDeadline)
+      const wait = Number.isFinite(dst.migrate_timeout_ms) ? dst.migrate_timeout_ms : MIGRATE_SPAWN_WAIT_MS
+      _respawnDeadline = setTimeout(() => {
+        _respawnDeadline = null
+        giveUpRespawn('the host did not arrive in time')
+      }, wait)
+      logger.info(`[sei] DST the host is between shards; the new body waits for them (up to ${Math.round(wait / 1000)}s)`)
     }
     // The host it will stand beside (the original one, or whoever is there).
     if (typeof data.nearUserid === 'string' && data.nearUserid) dst.nearUserid = data.nearUserid
@@ -690,7 +799,7 @@ export async function createRuntime(config, hooks) {
       get adapter() { return _adapter },
       get telemetry() { return _dash },
       async stop() {
-        const wasLive = _spawned && !_stopped && _deathState !== 'respawning'
+        const wasLive = _spawned && !_stopped && _deathState !== 'respawning' && _deathState !== 'migrating'
         // A respawn offer may still be waiting in main's watcher.
         if (_awaitingSpawn) { try { postPortMessage?.({ type: 'dst-offer-cancel' }) } catch {} }
         _awaitingSpawn = null

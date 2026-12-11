@@ -11,6 +11,10 @@ export interface DstLivesProps {
   respawns: number;
   deaths: number;
   last_death_cause?: string;
+  /** 261212: follows to the other shard (stairs, sinkholes). */
+  migrations?: number;
+  /** 261212: times the body was put back beside a host it lost. */
+  catchups?: number;
 }
 
 export interface DstLivesReporter {
@@ -31,6 +35,8 @@ export function createDstLivesReporter(): DstLivesReporter {
         respawns: m.respawns,
         deaths: m.deaths,
         ...(m.lastDeathCause ? { last_death_cause: m.lastDeathCause } : {}),
+        ...(m.migrations ? { migrations: m.migrations } : {}),
+        ...(m.catchups ? { catchups: m.catchups } : {}),
       });
     },
     take(characterId) {

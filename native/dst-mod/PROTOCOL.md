@@ -80,6 +80,29 @@ The mod then configures its link (`sei/net.lua`) with `botPort` + `token`,
 spawns `prefab` beside `nearUserid` (or the first player), and starts the
 three channels below. A second summon while a body is live re-summons.
 
+Fields added for the follow across shards (helper 0.3.4+, 261212; an older
+helper ignores them):
+
+- `shardFollow: true`: the body follows its host to the other shard (see
+  section 6). The app sets it on every summon.
+- `carry: [...]` (at most 64 records): what the body carried on the shard it
+  left, restored into the new body. Record shapes: `{v: {h, u, s, p, k, f}}`
+  health, hunger and sanity as fractions, `p: true` when the body was
+  paused, `k` the stash key and `f` the shard id it was stashed on (below);
+  `{e: <equipslot>, r: <save record>}` an equipped item; `{i: <slot>, r:
+  <save record>}` an inventory slot; `{r}` the item in hand. `r` is the
+  item's own `GetSaveRecord()` (a backpack's record holds its contents),
+  with inf/nan numbers replaced by 0 so the JSON stays valid.
+
+A follow or respawn offer for a host who is on no shard's list (between
+shards) waits for them: main holds it until a heartbeat lists them, and it
+goes only to that shard (`strict`, main side only, never sent to the mod).
+A follow offer also never goes to the shard the host just left (`avoidShard`
+from the runtime's `fromShard`, for 20 s, main side only): during the
+game's 13-frame migration fade that shard still lists the host. The helper
+itself leaves players mid-fade (`_despawning`) out of the heartbeat and out
+of its own player lookup.
+
 ## 2. Observations (mod -> bot), `POST /obs?t=`
 
 3 Hz, delta-compressed, cut at 8 KB. Entity positions are RELATIVE to the
@@ -173,9 +196,11 @@ result is `replaced by <kind>`). Every slotted command has a deadline
 
 | kind | fields |
 |---|---|
-| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older) |
+| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older), `caves` (0.3.4+: spawned on a cave shard), `carried` (0.3.4+: items restored from the offer's `carry`) |
 | `spawnfailed` | `reason` |
-| `despawned` | `reason` |
+| `despawned` | `reason`; 0.3.4+ on a follow: `migrate` = `{userid, name, worldid, from}` (the host and the shard they left for) and `carry` (records, see section 1) |
+| `caughtup` | 0.3.4+: `player`, `userid`, `dist`, `why` (`far` / `stuck`): the body was put back near the player it follows (sei/leader.lua). Never while an order, a fight, sleep, a flee or a survival reflex (running away, walking to a light, warming at a fire) holds her. The app starts a brain turn for the first catch-up in 3 minutes only |
+| `leaderghost` | 0.3.4+: `player`, `userid`, `ghost` (the player it follows turned into a ghost, or came back) |
 | `result` | `id`, `ok`, `text` (answers a command) |
 | `chat` | `userid`, `name`, `prefab`, `text`, `whisper` (player chat via `Networking_Say`; the body's own lines are skipped) |
 | `attacked` | `attacker` (guid), `label`, `isplayer`, `damage`, `health`, `healthpct` |
@@ -221,6 +246,35 @@ through this.
   The runtime reports `{type:'dst-lives', respawns, deaths, lastDeathCause}`
   after each death and respawn (for `bot_session_ended`), and a stop while
   the respawn offer is still queued sends `{type:'dst-offer-cancel'}`.
+- Follow across shards (helper 0.3.4+, 261212): when the player the body
+  follows takes stairs or a sinkhole (`ms_playerdespawnandmigrate` on the
+  shard's world), the mod packs the inventory, equipment and vitals and
+  despawns the body with `despawned {reason: "followed host", migrate,
+  carry}`. Irreplaceable items (Eye Bone, Glommer's Flower, sculpture pieces, ...)
+  drop where she stood first, as the game does for a migrating player, so a
+  second Chester can never appear. Nothing else drops unless packing fails
+  (too many or too large records), then everything drops as on a plain
+  despawn. Packed items are not deleted: they leave the world into a stash
+  on the old shard. The new body, after restoring `carry`, sends the shard
+  RPC `sei/carried` (stash key, comma list of the record indexes it
+  restored) to shard `f`; that shard removes those items and drops the
+  rest. Without a confirmation within 150 s (the offer's lifetime plus
+  margin) or at a world shutdown, every stashed item drops where she stood.
+  A body that dies in the same tick does not follow (its items drop at the
+  corpse), and a paused body stays paused on the other side. The
+  runtime rotates the token (a command in flight ends with "interrupted:
+  you followed ..."), reports `{type:'dst-listen', port, token, migrate:
+  true, nearUserid, fromShard, carry}`, and main queues a strict offer for
+  that player that lasts 120 s. The body appears beside them on the shard
+  they arrive on, with `carry` restored, and the brain gets one short event
+  to react to the move. It is not a death and does not count against the
+  respawn cap; `dst-lives` carries `migrations`. A host who never arrives
+  (quit during the load) ends the session as `GAME_WORLD_NOT_OPEN` after
+  120 s and sends `{type:'dst-offer-cancel'}`. A body that is not following
+  (told to stay) does not move. The body itself is
+  never migrated by the game: the mod swallows the world's player-despawn
+  events for the companion (playerspawner's handler would call her
+  missing playercontroller and stop the server).
 - Stop: the runtime queues `despawn`, waits up to 2.5 s for `despawned`,
   stops the brain, closes the listener. The mod drops the inventory on the
   ground before `inst:Remove()` (the body is never saved with the world).

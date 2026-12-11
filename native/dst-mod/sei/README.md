@@ -42,7 +42,9 @@ modmain.lua                 server-only guard, Networking_Say chat capture, the 
 scripts/brains/seibrain.lua the behaviour tree: safety layer, habits, flee, attack, goto, command slot, follow
 scripts/sei/reflexes.lua    survival habits (0.3.0): dusk torch, night light, fire tending, gear, defend, heal, food choice
 scripts/sei/version.lua     the helper's version, reported in /hello and `spawned` (keep in step with modinfo.lua)
-scripts/sei/companion.lua   spawn / despawn of the survivor body
+scripts/sei/companion.lua   spawn / despawn of the survivor body, the follow to the other shard
+scripts/sei/carry.lua       packs inventory, equipment and vitals for that follow (save records)
+scripts/sei/leader.lua      keeps up with the player she follows (wormholes, boats, rides) and notices them turn ghost
 scripts/sei/perception.lua  3 Hz delta-compressed observations (POST /obs, <= 8 KB)
 scripts/sei/commands.lua    the GET /cmd long-poll and the command executor (gather, build, containers, ...)
 scripts/sei/events.lua      chat / attacked / death / dark / phase / actionfailed -> POST /event
@@ -127,8 +129,8 @@ secondary shard refuses an offer for a player it does not have.
 
 ### Coming back from the caves crashed the game (0.3.3)
 
-The body stays on the shard it was summoned on. Coming back up to the
-surface where she stands crashed the host's GAME CLIENT with
+Before 0.3.4 the body stayed on the shard it was summoned on. Coming back
+up to the surface where she stood crashed the host's GAME CLIENT with
 `temperatureoverrider.lua:30: attempt to index field 'net'`: the client built
 the replicated survivor before the world's network entity (`TheWorld.net`)
 had arrived, and frostybreather's ctor reads `GetTemperatureAtXZ`, which
@@ -139,7 +141,49 @@ temperature while `TheWorld.net` is nil. No DST client runs on Linux; the
 client-side build can be reproduced on the server console by spawning a
 survivor with `TheWorld.net = nil` and `TheWorld.ismastersim = false`
 (restore both after): 0.3.2 throws the same traceback, 0.3.3 builds it.
-Friends joining without the mod are not covered by this guard.
+Friends joining without the mod are not covered by this guard: their
+client has no helper, so a body that reaches them before `TheWorld.net`
+can still throw there (the sweep's client-build scenario simulates it; it
+needs a real friend client to confirm how often that order happens).
+
+### Following the host between shards (0.3.4)
+
+When the player she follows takes stairs or a sinkhole, the body leaves
+with them: the helper packs her inventory, equipment and health / hunger /
+sanity as the game's own save records, despawns her, and the app hands the
+records back in a summon offer that waits for that player on the shard they
+arrive on (up to 120 s). She is not killed. Irreplaceable items (Eye Bone
+and the like) stay on the ground where she stood, as the game does for a
+player. The rest is not deleted on the old shard until the new body
+confirms it restored them (shard RPC `sei/carried`); if no confirmation
+comes (the host never arrives, Sei stops mid-move, the spawn fails) the
+items drop where she stood after 150 s, or at a world shutdown. A body that
+dies in the same tick does not follow, and a paused body arrives paused.
+A body told to stay where she is does not follow. The game never
+migrates the body itself: the helper swallows the world's player-despawn
+events for her (playerspawner's handler calls a `playercontroller` an
+ownerless body does not have, which stopped the server). Wire details are
+in `../PROTOCOL.md`, section 6.
+
+### Keeping up with the player (0.3.4)
+
+The body only walks after the player it follows, so a wormhole, a boat, a
+beefalo ride or a wall used to leave it behind for good. When the player is
+far and walking does not bring her closer (8 s, or 2 s when they are very
+far), and she is not on an order, in a fight, asleep, fleeing, running
+from a fight on low health, walking to a light or warming at a fire, she
+reappears on walkable ground near them, out of their view when there is
+room, and walks the rest. Only the first catch-up in 3 minutes starts a
+brain turn; the rest (a long beefalo ride) are silent. Never onto a boat: she waits on land and catches up when they
+land. When the player dies she knows they are a ghost, and giving a ghost a
+telltale heart revives them as a player's give does.
+
+### Headless sweep
+
+`scripts/dst-sweep/` (see its README) boots a forest + caves cluster with
+this helper and a probe mod, drives the real app module and bot runtime
+without a model, and runs scripted scenarios: shard moves, deaths, seasons,
+inventory, client-side construction of every survivor, world reloads.
 
 ## Credits
 

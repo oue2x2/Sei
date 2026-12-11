@@ -75,6 +75,9 @@ export type DstHeartbeat = z.infer<typeof DstHeartbeatSchema>;
 
 /* ── Summon offer (main watcher → mod, the /hello response) ─────────────── */
 
+/** 261212: at most this many item records ride a shard move (inventory + equipment). */
+export const DST_CARRY_MAX_ITEMS = 64;
+
 /**
  * What the watcher hands the mod once the bot runtime is listening: where to
  * POST observations, the per-summon token, and who to spawn next to.
@@ -94,6 +97,34 @@ export const DstSummonOfferSchema = z.object({
   nearUserid: z.string().max(64).default(''),
   /** Announce say() lines into the chat log as well as the speech bubble. */
   announce: z.boolean().default(true),
+  /**
+   * 261212: hand the offer ONLY to the shard that lists `nearUserid`, never
+   * to the master as a fallback. A body following its host between shards
+   * (or respawning while the host is mid-migration) waits for the host to
+   * arrive instead of standing alone where the host just left.
+   */
+  strict: z.boolean().optional(),
+  /**
+   * 261212: this Sei follows the host between shards, so the helper (0.3.4+)
+   * may despawn the body with its inventory packed when the host it follows
+   * takes stairs or a sinkhole (`despawned` with `migrate` + `carry`). An
+   * older Sei leaves it out and the body stays where it is, as before.
+   */
+  shardFollow: z.boolean().optional(),
+  /**
+   * 261212 review: a follow is never handed back to the shard the host just
+   * left (that shard can still list the host while they fade out at the
+   * stairs). Main only, stripped from the wire like `strict`; honoured until
+   * `avoidUntil` (epoch ms).
+   */
+  avoidShard: z.string().max(64).optional(),
+  avoidUntil: z.number().optional(),
+  /**
+   * 261212: what the body carried when it left the other shard (helper
+   * 0.3.4+), restored into the new body. The mod's own save records,
+   * opaque to Sei.
+   */
+  carry: z.array(z.unknown()).max(DST_CARRY_MAX_ITEMS).optional(),
   /** Epoch ms after which the offer is stale and must not be delivered. */
   expiresAt: z.number().finite(),
 });
@@ -120,6 +151,16 @@ export const DstListenMessageSchema = z.object({
   respawn: z.boolean().optional(),
   /** The host to respawn beside (the original summon's player); '' = any. */
   nearUserid: z.string().max(64).optional(),
+  /**
+   * 261212: the host took stairs or a sinkhole and the body followed: the
+   * old body is gone and a new one goes beside the host on the shard they
+   * arrive on (a strict offer, answered like a respawn). Not a death.
+   */
+  migrate: z.boolean().optional(),
+  /** 261212: the shard id the host left (the despawned event's migrate.from). */
+  fromShard: z.string().max(64).optional(),
+  /** 261212: the inventory the old body carried (DstSummonOffer.carry). */
+  carry: z.array(z.unknown()).max(DST_CARRY_MAX_ITEMS).optional(),
 });
 export type DstListenMessage = z.infer<typeof DstListenMessageSchema>;
 
@@ -134,6 +175,8 @@ export interface DstRespawnOfferReply {
   reason?: 'no_world' | 'no_host';
   nearUserid?: string;
   nearName?: string;
+  /** 261212: the host is between shards; the body waits for them (a longer deadline). */
+  waiting?: boolean;
 }
 
 /**
@@ -146,6 +189,10 @@ export const DstLivesMessageSchema = z.object({
   respawns: z.number().int().min(0).max(1000),
   deaths: z.number().int().min(0).max(1000),
   lastDeathCause: z.string().regex(/^[a-z0-9_]{1,32}$/).nullable().optional(),
+  /** 261212: times the body followed the host to the other shard. */
+  migrations: z.number().int().min(0).max(1000).optional(),
+  /** 261212: times the body was put back beside a host it lost (wormhole, boat, walls). */
+  catchups: z.number().int().min(0).max(1000).optional(),
 });
 export type DstLivesMessage = z.infer<typeof DstLivesMessageSchema>;
 

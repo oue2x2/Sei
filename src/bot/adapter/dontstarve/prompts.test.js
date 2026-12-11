@@ -8,6 +8,25 @@ import { createObservationState, createHandleRegistry } from './protocol.js'
 import { EventEmitter } from 'node:events'
 
 describe('DST prompts', () => {
+  it('261212: follow, catch-up and host-ghost addenda give facts and the job, never a line, no em dash', () => {
+    const texts = [
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'moved', player: 'Steve', caves: true, carried: 3, expected: 3 }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'moved', player: 'Steve', caves: false, carried: 1, expected: 3 }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'caughtup', player: 'Steve' }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'hostghost', player: 'Steve' }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'hostrevived', player: 'Steve' }),
+    ]
+    expect(texts[0]).toMatch(/followed Steve down into the caves.*Everything you carried came along.*dark/)
+    expect(texts[1]).toMatch(/back up to the surface.*2 of the things you carried did not make it/)
+    expect(texts[2]).toMatch(/fell far behind Steve/)
+    expect(texts[3]).toMatch(/Steve just died and is a ghost.*telltale heart/)
+    expect(texts[4]).toMatch(/Steve is alive again/)
+    for (const t of texts) {
+      expect(t).not.toMatch(/\u2014/)
+      expect(t).not.toMatch(/\{\w+\}/)
+    }
+  })
+
   it('keeps the say() contract and describes every registered verb', () => {
     expect(DST_BASELINE).toMatch(/Others cannot see your text output by default/)
     expect(DST_BASELINE).toMatch(/say\(\)/)
@@ -50,6 +69,10 @@ describe('DST prompts', () => {
     expect(describeAction('chop', true)).toMatch(/needs an axe in your inventory, which your body equips for you; without one the chop fails/)
     expect(describeAction('chop', true)).toMatch(/keeps the torch in hand/)
     expect(describeAction('give', true)).toMatch(/by exact name/)
+    // 261212 review: the ghost note only for a helper that can revive (0.3.4+).
+    expect(describeAction('give', true)).not.toMatch(/telltale heart/)
+    expect(describeAction('give', true, true)).toMatch(/ghost can only take a telltale heart/)
+    expect(describeAction('chop', true, true)).not.toMatch(/telltale/)
     expect(describeAction('goTo', true)).toBe(ACTION_DESCRIPTIONS.goTo)
   })
 

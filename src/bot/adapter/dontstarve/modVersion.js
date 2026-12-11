@@ -29,6 +29,9 @@ export function modVersionAtLeast(version, min) {
   return true
 }
 
+/** Mod 0.3.4: shard follow, catch-up, and give revives a ghost (telltale heart). */
+export const GHOST_REVIVE_MIN_MOD = '0.3.4'
+
 /** Does this mod run the 0.3.0 capability set (see CAPS_MIN_MOD)? */
 export function modHasCaps(version) {
   return modVersionAtLeast(version, CAPS_MIN_MOD)
