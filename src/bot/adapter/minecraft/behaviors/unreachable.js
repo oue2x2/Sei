@@ -135,7 +135,66 @@ export function agoWords(ms) {
 }
 
 export function clearUnreachable(bot) {
-  if (bot) bot._seiUnreachable = []
+  if (!bot) return
+  bot._seiUnreachable = []
+  if (bot._seiUnreachableMobs instanceof Map) bot._seiUnreachableMobs.clear()
+}
+
+// ── mobs ────────────────────────────────────────────────────────────────────
+// 261211 (quality pass 80): the same memory for a mob she went for and could
+// not reach. In the 12-11 scorecard (combat_night-02) she called attackEntity
+// four times in two minutes on a drowned (and a zombie) out in deep water:
+// each call walked to the bank, waited, and came back "still alive", and the
+// next hit or player line sent her at it again. A mob is noted by entity id
+// when a fight on it ends because it stayed out in deep water; a hit that
+// lands clears the note, and so does its death or leaving her view.
+
+export const UNREACHABLE_MOB_TTL_MS = 60 * 1000
+
+function mobStore(bot) {
+  if (!bot) return null
+  if (!(bot._seiUnreachableMobs instanceof Map)) bot._seiUnreachableMobs = new Map()
+  store(bot) // respawn hook
+  return bot._seiUnreachableMobs
+}
+
+/**
+ * Remember that the fight on `entity` ended because she could not get to it.
+ * @param {object} bot
+ * @param {{id:number, name?:string}} entity
+ * @param {string} why short reason ('deep water')
+ */
+export function noteUnreachableMob(bot, entity, why = 'deep water', now = Date.now()) {
+  const map = mobStore(bot)
+  if (!map || entity?.id == null) return
+  const had = map.get(entity.id)
+  map.set(entity.id, {
+    id: entity.id,
+    name: entity.name ?? had?.name ?? 'mob',
+    why,
+    tries: (had?.tries ?? 0) + 1,
+    first: had?.first ?? now,
+    last: now,
+    until: now + UNREACHABLE_MOB_TTL_MS,
+  })
+}
+
+/** The live note on this mob (entity or id), or null. Drops expired notes and mobs that left. */
+export function unreachableMob(bot, entityOrId, now = Date.now()) {
+  const map = bot?._seiUnreachableMobs
+  if (!(map instanceof Map) || !map.size) return null
+  const id = typeof entityOrId === 'object' && entityOrId !== null ? entityOrId.id : entityOrId
+  if (id == null) return null
+  const e = map.get(id)
+  if (!e) return null
+  if (e.until <= now || (bot.entities && !bot.entities[id])) { map.delete(id); return null }
+  return e
+}
+
+/** Forget the note on this mob (a hit landed on it, so it can be reached). */
+export function clearUnreachableMob(bot, id) {
+  const map = bot?._seiUnreachableMobs
+  if (map instanceof Map && id != null) map.delete(id)
 }
 
 /**

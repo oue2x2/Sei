@@ -1,7 +1,8 @@
 import pkg from 'mineflayer-pathfinder'
 import { pauseFollow, startFollow } from './follow.js'
 import { pursuitMovements } from './attack.js'
-import { deepWaterAt } from './swimOut.js'
+import { deepWaterAt, inWaterAt } from './swimOut.js'
+import { unreachableMob, clearUnreachableMob } from './unreachable.js'
 import { createThrottle } from '../../../brain/debounce.js'
 import { HOSTILE_MOBS, NO_MELEE_DEFEND, NO_AUTO_ENGAGE } from './hostiles.js'
 import { equipBestWeapon, keepWeaponInHand, lostWeaponUnarmed } from './weaponSelect.js'
@@ -13,6 +14,8 @@ const { goals } = pkg
 
 // Melee reach the server will accept a swing at. Matches attack.js's REACH.
 const REACH = 3.5
+// At or under this health every mob hit wakes the brain (see wakeForHit).
+const WATER_HIT_QUIET_HP = 10
 // Pursuit goal range while closing on a mob during a DEFEND engagement. Under
 // REACH so pathfinder parks the bot inside swing range on a moving target.
 const DEFEND_FOLLOW_RANGE = 2
@@ -482,8 +485,29 @@ export function startCombat(bot, config) {
     startFollow(bot, config, { keepMovements: foreign })
   }
 
+  // 261211 (quality pass 80): a hit from a mob she went for in the last
+  // minute and could not reach out in deep water (unreachable.js), that is
+  // still in the water, does not wake the brain again while she has more
+  // than half her health. In the 12-11 scorecard (combat_night-02) a drowned
+  // at the water's edge hit her, swam back out, and every hit sent her at it
+  // again: three attackEntity calls in 20 s, each "still alive". The swing
+  // back below still runs, and at half health or less every hit wakes her.
+  function wakeForHit(target, isPlayer) {
+    if (isPlayer || !target?.position) return true
+    if (!(Number(bot.health) > WATER_HIT_QUIET_HP)) return true
+    if (!unreachableMob(bot, target)) return true
+    return !inWaterAt(bot, target.position) && !deepWaterAt(bot, target.position)
+  }
+
   bot.on('entityHurt', (entity, source) => {
     if (entity !== bot.entity) {
+      // A mob noted as out of her reach in the water that gets hurt next to
+      // her was reached (her swing back, or the player's).
+      if (entity?.id != null && unreachableMob(bot, entity)) {
+        let d = Infinity
+        try { d = entity.position.distanceTo(bot.entity.position) } catch { d = Infinity }
+        if (d <= REACH + 1) clearUnreachableMob(bot, entity.id)
+      }
       // 260725 play/pause: a frozen bot does not come to anyone's rescue.
       if (bot._seiPaused) return
       if (isOwner(entity)) handleOwnerHurt(entity, source)
@@ -551,10 +575,12 @@ export function startCombat(bot, config) {
     // rapid follow-ups within the throttle window so a burst of entityHurt
     // events triggers exactly one LLM dispatch (and that dispatch happens
     // on the first hit, not after a 500ms quiet period).
-    if (bot._seiAttackThrottle) {
-      bot._seiAttackThrottle.throttle(`attacked:${target?.username ?? 'unknown'}`, attackedPayload, (p) => bot.emit('sei:attacked', p))
-    } else {
-      bot.emit('sei:attacked', attackedPayload)
+    if (wakeForHit(target, isPlayer)) {
+      if (bot._seiAttackThrottle) {
+        bot._seiAttackThrottle.throttle(`attacked:${target?.username ?? 'unknown'}`, attackedPayload, (p) => bot.emit('sei:attacked', p))
+      } else {
+        bot.emit('sei:attacked', attackedPayload)
+      }
     }
 
     // Auto-retaliate against mobs always, and against players ONLY when PvP mode

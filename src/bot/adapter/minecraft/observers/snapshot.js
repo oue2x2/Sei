@@ -4,7 +4,8 @@ import { vitals } from './vitals.js'
 import { world } from './world.js'
 import { facingLine } from '../facing.js'
 import { airLine } from '../behaviors/air.js'
-import { deepWaterLine, deepWaterAt } from '../behaviors/swimOut.js'
+import { deepWaterLine, deepWaterAt, inWaterAt } from '../behaviors/swimOut.js'
+import { unreachableMob, agoWords } from '../behaviors/unreachable.js'
 import { inventory, heldItem } from './inventory.js'
 import { wornArmor, offHandItem, wornCounts } from '../behaviors/armor.js'
 import { aroundFeet } from './blocks.js'
@@ -576,7 +577,14 @@ export function composeSnapshot(bot, opts = {}) {
       }
       // 261206 (quality pass 76): a hostile out in deep water says so, so a
       // turn does not send her (or the player) swimming after it.
-      if (HOSTILE_MOBS.has(e.name) && deepWaterAt(bot, e.position)) {
+      // 261211 (quality pass 80): one she already went for and could not
+      // reach out there keeps the tag while it bobs at the edge (one block
+      // in, the instant check flips), with when she tried.
+      const outThere = HOSTILE_MOBS.has(e.name) ? unreachableMob(bot, e) : null
+      if (outThere && inWaterAt(bot, e.position)) {
+        const tagText = `in the water, you could not reach it ${agoWords(Date.now() - outThere.last)} ago`
+        dists = dists ? `${dists.slice(0, -1)}; ${tagText})` : ` (${tagText})`
+      } else if (HOSTILE_MOBS.has(e.name) && deepWaterAt(bot, e.position)) {
         dists = dists ? `${dists.slice(0, -1)}; in deep water)` : ' (in deep water)'
       }
       // The player's own line and a companion's take no ", by <player>".

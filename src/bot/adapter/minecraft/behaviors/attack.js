@@ -12,7 +12,8 @@ import { givenDropFor } from '../observers/givenDrops.js'
 import { companionMovements } from './pathfind.js'
 import { followMovements } from './follow.js'
 import { noteCombat } from './autoEat.js'
-import { deepWaterAt, inDeepWater, swimToShore } from './swimOut.js'
+import { deepWaterAt, inDeepWater, inWaterAt, swimToShore } from './swimOut.js'
+import { noteUnreachableMob, unreachableMob, clearUnreachableMob, agoWords } from './unreachable.js'
 import { facesToward } from '../observers/aggro.js'
 
 const { goals } = pkg
@@ -388,7 +389,7 @@ export async function attackEntityAction(args, bot, config) {
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
 
-  const entity = resolveEntity(args, bot)
+  let entity = resolveEntity(args, bot)
   if (!entity) {
     if (isStaleHandle(args)) return 'stale target'
     const asked = typeof args?.entity === 'string' ? args.entity : (typeof args?.target === 'string' && !args.target.startsWith('#') ? args.target : null)
@@ -417,6 +418,14 @@ export async function attackEntityAction(args, bot, config) {
     return 'cannot attack global entity'
   }
 
+  // 261211 (quality pass 80): a mob she could not reach out in deep water a
+  // moment ago and that is still in the water is not gone after again. A
+  // call by type goes to another one of that type when there is one.
+  if (!(entity.type === 'player' || entity.username) && stillUnreachable(bot, entity)) {
+    const other = reachableSameName(bot, entity, args)
+    if (!other) return knownUnreachableMobResult(bot, entity)
+    entity = other
+  }
   const name = entity.name ?? entity.displayName ?? 'entity'
   const mobTarget = !(entity.type === 'player' || entity.username)
   const startHp = bot.health
@@ -427,7 +436,7 @@ export async function attackEntityAction(args, bot, config) {
   if (lowAtStart && !lowWhy) {
     const d = blocksFrom(bot, entity)
     const owner = ownerLabelOf(bot)
-    return `did not attack ${name}: you are at ${Math.round(startHp)} health, two hits from dying, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}, so you did not go after it. ${lowHpAdvice(bot)}`
+    return `did not attack ${name}: you are at ${Math.round(startHp)} health, two hits from dying, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}, so you did not go after it. ${lowHpAdvice(bot)}${ownerGapNote(bot)}`
   }
   // 261204 (quality pass 74): no weapon on her and one lying close by: pick
   // it up before the first swing (mobs only).
@@ -447,7 +456,7 @@ export async function attackEntityAction(args, bot, config) {
     if (unarmed && !lowHpMustFight(bot, entity)) {
       const d = blocksFrom(bot, entity)
       const owner = ownerLabelOf(bot)
-      return `did not attack ${name}: you have no weapon since you died, so your swings do 1 damage, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}. Get your weapon back while nothing stands by it (the weapon line in your snapshot says where it lies)${owner ? `, and otherwise stay at ${owner}'s side` : ''}.`
+      return `did not attack ${name}: you have no weapon since you died, so your swings do 1 damage, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}. Get your weapon back while nothing stands by it (the weapon line in your snapshot says where it lies)${owner ? `, and otherwise stay at ${owner}'s side` : ''}.${ownerGapNote(bot)}`
     }
   }
   // 261011: hold the best weapon owned before the first swing (mobs only).
@@ -528,7 +537,7 @@ export async function attackEntityAction(args, bot, config) {
     run.open = false
     if (ctx.tags > 0) {
       const one = ctx.tags === 1
-      result = { ...result, text: `${result.text}. You also hit ${one ? 'another hostile' : `${ctx.tags} other hostiles`} once on the way, so ${one ? 'it should be' : 'they should be'} coming after you now` }
+      result = { ...result, text: `${result.text.replace(/\.+$/, '')}. You also hit ${one ? 'another hostile' : `${ctx.tags} other hostiles`} once on the way, so ${one ? 'it should be' : 'they should be'} coming after you now` }
     }
     // A mob fight that ran its course says what it cost her. An abort or the
     // critical-health stop (which already names her health) does not.
@@ -538,7 +547,7 @@ export async function attackEntityAction(args, bot, config) {
       if (!bot.on && Number.isFinite(startHp) && Number.isFinite(bot.health)) taken = Math.max(0, startHp - bot.health)
       const died = Number.isFinite(minHp) && minHp <= 0
       const note = died ? '' : fightHealthNote(taken, bot.health, startHp)
-      if (note) result = { ...result, text: `${result.text}. ${note}` }
+      if (note) result = { ...result, text: `${result.text.replace(/\.+$/, '')}. ${note}` }
     }
     // 261204 (pass 74 rework): she fought at critical health because the mob
     // was on her or the player; say so, so the turn knows why it went ahead.
@@ -962,6 +971,7 @@ async function tagOther(currentId, ctx) {
     bot.lookAt?.(live.position.offset(0, live.height ? live.height * 0.5 : 0.5, 0), true)
     bot.attack(live)
     noteFought(bot, live.id)
+    clearUnreachableMob(bot, live.id)
     noteCombat(bot)
     bot.swingArm?.()
     ctx.tags++
@@ -1039,7 +1049,93 @@ export function inWaterResult(bot, entityId, name, hits, of) {
   const owner = ownerLabelOf(bot)
   const where = `deep water${d != null ? ` ${d} blocks from you` : ''}`
   const head = hits ? `${hits}/${of} hits on ${name}, then it went out into ${where}` : `the ${name} is out in ${where}`
-  return `${head}, so you stayed on dry ground instead of swimming after it. It is still alive. In deep water it has the upper hand and you could drown, so fight it if it comes back onto land${owner ? `, and keep ${owner} out of the water too` : ''}.`
+  return `${head}, so you stayed on dry ground instead of swimming after it. It is still alive. In deep water it has the upper hand and you could drown, so fight it if it comes back onto land${owner ? `, and keep ${owner} out of the water too` : ''}.${ownerGapNote(bot)}`
+}
+
+/**
+ * 261211 (quality pass 80): " You are N blocks from Alex." for a fight
+ * result that did not happen or ended early, or '' when the player is not in
+ * view. In the 12-11 scorecard she said "i'm right here" and "almost to
+ * you" while 20 blocks off; the line after a failed fight now has the real
+ * gap to go on.
+ */
+export function ownerGapNote(bot) {
+  const owner = ownerEntityOf(bot)
+  if (!owner?.position || !bot?.entity?.position) return ''
+  let d
+  try { d = bot.entity.position.distanceTo(owner.position) } catch { return '' }
+  if (!Number.isFinite(d)) return ''
+  const label = owner.username ?? 'the player'
+  return d < 2.5 ? ` You are right next to ${label}.` : ` You are ${Math.round(d)} blocks from ${label}.`
+}
+
+/** A fight that ended because the mob stayed out in deep water: note the mob (unreachable.js). */
+function noteWaterEnd(bot, entityId, text) {
+  if (!/^aborted/.test(String(text))) {
+    const live = bot.entities?.[entityId]
+    noteUnreachableMob(bot, live ?? { id: entityId }, 'deep water')
+  }
+  return text
+}
+
+/** The note on a mob that is still in the water and out of her reach, with her distance to it, else null. */
+function stillUnreachable(bot, entity) {
+  const note = unreachableMob(bot, entity)
+  if (!note || note.why !== 'deep water' || !entity?.position) return null
+  if (!inWaterAt(bot, entity.position) && !deepWaterAt(bot, entity.position)) return null
+  let dist
+  try { dist = bot.entity.position.distanceTo(entity.position) } catch { return null }
+  if (!Number.isFinite(dist) || dist <= REACH) return null
+  return { note, dist }
+}
+
+/**
+ * 261211 (quality pass 80): the noted mob (a fight on it ended in the last
+ * minute because it stayed out in deep water) is still in the water and out
+ * of reach: the refusal, else null. The 12-11 scorecard combat_night-02 went
+ * for the same drowned three times in 20 s (each a walk to the bank, a 4 s
+ * wait and "still alive"), and a zombie 14 blocks out in deep water once.
+ */
+export function knownUnreachableMobResult(bot, entity) {
+  const still = stillUnreachable(bot, entity)
+  if (!still) return null
+  const { note, dist } = still
+  const ago = agoWords(Date.now() - note.last)
+  noteUnreachableMob(bot, entity, note.why)
+  const tries = note.tries + 1
+  const name = entity.name ?? note.name
+  const owner = ownerEntityOf(bot)
+  let fromOwner = ''
+  if (owner?.position) {
+    try {
+      const o = entity.position.distanceTo(owner.position)
+      if (Number.isFinite(o)) fromOwner = ` and ${Math.max(1, Math.round(o))} from ${owner.username ?? 'the player'}`
+    } catch { fromOwner = '' }
+  }
+  return `did not go after the ${name}: it is the one you could not reach out in deep water ${ago} ago (this is try ${tries}), and it is still in the water ${Math.max(1, Math.round(dist))} blocks from you${fromOwner}. Fight it when it comes onto land or into your reach.${ownerGapNote(bot)}`
+}
+
+/**
+ * The call named a mob type and the one it resolved to is a noted mob still
+ * out in the water: the nearest other mob of that type within the name
+ * lookup bound that is not in deep water, else null.
+ */
+function reachableSameName(bot, entity, args) {
+  const byName = typeof args?.entity === 'string' || (typeof args?.target === 'string' && !args.target.startsWith('#'))
+  if (!byName || args?.entity_id != null || !entity?.name) return null
+  const me = bot.entity?.position
+  if (!me) return null
+  let best = null
+  let bestD = Infinity
+  for (const e of Object.values(bot.entities ?? {})) {
+    if (!e || e === entity || e === bot.entity || e.username || e.name !== entity.name || !e.position) continue
+    if (isDeadEntity(bot, e) || deepWaterAt(bot, e.position)) continue
+    if (stillUnreachable(bot, e)) continue
+    let d
+    try { d = e.position.distanceTo(me) } catch { continue }
+    if (Number.isFinite(d) && d <= NAMED_ENTITY_MAX_DIST && d < bestD) { best = e; bestD = d }
+  }
+  return best
 }
 
 /**
@@ -1059,7 +1155,7 @@ async function swimBackResult(bot, name, hits, of, signal, how) {
   const back = status === 'ashore' || status === 'not_needed'
     ? 'and swam back to dry ground'
     : 'and tried to swim back to shore, but you are still in the water'
-  return `${lead}${why} ${back}. It is still alive; fight it if it comes onto land.`
+  return `${lead}${why} ${back}. It is still alive; fight it if it comes onto land.${ownerGapNote(bot)}`
 }
 
 // ── 261206 (quality pass 76): creepers ─────────────────────────────────────
@@ -1214,11 +1310,11 @@ async function fightCreeper(entity, ctx) {
     const dist = distTo(live)
     if (dist > CREEPER_REACH) {
       if (deepWaterAt(bot, live.position)) {
-        if (inDeepWater(bot)) return done(await swimBackResult(bot, name, hits, of(), signal, 'in'))
+        if (inDeepWater(bot)) return done(noteWaterEnd(bot, entityId, await swimBackResult(bot, name, hits, of(), signal, 'in')))
         const held = await holdAtShore(bot, entityId, deadline, signal)
         if (held === 'aborted') return aborted()
         if (held === 'gone') return done(goneResult(name, hits, died()))
-        if (held === 'timeout') return done(inWaterResult(bot, entityId, name, hits, of()))
+        if (held === 'timeout') return done(noteWaterEnd(bot, entityId, inWaterResult(bot, entityId, name, hits, of())))
         continue
       }
       const res = await pursueUntilInReach(bot, entityId, CREEPER_REACH, deadline, signal, null, {
@@ -1228,7 +1324,7 @@ async function fightCreeper(entity, ctx) {
       })
       if (res === 'aborted') return aborted()
       if (res === 'gone') return done(goneResult(name, hits, died()))
-      if (res === 'swimming') return done(await swimBackResult(bot, name, hits, of(), signal, 'chase'))
+      if (res === 'swimming') return done(noteWaterEnd(bot, entityId, await swimBackResult(bot, name, hits, of(), signal, 'chase')))
       if (res === 'timeout') {
         return done(hits
           ? `${hits}/${of()} hits, then the ${name} stayed out of reach until time ran out`
@@ -1267,6 +1363,7 @@ async function fightCreeper(entity, ctx) {
       bot.lookAt?.(live.position.offset(0, live.height ? live.height * 0.5 : 0.5, 0), true)
       bot.attack(live)
       noteFought(bot, live.id)
+      clearUnreachableMob(bot, live.id)
       noteCombat(bot)
       bot.swingArm?.()
       hits++
@@ -1365,7 +1462,7 @@ async function fightOne(entity, ctx) {
       // chased a skeleton away from the player and died).
       const hpNow = bot.health
       if (mobTarget && Number.isFinite(hpNow) && hpNow > 0 && hpNow <= CRITICAL_HP && !lowHpMustFight(bot, live)) {
-        return done(`${hits}/${of()} hits on ${name}, then stopped: you are down to ${Math.round(hpNow)} health and it moved off, so you did not chase it. ${lowHpAdvice(bot)}`)
+        return done(`${hits}/${of()} hits on ${name}, then stopped: you are down to ${Math.round(hpNow)} health and it moved off, so you did not chase it. ${lowHpAdvice(bot)}${ownerGapNote(bot)}`)
       }
       // 261204 (pass 74): a mob on the player comes before this one.
       const onOwner = ctx.ownerMode && (ctx.switches ?? 0) < MAX_SWITCHES ? mobOnOwner(bot, entityId) : null
@@ -1376,11 +1473,11 @@ async function fightOne(entity, ctx) {
       // 261206 (quality pass 76): a target out in deep water is not chased
       // in. She waits on dry ground a few seconds for it to come out.
       if (deepWaterAt(bot, live.position)) {
-        if (inDeepWater(bot)) return done(await swimBackResult(bot, name, hits, of(), signal, 'in'))
+        if (inDeepWater(bot)) return done(noteWaterEnd(bot, entityId, await swimBackResult(bot, name, hits, of(), signal, 'in')))
         const held = await holdAtShore(bot, entityId, deadline, signal)
         if (held === 'aborted') return done(hits ? `aborted after ${hits}/${of()} hits on ${name}` : 'aborted')
         if (held === 'gone') return done(goneResult(name, hits, died()))
-        if (held === 'timeout') return done(inWaterResult(bot, entityId, name, hits, of()))
+        if (held === 'timeout') return done(noteWaterEnd(bot, entityId, inWaterResult(bot, entityId, name, hits, of())))
         continue
       }
       const leave = ctx.ownerMode ? () => (ctx.switches ?? 0) < MAX_SWITCHES && mobOnOwner(bot, entityId) != null : null
@@ -1404,7 +1501,7 @@ async function fightOne(entity, ctx) {
       if (res === 'aborted') return done(hits ? `aborted after ${hits}/${of()} hits on ${name}` : 'aborted')
       if (res === 'gone') return done(goneResult(name, hits, died()))
       if (res === 'out' || res === 'water') continue
-      if (res === 'swimming') return done(await swimBackResult(bot, name, hits, of(), signal, 'chase'))
+      if (res === 'swimming') return done(noteWaterEnd(bot, entityId, await swimBackResult(bot, name, hits, of(), signal, 'chase')))
       if (res === 'timeout') {
         return done(hits
           ? `${hits}/${of()} hits, then ${name} kept its distance until time ran out`
@@ -1432,7 +1529,7 @@ async function fightOne(entity, ctx) {
           if (res === 'aborted') return done(`aborted after ${hits}/${of()} hits on ${name}`)
           if (res === 'gone') return done(goneResult(name, hits, died()))
           if (res === 'out' || res === 'water') continue
-          if (res === 'swimming') return done(await swimBackResult(bot, name, hits, of(), signal, 'chase'))
+          if (res === 'swimming') return done(noteWaterEnd(bot, entityId, await swimBackResult(bot, name, hits, of(), signal, 'chase')))
           if (res === 'timeout') return done(`${hits}/${of()} hits, then ${name} kept its distance until time ran out`)
           live = bot.entities?.[entityId]
           if (!live) return done(goneResult(name, hits, died()))
@@ -1458,6 +1555,7 @@ async function fightOne(entity, ctx) {
       bot.lookAt?.(live.position.offset(0, live.height ? live.height * 0.5 : 0.5, 0), true)
       bot.attack(live)
       noteFought(bot, live.id)
+      clearUnreachableMob(bot, live.id)
       noteCombat(bot)
       bot.swingArm?.()
       hits++

@@ -100,6 +100,18 @@ export function deepWaterAt(bot, pos) {
   return below && isWaterBlock(at(bot, x, y - 2, z))
 }
 
+/**
+ * 261211 (quality pass 80): a body at `pos` is in water of any depth: its
+ * feet cell is water, or it floats right over water. Looser than
+ * deepWaterAt, for a mob she already failed to reach out in deep water that
+ * now bobs at the edge (one block in, or a step onto a shallow ledge).
+ */
+export function inWaterAt(bot, pos) {
+  if (!pos || ![pos.x, pos.y, pos.z].every(Number.isFinite)) return false
+  const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z)
+  return isWaterBlock(at(bot, x, y, z)) || isWaterBlock(at(bot, x, y - 1, z))
+}
+
 /** How deep the water is where she is (feet cell down to the bed), or 0. */
 export function waterDepth(bot, max = 24) {
   const c = feetCell(bot)

@@ -11,8 +11,8 @@ import { Vec3 } from 'vec3'
 import { createRegistry } from '../../registry.js'
 import { goTo, waitForBodyFree, PROGRESS_LEGS, PROGRESS_MIN_M, timedOutClosingIn, VERTICAL_HINT_RE } from './behaviors/pathfind.js'
 import { climbOut, escapeUp, findOpenColumn, isPassable, pitInfo, MIN_PIT_DEPTH } from './behaviors/climbOut.js'
-import { noteUnreachable, isUnreachableResult, unreachableDetail, knownUnreachableLine } from './behaviors/unreachable.js'
-import { swimToShore, inDeepWater, targetInWater } from './behaviors/swimOut.js'
+import { noteUnreachable, isUnreachableResult, unreachableDetail, knownUnreachableLine, unreachableMob, agoWords } from './behaviors/unreachable.js'
+import { swimToShore, inDeepWater, targetInWater, deepWaterAt, inWaterAt } from './behaviors/swimOut.js'
 import { resolveTerm } from './loose-terms.js'
 import { gatherAction } from './behaviors/mineVein.js'
 import { getHealedPos } from './observers/posHealer.js'
@@ -166,12 +166,22 @@ function findEntity(bot, name, maxDistance) {
     return { found: false, reason: `no ${name} within ${maxDistance} blocks${sensed}` }
   }
   const p = best.position
-  return {
+  const out = {
     found: true,
     id: name,
     pos: { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) },
     distance: Number(bestD.toFixed(1)),
   }
+  // 261211 (quality pass 80): a mob out in deep water says so. In the 12-11
+  // scorecard (combat_night-02) find answered a zombie 7 blocks down in a
+  // lake, and the goTo to its spot got stuck in the water 10 blocks from the
+  // scared player.
+  try {
+    const noted = unreachableMob(bot, best)
+    if (noted && inWaterAt(bot, p)) out.note = `it is in the water, and you could not reach it there ${agoWords(Date.now() - noted.last)} ago`
+    else if (deepWaterAt(bot, p)) out.note = 'it is out in deep water'
+  } catch {}
+  return out
 }
 
 // A walk that timed out farther than this from its target says nothing about
