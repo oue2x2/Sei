@@ -682,6 +682,7 @@ export async function createRuntime(config, hooks) {
       postPortMessage?.({
         type: 'dst-listen', port: link.port, token, migrate: true,
         nearUserid: _awaitingSpawn.migrate.userid || dst.nearUserid || '',
+        ...(_awaitingSpawn.migrate.from ? { fromShard: _awaitingSpawn.migrate.from.slice(0, 64) } : {}),
         ...(carry ? { carry } : {}),
       })
     } catch (err) {

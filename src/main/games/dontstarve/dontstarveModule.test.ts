@@ -96,9 +96,11 @@ describe('dontstarve GameModule', () => {
     watcher.handleHello({ ...master, players: [{ userid: 'KU_1', name: 'Steve' }] });
     watcher.handleHello({ ...caves, players: [] });
     const carry = [{ v: { h: 1 } }, { e: 'hands', r: { prefab: 'torch' } }];
-    const res = await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', migrate: true, nearUserid: 'KU_1', carry });
+    const res = await mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', migrate: true, nearUserid: 'KU_1', fromShard: '1', carry });
     // Still listed on the master when the body left (the host's entity goes right after).
     expect(res).toEqual({ ok: true, nearUserid: 'KU_1', nearName: 'Steve' });
+    // A master beat during the host's fade-out still lists them: never back there.
+    expect(watcher.handleHello({ ...master, players: [{ userid: 'KU_1', name: 'Steve' }] }).summon).toBeUndefined();
     // The host is between shards: on nobody's list. No shard gets the offer.
     expect(watcher.handleHello({ ...master, players: [] }).summon).toBeUndefined();
     expect(watcher.handleHello({ ...caves, players: [] }).summon).toBeUndefined();

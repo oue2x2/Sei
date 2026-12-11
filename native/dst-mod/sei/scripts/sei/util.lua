@@ -66,7 +66,9 @@ end
 function Util.FindPlayer(userid, near)
     local best, bestd = nil, math.huge
     for _, p in ipairs(AllPlayers or {}) do
-        if p:IsValid() and not p:HasTag("sei_companion") and (userid == nil or userid == "" or p.userid == userid) then
+        -- Not a player fading out at the stairs (playerspawner _despawning).
+        if p:IsValid() and not p:HasTag("sei_companion") and not p._despawning
+            and (userid == nil or userid == "" or p.userid == userid) then
             local d = near ~= nil and Util.DistXZ(near, p) or 0
             if d < bestd then best, bestd = p, d end
         end

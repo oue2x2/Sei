@@ -114,7 +114,9 @@ local function helloBody()
     local ws = TheWorld and TheWorld.state or {}
     local players = {}
     for _, p in ipairs(GLOBAL.AllPlayers or {}) do
-        if p:IsValid() and not p:HasTag("sei_companion") then
+        -- A player fading out at the stairs (playerspawner's _despawning,
+        -- 13 frames) is leaving: listing them sent a follow back here.
+        if p:IsValid() and not p:HasTag("sei_companion") and not p._despawning then
             players[#players + 1] = { userid = p.userid or "", name = p.name or "", prefab = p.prefab }
         end
     end

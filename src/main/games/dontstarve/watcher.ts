@@ -209,7 +209,9 @@ export function createDstWatcher(opts: DstWatcherOptions = {}): DstWatcher {
         offers.delete(id);
         continue;
       }
-      if (dstOfferShard(o.nearUserid, fresh, o.strict === true) !== key) continue;
+      const avoid = o.avoidShard && (o.avoidUntil ?? 0) > t ? o.avoidShard : null;
+      const pool = avoid ? fresh.filter((f) => f.hb.shard !== avoid) : fresh;
+      if (dstOfferShard(o.nearUserid, pool, o.strict === true) !== key) continue;
       offers.delete(id);
       return o;
     }
@@ -226,7 +228,7 @@ export function createDstWatcher(opts: DstWatcherOptions = {}): DstWatcher {
     emitIfChanged();
     const offer = takeOffer(key);
     if (!offer) return { ok: true, app: DST_HELLO_APP };
-    const { expiresAt: _drop, strict: _strict, ...wire } = offer;
+    const { expiresAt: _drop, strict: _strict, avoidShard: _avoid, avoidUntil: _avoidUntil, ...wire } = offer;
     const where = isDstMasterShard(parsed.data) ? 'master shard' : `${parsed.data.caves ? 'cave' : 'secondary'} shard`;
     log(`handing summon of ${wire.prefab} "${wire.name}" to the world, ${where} (bot port ${wire.botPort})`);
     return { ok: true, app: DST_HELLO_APP, summon: wire };

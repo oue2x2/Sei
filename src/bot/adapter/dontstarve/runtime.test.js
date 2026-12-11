@@ -299,7 +299,7 @@ describe('createRuntime + fake mod', () => {
     const carry = [{ v: { h: 0.8, u: 0.5, s: 0.9 } }, { e: 'hands', r: { prefab: 'torch' } }, { i: 1, r: { prefab: 'log', data: { stackable: { stack: 6 } } } }]
     await mod.event('despawned', { reason: 'followed host', migrate: { userid: 'KU_fake', name: 'Steve', worldid: '1337', from: '1' }, carry })
     const offer = await nextListen(h, 2)
-    expect(offer).toMatchObject({ type: 'dst-listen', migrate: true, nearUserid: 'KU_fake', carry })
+    expect(offer).toMatchObject({ type: 'dst-listen', migrate: true, nearUserid: 'KU_fake', fromShard: '1', carry })
     expect(offer.respawn).toBeUndefined()
     expect(offer.token).not.toBe(h.postPortMessage.mock.calls[0][0].token)
     expect(await pending).toMatch(/interrupted: you followed Steve/)

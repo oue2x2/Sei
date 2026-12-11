@@ -38,6 +38,12 @@ const OFFER_TTL_MS = 30_000;
  * same size and ends the session if the host never arrives.
  */
 const MIGRATE_OFFER_TTL_MS = 120_000;
+/**
+ * 261212 review: for this long a follow is never handed to the shard the
+ * host left. It can still list them while they fade out at the stairs, and
+ * nobody loads the other shard and comes back that fast.
+ */
+const MIGRATE_AVOID_FROM_MS = 20_000;
 
 export interface DstModuleDeps {
   loadConfig(): Promise<UserConfig>;
@@ -62,7 +68,7 @@ export interface DstGameModule extends GameModule {
    */
   setSummonOffer(
     characterId: string,
-    listen: Pick<DstListenMessage, 'port' | 'token' | 'respawn' | 'nearUserid' | 'migrate' | 'carry'> | null,
+    listen: Pick<DstListenMessage, 'port' | 'token' | 'respawn' | 'nearUserid' | 'migrate' | 'fromShard' | 'carry'> | null,
   ): Promise<DstOfferResult>;
   getInstallState(): Promise<DstInstallState>;
   /**
@@ -308,6 +314,7 @@ export function createDontStarveGameModule(overrides: Partial<DstModuleDeps> = {
         shardFollow: true,
         ...(strict ? { strict: true } : {}),
         ...(listen.carry?.length ? { carry: listen.carry } : {}),
+        ...(listen.migrate && listen.fromShard ? { avoidShard: listen.fromShard, avoidUntil: Date.now() + MIGRATE_AVOID_FROM_MS } : {}),
         expiresAt: Date.now() + (strict ? MIGRATE_OFFER_TTL_MS : OFFER_TTL_MS),
       };
       watcher.setSummonOffer(characterId, offer);

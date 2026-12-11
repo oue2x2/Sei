@@ -112,6 +112,14 @@ export const DstSummonOfferSchema = z.object({
    */
   shardFollow: z.boolean().optional(),
   /**
+   * 261212 review: a follow is never handed back to the shard the host just
+   * left (that shard can still list the host while they fade out at the
+   * stairs). Main only, stripped from the wire like `strict`; honoured until
+   * `avoidUntil` (epoch ms).
+   */
+  avoidShard: z.string().max(64).optional(),
+  avoidUntil: z.number().optional(),
+  /**
    * 261212: what the body carried when it left the other shard (helper
    * 0.3.4+), restored into the new body. The mod's own save records,
    * opaque to Sei.
@@ -149,6 +157,8 @@ export const DstListenMessageSchema = z.object({
    * arrive on (a strict offer, answered like a respawn). Not a death.
    */
   migrate: z.boolean().optional(),
+  /** 261212: the shard id the host left (the despawned event's migrate.from). */
+  fromShard: z.string().max(64).optional(),
   /** 261212: the inventory the old body carried (DstSummonOffer.carry). */
   carry: z.array(z.unknown()).max(DST_CARRY_MAX_ITEMS).optional(),
 });
