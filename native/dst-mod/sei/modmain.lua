@@ -263,6 +263,28 @@ local function guardPlayerDespawnEvents(world)
     end
 end
 
+-- ── the world closing with her out (261212) ────────────────────────────────
+-- The body is never saved (persists=false), and the save skips everything
+-- parented to it, so what she carried vanished whenever the host quit (the
+-- 0.3.3 listener waited for an "ms_shutdown" event the game never pushes).
+-- The shutdown save (Save and Quit, c_shutdown, the server stopping) calls
+-- ShardGameIndex:SaveCurrent(cb, true) after despawning the players: despawn
+-- her right before it, so her things are saved on the ground where she
+-- stood. An ordinary autosave leaves her alone.
+local function guardShutdownSave()
+    local idx = GLOBAL.ShardGameIndex
+    if idx == nil or idx.SaveCurrent == nil or idx._seiGuarded then return end
+    idx._seiGuarded = true
+    local save = idx.SaveCurrent
+    idx.SaveCurrent = function(self, cb, isshutdown, ...)
+        if isshutdown then
+            local ok, err = pcall(function() require("sei/companion").Despawn("world shutdown") end)
+            if not ok then log("shutdown despawn failed: " .. tostring(err)) end
+        end
+        return save(self, cb, isshutdown, ...)
+    end
+end
+
 AddSimPostInit(function()
     local TheWorld = GLOBAL.TheWorld
     if TheWorld == nil or not TheWorld.ismastersim then
@@ -279,11 +301,7 @@ AddSimPostInit(function()
         pcall(heartbeat)
     end, 1)
     guardPlayerDespawnEvents(TheWorld)
-    -- A world shutting down takes the body with it; drop it cleanly so the
-    -- inventory lands on the ground and the runtime hears despawned.
-    TheWorld:ListenForEvent("ms_shutdown", function()
-        pcall(function() require("sei/companion").Despawn("world shutdown") end)
-    end)
+    guardShutdownSave()
 end)
 
 -- Keep the json global referenced so a stripped build cannot drop it before
