@@ -25,6 +25,8 @@ export const EVENT_KINDS = Object.freeze([
   'survival', 'spawned', 'spawnfailed', 'despawned', 'result',
   // mod 0.3.4 (261212): sei/leader.lua
   'caughtup', 'leaderghost',
+  // mod 0.3.5 (261212): ghost mode, sei/ghost.lua
+  'ghost', 'revived',
 ])
 
 /** Command kinds the mod dispatches (commands.lua dispatch). */
@@ -33,6 +35,8 @@ export const COMMAND_KINDS = Object.freeze([
   'attack', 'flee', 'action', 'gather', 'build', 'container', 'lightfire', 'resync',
   // mod 0.3.0
   'give',
+  // mod 0.3.5 (261212): ghost mode
+  'revive', 'deathmode',
 ])
 
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
@@ -91,6 +95,13 @@ export function createObservationState() {
       followDist: typeof raw.followd === 'number' ? raw.followd : null,
       cmd: typeof raw.cmd === 'string' ? raw.cmd : null,
       inv, equip,
+      // helper 0.3.5 ghost mode: she is a ghost, the ways back she knows
+      // ([{k, d}] best first) and the touch stones she cannot use.
+      ghost: raw.ghost === true,
+      rez: Array.isArray(raw.rez) ? raw.rez.filter((o) => o && typeof o.k === 'string').slice(0, 6).map((o) => ({ k: o.k, d: typeof o.d === 'number' ? o.d : null })) : [],
+      rezSpent: typeof raw.rezspent === 'number' ? raw.rezspent : 0,
+      rezCharging: typeof raw.rezcharging === 'number' ? raw.rezcharging : 0,
+      reviving: raw.reviving === true,
     }
   }
 

@@ -199,6 +199,18 @@ local function selfBlock(inst)
             s.equip[tostring(slot)] = encodeItem(inst, item)
         end
     end
+    -- 0.3.5 ghost mode: she is a ghost, and the ways back she knows
+    -- (sei/ghost.lua, refreshed by the brain tick).
+    if inst:HasTag("playerghost") then
+        s.ghost = true
+        local w = inst.sei ~= nil and inst.sei.rez or nil
+        if w ~= nil then
+            s.rez = w.rez
+            s.rezspent = w.spent
+            s.rezcharging = w.charging
+        end
+        if inst:HasTag("reviving") then s.reviving = true end
+    end
     return s
 end
 

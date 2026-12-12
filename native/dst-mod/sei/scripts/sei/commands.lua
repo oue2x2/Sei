@@ -22,11 +22,23 @@ local Speak = require("sei/speak")
 local Events = require("sei/events")
 local Survivors = require("sei/survivors")
 local Reflexes = require("sei/reflexes")
+local Ghost = require("sei/ghost")
 
 local Commands = {}
 
 local POLL_RETRY_S = 1
 local CMD_TIMEOUT_S = 90
+-- A ghost may float a long way to a touch stone she saw (0.3.5).
+local REVIVE_TIMEOUT_S = 240
+-- Haunts in a row that did not bring her back before revive gives up.
+local REVIVE_TRIES = 3
+-- What a ghost can still do (0.3.5): move, follow, talk and haunt her way
+-- back. Everything else is answered with GHOST_TEXT.
+local GHOST_OK = {
+    say = true, stop = true, despawn = true, pause = true, fight = true, follow = true, unfollow = true,
+    ["goto"] = true, revive = true, resync = true, deathmode = true,
+}
+local GHOST_TEXT = "you are a ghost: until something revives you, you can only move, follow, talk and haunt (revive)"
 -- How far gather looks for loose items, plants and work targets (mod 0.3.0;
 -- was 20/24, and "none left nearby" came back while a grass field sat just
 -- past the edge).
@@ -531,12 +543,52 @@ local function giveNext(inst, cmd)
     return nil
 end
 
+--- 0.3.5 ghost mode: haunt the best way back (sei/ghost.lua). The game's
+--- own respawnfromghost listener ends the command (Ghost.Attach) when the
+--- haunt takes; a haunt that does not (a touch stone she already used, one
+--- that just went out) ends it here.
+local function reviveNext(inst, cmd)
+    if not inst:HasTag("playerghost") then
+        Commands.Finish(inst, cmd, true, "you are not a ghost")
+        return nil
+    end
+    if inst:HasTag("reviving") then return nil end
+    local st = cmd.state
+    st.tries = (st.tries or 0) + 1
+    if st.opt ~= nil and st.tries > REVIVE_TRIES then
+        Commands.Finish(inst, cmd, false, "haunting the " .. st.opt.label .. " did not bring you back")
+        return nil
+    end
+    if st.opt == nil then
+        local opt, why = Ghost.Pick(inst, cmd.source)
+        if opt == nil then
+            Commands.Finish(inst, cmd, false, why)
+            return nil
+        end
+        st.opt = opt
+    end
+    local opt = st.opt
+    if opt.k == "effigy" then
+        return BufferedAction(inst, nil, ACTIONS.REMOTERESURRECT)
+    end
+    local target = opt.ent
+    if target == nil or not target:IsValid() or target.components.hauntable == nil then
+        Commands.Finish(inst, cmd, false, "the " .. opt.label .. " is gone or not ready")
+        return nil
+    end
+    return BufferedAction(inst, target, ACTIONS.HAUNT)
+end
+
 --- The command slot's getactionfn (brains/seibrain.lua). Returns a
 --- BufferedAction or nil (nil also when the command just finished).
 function Commands.NextAction(inst)
     local cmd = inst.sei and inst.sei.cmd or nil
     if cmd == nil then return nil end
     if inst.sg ~= nil and inst.sg:HasStateTag("busy") and cmd.kind ~= "container" then return nil end
+    if inst:HasTag("playerghost") and not GHOST_OK[cmd.kind] then
+        Commands.Finish(inst, cmd, false, GHOST_TEXT)
+        return nil
+    end
     if cmd.state.deadline ~= nil and cmd.kind ~= "gather" and cmd.kind ~= "container" and cmd.kind ~= "give" and GetTime() > cmd.state.deadline then
         Commands.Finish(inst, cmd, false, "timeout: " .. cmd.kind .. " took too long")
         return nil
@@ -549,6 +601,7 @@ function Commands.NextAction(inst)
         elseif cmd.kind == "container" then action = containerNext(inst, cmd)
         elseif cmd.kind == "lightfire" then action = lightFireNext(inst, cmd)
         elseif cmd.kind == "give" then action = giveNext(inst, cmd)
+        elseif cmd.kind == "revive" then action = reviveNext(inst, cmd)
         end
     end, function(msg)
         Net.ReportError(msg)
@@ -562,7 +615,7 @@ end
 --- which the brain runs with dedicated nodes)?
 function Commands.IsActionSlot(cmd)
     return cmd ~= nil and (cmd.kind == "action" or cmd.kind == "gather" or cmd.kind == "build" or cmd.kind == "container"
-        or cmd.kind == "lightfire" or cmd.kind == "give")
+        or cmd.kind == "lightfire" or cmd.kind == "give" or cmd.kind == "revive")
 end
 
 -- ── dispatch ────────────────────────────────────────────────────────────────
@@ -577,6 +630,10 @@ end
 
 local function dispatch(inst, cmd)
     local kind = cmd.kind
+    if inst:HasTag("playerghost") and not GHOST_OK[kind] then
+        result(cmd.id, false, GHOST_TEXT)
+        return
+    end
     if kind == "say" then
         Speak.Say(inst, cmd.text, cmd.announce ~= false and inst.sei.announce)
         result(cmd.id, true, "said")
@@ -670,6 +727,19 @@ local function dispatch(inst, cmd)
         result(cmd.id, true, "running from danger")
     elseif kind == "action" or kind == "gather" or kind == "build" or kind == "container" or kind == "lightfire" or kind == "give" then
         slot(inst, cmd)
+    elseif kind == "revive" then
+        if not inst:HasTag("playerghost") then
+            result(cmd.id, false, "you are not a ghost")
+        else
+            slot(inst, cmd)
+            cmd.timeoutS = cmd.timeoutS or REVIVE_TIMEOUT_S
+            cmd.state.deadline = GetTime() + cmd.timeoutS
+        end
+    elseif kind == "deathmode" then
+        -- 0.3.5: the app keeps a dead body as a ghost (it decides; an app
+        -- that never says so despawns the corpse and respawns her itself).
+        inst.sei.ghostMode = cmd.mode == "ghost"
+        result(cmd.id, true, inst.sei.ghostMode and "ghost mode" or "respawn mode")
     elseif kind == "resync" then
         require("sei/perception").RequestFull()
         result(cmd.id, true, "ok")

@@ -38,6 +38,11 @@
 //                                (261104): after the respawn (or, for her last
 //                                death, right away), with the cause, where her
 //                                items dropped and what happens next (detail)
+//   bodyrevived -> onAttacked    attackerKind 'reflex', survivalKind 'revived'
+//                                (P1) emitted by the RUNTIME (ghost mode,
+//                                261212): she was a ghost and is alive again
+//   ghoststuck  -> onAttacked    attackerKind 'reflex', survivalKind
+//                                'ghoststuck': ten minutes a ghost, once
 //   spawned     -> onSpawn
 //   phase       -> a P3 idle tick with reason 'phase_change' via onIdleNudge
 //                  (the brain has no phase concept; the runtime enqueues it as
@@ -182,6 +187,8 @@ export function wireLinkEvents(link, handlers, opts) {
       caves: p.caves === true,
       carried: Number.isFinite(p.carried) ? p.carried : 0,
       expected: Number.isFinite(p.expected) ? p.expected : 0,
+      // 261212 ghost mode: she went as a ghost and is still one.
+      ...(p.ghost === true ? { ghost: true } : {}),
       count: 1,
     })
   })
@@ -214,6 +221,31 @@ export function wireLinkEvents(link, handlers, opts) {
     })
   })
 
+  const onBodyRevived = safe('onBodyRevived', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: 'a revival',
+      attackerKind: 'reflex',
+      survivalKind: 'revived',
+      revivedBy: typeof p.by === 'string' ? p.by : 'other',
+      player: p.player ? String(p.player) : null,
+      count: 1,
+    })
+  })
+
+  const onGhostStuck = safe('onGhostStuck', (p) => {
+    handlers.onAttacked?.({
+      attacker: null,
+      attackerLabel: 'a long time as a ghost',
+      attackerKind: 'reflex',
+      survivalKind: 'ghoststuck',
+      minutes: Number.isFinite(p.minutes) ? p.minutes : 10,
+      rez: Array.isArray(p.rez) ? p.rez : [],
+      player: p.player ? String(p.player) : null,
+      count: 1,
+    })
+  })
+
   const onSpawned = safe('onSpawn', () => { handlers.onSpawn?.() })
 
   const onPhase = safe('onPhase', (p) => {
@@ -236,6 +268,8 @@ export function wireLinkEvents(link, handlers, opts) {
   link.on('bodymoved', onBodyMoved)
   link.on('caughtup', onCaughtUp)
   link.on('leaderghost', onLeaderGhost)
+  link.on('bodyrevived', onBodyRevived)
+  link.on('ghoststuck', onGhostStuck)
   link.on('spawned', onSpawned)
   link.on('phase', onPhase)
   link.on('playerjoined', onPlayerJoined)
@@ -251,6 +285,8 @@ export function wireLinkEvents(link, handlers, opts) {
     link.off('bodymoved', onBodyMoved)
     link.off('caughtup', onCaughtUp)
     link.off('leaderghost', onLeaderGhost)
+    link.off('bodyrevived', onBodyRevived)
+    link.off('ghoststuck', onGhostStuck)
     link.off('spawned', onSpawned)
     link.off('phase', onPhase)
     link.off('playerjoined', onPlayerJoined)

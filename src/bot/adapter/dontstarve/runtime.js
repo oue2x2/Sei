@@ -28,6 +28,14 @@
 //     (dst-listen migrate:true, a strict offer), the inventory unpacked
 //     there, then the brain's `bodymoved` turn. Not a death: no respawn
 //     counted. Host never arrives: terminal GAME_WORLD_NOT_OPEN.
+//   death in ghost mode (261212, dontstarve.death_mode 'ghost' + helper
+//     0.3.5): the body stays in the world as a player ghost. No despawn, no
+//     respawn counted. The `ghost` event starts the brain's death turn
+//     (bodydied outcome 'ghost'); the body heads for a known way back (touch
+//     stone, Meat Effigy, Life Giving Amulet, portal) on its own, else follows
+//     the host. `revived` = the brain's revival turn (bodyrevived). Ten
+//     minutes a ghost = one more turn (ghoststuck). An older helper, or the
+//     setting off, keeps the respawn path above.
 //   stop()                                 => despawn command, brain stop, close
 //
 // The four exports every game runtime provides (see adapter/minecraft/runtime.js):
@@ -39,7 +47,7 @@ import { EventEmitter } from 'node:events'
 import { createDontStarveAdapter } from './index.js'
 import { classifyConnectError } from './errors.js'
 import { createObservationState, createHandleRegistry, CMD_HOLD_MS, CMD_RESULT_TIMEOUT_MS, HEARTBEAT_LOSS_MS } from './protocol.js'
-import { modHasCaps } from './modVersion.js'
+import { modHasCaps, modVersionAtLeast, GHOST_MODE_MIN_MOD } from './modVersion.js'
 import { isDarknessHit } from './darkness.js'
 import { createRespawnPolicy, describeDeathCause, sanitizeDeathCause, MAX_RESPAWNS, QUICK_DEATH_MS } from './respawn.js'
 
@@ -62,6 +70,29 @@ const RESPAWN_SPAWN_WAIT_MS = 15_000
  * machine); MIRROR of MIGRATE_OFFER_TTL_MS in main/games/dontstarve/index.ts.
  */
 const MIGRATE_SPAWN_WAIT_MS = 120_000
+/** Ghost mode: how often the runtime looks for a way back and counts ghost time. */
+const GHOST_CHECK_MS = 5_000
+/** Ghost mode: a ghost this long gets one brain turn about it. */
+export const GHOST_STUCK_MS = 10 * 60_000
+/** Ghost mode: if the helper never reports the ghost, the death turn runs anyway. */
+const GHOST_EVENT_WAIT_MS = 10_000
+/** How she came back to life (the mod's `revived.by`), for the prompt and analytics. */
+export const REVIVED_BY = Object.freeze(['heart', 'touchstone', 'effigy', 'amulet', 'watch', 'portal', 'other'])
+/** Ways back the mod reports in `ghost` / perception `rez`. */
+const REZ_KINDS = new Set(['touchstone', 'effigy', 'amulet', 'portal'])
+
+export function sanitizeRevivedBy(by) {
+  return REVIVED_BY.includes(by) ? by : 'other'
+}
+
+/** The mod's rez list, cleaned: [{k, d}] best first. */
+export function sanitizeRez(rez) {
+  if (!Array.isArray(rez)) return []
+  return rez
+    .filter((o) => o && REZ_KINDS.has(o.k))
+    .slice(0, 6)
+    .map((o) => ({ k: o.k, ...(Number.isFinite(o.d) ? { d: Math.round(o.d) } : {}) }))
+}
 /** MIRROR of DST_CARRY_MAX_ITEMS (src/shared/dstIpc.ts) and Carry.MAX_ITEMS (sei/carry.lua). */
 const DST_CARRY_MAX_ITEMS = 64
 /** How recent a darkness hit must be for a cause-less death to be the dark. */
@@ -103,6 +134,8 @@ export function adapterConfigFrom({ joinTarget, botUsername, character }) {
     prefab,
     survivorBrief,
     announce: jt.announce !== false,
+    // 261212: 'ghost' = stay a ghost until revived (helper 0.3.5+).
+    death_mode: jt.deathMode === 'ghost' ? 'ghost' : 'respawn',
   }
 }
 
@@ -397,6 +430,19 @@ export async function createRuntime(config, hooks) {
   let _migrations = 0
   // 261212: times sei/leader.lua put the body back beside a lost host.
   let _catchups = 0
+  // 261212 ghost mode. _ghost: null (alive or respawn mode) or the current
+  // ghost stretch {since, death, announced, tried, reviving, stuckTold, timer}.
+  const _ghostWanted = dst.death_mode === 'ghost'
+  let _ghost = null
+  let _ghostMsDone = 0
+  let _revivals = 0
+  let _revivedBy = null
+  /** Is ghost mode on for this body (the setting AND a helper that can)? */
+  const ghostMode = () => _ghostWanted && modVersionAtLeast(link.modVersion, GHOST_MODE_MIN_MOD)
+  // Test knobs (runtime.ghost.test.js), like respawn_delay_ms.
+  const ghostCheckMs = Number.isFinite(dst.ghost_check_ms) ? dst.ghost_check_ms : GHOST_CHECK_MS
+  const ghostStuckMs = Number.isFinite(dst.ghost_stuck_ms) ? dst.ghost_stuck_ms : GHOST_STUCK_MS
+  const ghostSeconds = () => Math.round((_ghostMsDone + (_ghost ? Date.now() - _ghost.since : 0)) / 1000)
   const policy = createRespawnPolicy({
     maxRespawns: Number.isFinite(dst.max_respawns) ? dst.max_respawns : MAX_RESPAWNS,
     quickDeathMs: Number.isFinite(dst.quick_death_ms) ? dst.quick_death_ms : QUICK_DEATH_MS,
@@ -405,7 +451,16 @@ export async function createRuntime(config, hooks) {
   /** Shape-only lives counters for bot_session_ended (main merges them). */
   function postLives() {
     try {
-      postPortMessage?.({ type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause, ...(_migrations ? { migrations: _migrations } : {}), ...(_catchups ? { catchups: _catchups } : {}) })
+      // ghostMode: 'respawn' (setting off), 'ghost', or 'ghost_unsupported'
+      // (setting on, the world runs a helper older than 0.3.5).
+      const mode = !_ghostWanted ? 'respawn' : (!_spawned || ghostMode()) ? 'ghost' : 'ghost_unsupported'
+      postPortMessage?.({
+        type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause,
+        ...(_migrations ? { migrations: _migrations } : {}), ...(_catchups ? { catchups: _catchups } : {}),
+        ghostMode: mode,
+        ...(_ghostWanted ? { ghostSeconds: ghostSeconds(), revivals: _revivals } : {}),
+        ...(_revivedBy ? { revivedBy: _revivedBy } : {}),
+      })
     } catch {}
   }
 
@@ -428,6 +483,7 @@ export async function createRuntime(config, hooks) {
     clearTimeout(_deathTimer); _deathTimer = null
     clearTimeout(_respawnTimer); _respawnTimer = null
     clearTimeout(_respawnDeadline); _respawnDeadline = null
+    if (_ghost) { clearInterval(_ghost.timer); clearTimeout(_ghost.eventWait); _ghost.timer = null }
   }
 
   async function dropBrain() {
@@ -472,6 +528,9 @@ export async function createRuntime(config, hooks) {
   // ── mod events that drive the lifecycle ──────────────────────────────────
   link.events.on('spawned', (info) => {
     if (_stopped) return
+    // Every body (first, respawned, moved) hears the death mode; a helper
+    // that never does despawns nothing itself, the runtime respawns her.
+    if (ghostMode()) void link.send({ kind: 'deathmode', mode: 'ghost' }, { timeoutMs: 5_000 })
     if (_deathState === 'respawning' && _awaitingSpawn) {
       onRespawned(info)
       return
@@ -486,6 +545,10 @@ export async function createRuntime(config, hooks) {
     clearTimeout(_spawnTimer); _spawnTimer = null
     if (typeof info?.session === 'string' && info.session) link.session = info.session
     logger.info(`[sei] DST survivor spawned (${info?.prefab ?? dst.prefab}) as "${info?.name ?? dst.username}", helper mod ${link.modVersion ?? '< 0.3.0'}`)
+    if (_ghostWanted && !ghostMode()) logger.info(`[sei] DST ghost mode needs helper ${GHOST_MODE_MIN_MOD}+ (the world runs ${link.modVersion ?? 'an older one'}): she respawns instead`)
+    // The death mode this session runs with reaches bot_session_ended even
+    // when she never dies.
+    postLives()
     bringUp(info).catch((err) => {
       logger.error(`[sei] DST bring-up failed: ${err && err.stack || err}`)
       fail(`DST_SPAWN_FAILED: ${err && err.message}`)
@@ -533,7 +596,7 @@ export async function createRuntime(config, hooks) {
   link.events.on('caughtup', () => { _catchups += 1; postLives() })
   link.events.on('attacked', (p) => { if (isDarknessHit(p, link.state)) _lastDarkHitAt = Date.now() })
   link.events.on('death', (raw) => {
-    if (_stopped || _deathState) return
+    if (_stopped || _deathState || _ghost) return
     const ev = sanitizeDeathCause(raw?.cause) === 'unknown' && Date.now() - _lastDarkHitAt < DARK_DEATH_WINDOW_MS
       ? { ...raw, cause: 'darkness' }
       : raw
@@ -551,6 +614,11 @@ export async function createRuntime(config, hooks) {
       causeText: describeDeathCause(ev),
     }
     const verdict = policy.onDeath({ cause: ev?.cause })
+    if (ghostMode()) {
+      becomeGhost(death)
+      postLives()
+      return
+    }
     postLives()
     if (verdict.action === 'respawn') {
       _deathState = 'respawning'
@@ -574,6 +642,105 @@ export async function createRuntime(config, hooks) {
         fail(finalMessage(verdict.reason))
       })()
     }, grace)
+  })
+
+  // ── ghost mode (261212) ──────────────────────────────────────────────────
+  /** The body died in ghost mode: hold the brain until the mod reports the
+   * ghost (the death animation runs first), then the death turn. */
+  function becomeGhost(death) {
+    _ghost = { since: Date.now(), death, announced: false, tried: new Set(), reviving: false, stuckTold: false, timer: null, eventWait: null, lastLives: Date.now() }
+    _respawnPending = true
+    logger.info('[sei] DST body is a ghost now (ghost mode): staying until revived')
+    _ghost.eventWait = setTimeout(() => announceGhost(null), Number.isFinite(dst.ghost_event_wait_ms) ? dst.ghost_event_wait_ms : GHOST_EVENT_WAIT_MS)
+    _ghost.timer = setInterval(ghostTick, ghostCheckMs)
+    if (typeof _ghost.timer.unref === 'function') _ghost.timer.unref()
+  }
+
+  function announceGhost(ev) {
+    if (_stopped || !_ghost || _ghost.announced) return
+    _ghost.announced = true
+    clearTimeout(_ghost.eventWait); _ghost.eventWait = null
+    _respawnPending = false
+    link.body.ghost = true
+    const rez = sanitizeRez(ev?.rez ?? link.state.self?.rez)
+    const death = _ghost.death ?? { pos: null, diedAt: Date.now(), causeText: null }
+    emitBodyDied(death, {
+      outcome: 'ghost',
+      rez,
+      spent: Number(ev?.spent) || 0,
+      charging: Number(ev?.charging) || 0,
+      caves: link.state.world?.caves === true,
+    })
+    // After the death turn has been queued, so her line comes first.
+    setImmediate(() => autoRevive(rez))
+  }
+
+  link.events.on('ghost', (ev) => {
+    if (_stopped || !ghostMode()) return
+    link.body.ghost = true
+    if (!_ghost) {
+      // A ghost body that arrived on another shard (a follow), or a ghost
+      // the runtime did not see die: keep counting, no new death turn.
+      _ghost = { since: Date.now(), death: null, announced: ev?.loading === true, tried: new Set(), reviving: false, stuckTold: false, timer: null, eventWait: null, lastLives: Date.now() }
+      _ghost.timer = setInterval(ghostTick, ghostCheckMs)
+      if (typeof _ghost.timer.unref === 'function') _ghost.timer.unref()
+    }
+    if (!_ghost.announced) announceGhost(ev)
+  })
+
+  /** Head for the best way back the body knows, once per kind of source. */
+  function autoRevive(rez) {
+    if (_stopped || !_ghost || !_ghost.announced || _ghost.reviving || link.paused || _deathState) return
+    const next = sanitizeRez(rez).find((o) => !_ghost.tried.has(o.k))
+    if (!next) return
+    const g = _ghost
+    g.tried.add(next.k)
+    g.reviving = true
+    logger.info(`[sei] DST ghost heads for a ${next.k}${Number.isFinite(next.d) ? ` (${next.d}m)` : ''}`)
+    void link.send({ kind: 'revive', source: next.k, timeoutS: 240 }, { timeoutMs: 250_000 }).then((text) => {
+      if (g !== _ghost) return
+      g.reviving = false
+      logger.info(`[sei] DST ghost revive: ${String(text).slice(0, 120)}`)
+    })
+  }
+
+  function ghostTick() {
+    const g = _ghost
+    if (_stopped || !g || !g.announced) return
+    // Mid-follow to the other shard there is no body to send anything to.
+    if (!_deathState) autoRevive(link.state.self?.rez)
+    const now = Date.now()
+    if (now - g.lastLives >= 60_000) { g.lastLives = now; postLives() }
+    if (!g.stuckTold && now - g.since >= ghostStuckMs) {
+      g.stuckTold = true
+      const rez = sanitizeRez(link.state.self?.rez)
+      link.events.emit('ghoststuck', {
+        minutes: Math.round((now - g.since) / 60_000),
+        rez,
+        player: link.playerName(),
+      })
+    }
+  }
+
+  link.events.on('revived', (ev) => {
+    if (_stopped || !_ghost) return
+    const by = sanitizeRevivedBy(ev?.by)
+    _ghostMsDone += Date.now() - _ghost.since
+    clearInterval(_ghost.timer)
+    clearTimeout(_ghost.eventWait)
+    _ghost = null
+    _respawnPending = false
+    link.body.ghost = false
+    _revivals += 1
+    _revivedBy = by
+    postLives()
+    logger.info(`[sei] DST body revived (${by}) after ${ghostSeconds()}s as a ghost this session`)
+    link.events.emit('bodyrevived', {
+      by,
+      hp: Number.isFinite(ev?.hp) ? ev.hp : null,
+      hpMax: Number.isFinite(ev?.hpmax) ? ev.hpmax : null,
+      player: link.playerName(),
+    })
   })
 
   function respawnDelay() {
@@ -684,6 +851,8 @@ export async function createRuntime(config, hooks) {
         nearUserid: _awaitingSpawn.migrate.userid || dst.nearUserid || '',
         ...(_awaitingSpawn.migrate.from ? { fromShard: _awaitingSpawn.migrate.from.slice(0, 64) } : {}),
         ...(carry ? { carry } : {}),
+        // Ghost mode: a ghost arrives as a ghost (helper 0.3.5).
+        ...(move.ghost === true && _ghost ? { ghost: true } : {}),
       })
     } catch (err) {
       logger.warn(`postPortMessage threw: ${err && err.message}`)
@@ -697,6 +866,8 @@ export async function createRuntime(config, hooks) {
     _respawnPending = false
     _deathState = null
     _migrations += 1
+    // A ghost on a new shard: the ways back there are new ones to try.
+    if (_ghost) { _ghost.tried = new Set(); _ghost.reviving = false }
     postLives()
     logger.info(`[sei] DST survivor followed ${move.migrate.name} (${info?.prefab ?? dst.prefab}), ${Number(info?.carried) || 0} of ${move.carried} items with her`)
     // Next tick, after the wires' onSpawn (greeting-guarded) has run.
@@ -708,6 +879,7 @@ export async function createRuntime(config, hooks) {
           caves: info?.caves === true,
           carried: Number(info?.carried) || 0,
           expected: move.carried,
+          ...(_ghost ? { ghost: true } : {}),
         })
       } catch (err) { logger.warn(`[sei] DST bodymoved emit threw: ${err && err.message}`) }
     })
@@ -800,6 +972,8 @@ export async function createRuntime(config, hooks) {
       get telemetry() { return _dash },
       async stop() {
         const wasLive = _spawned && !_stopped && _deathState !== 'respawning' && _deathState !== 'migrating'
+        // The ghost time so far reaches bot_session_ended.
+        if (_ghost && !_stopped) postLives()
         // A respawn offer may still be waiting in main's watcher.
         if (_awaitingSpawn) { try { postPortMessage?.({ type: 'dst-offer-cancel' }) } catch {} }
         _awaitingSpawn = null
@@ -827,7 +1001,12 @@ export async function createRuntime(config, hooks) {
       },
       handlePortMessage,
       /** Respawn counters (tests, diagnostics). */
-      get lives() { return { respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause } },
+      get lives() {
+        return {
+          respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause,
+          ...(_ghostWanted ? { ghost: _ghost != null, ghostSeconds: ghostSeconds(), revivals: _revivals, revivedBy: _revivedBy } : {}),
+        }
+      },
       /** Test seam: the loopback link (port, token, events). */
       get link() { return link },
     }

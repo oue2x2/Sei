@@ -56,8 +56,9 @@ const Target = z.string().min(1).describe('an entity handle like "#4" from the s
 /**
  * @param {object} args
  * @param {import('./runtime.js').Link} args.link
+ * @param {boolean} [args.ghostMode]  ghost mode is on (261212, helper 0.3.5+): registers revive
  */
-export function createDefaultRegistry({ link }) {
+export function createDefaultRegistry({ link, ghostMode = false }) {
   const registry = createRegistry()
   const { state, handles } = link
 
@@ -272,6 +273,15 @@ export function createDefaultRegistry({ link }) {
       if (to.guid != null) return link.send({ kind: 'give', item, count: args.count, guid: to.guid }, execOpts(cfg))
       return link.send({ kind: 'give', item, count: args.count, userid: to.userid }, execOpts(cfg))
     })
+  }
+
+  // revive (ghost mode, helper 0.3.5+): only a ghost can use it; the mod
+  // answers "you are not a ghost" otherwise.
+  if (ghostMode) {
+    registry.register('revive', z.object({
+      source: z.enum(['touchstone', 'effigy', 'amulet', 'portal']).optional(),
+    }), async (args, _bot, cfg) =>
+      link.send({ kind: 'revive', ...(args.source ? { source: args.source } : {}), timeoutS: 90 }, execOpts(cfg)))
   }
 
   registry.register('sleep', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {

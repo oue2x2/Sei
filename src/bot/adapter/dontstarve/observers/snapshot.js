@@ -11,6 +11,7 @@
 import { PERCEPTION_RADIUS } from '../protocol.js'
 import { survivorName } from '../survivors.js'
 import { computeAlerts } from './alerts.js'
+import { rezBlocked, rezList } from '../ghost.js'
 
 const BUCKET_CAP = 6
 const INV_CAP = 20
@@ -127,18 +128,26 @@ export function createSnapshotComposer({
       const weather = world.raining ? ', raining' : world.snowing ? ', snowing' : ''
       const left = typeof world.seasonDays === 'number' ? ` (${Math.max(0, Math.round(world.seasonDays))} days left)` : ''
       lines.push(`world: ${opts.worldTag ?? (dst?.label || 'the Constant')} | day ${world.day} ${world.season}${left}, ${world.phase}${weather} | air ${fmt1(world.temp)}`)
-      const warn = []
-      if (self.freezing) warn.push('FREEZING')
-      if (self.overheating) warn.push('OVERHEATING')
-      if (!self.inLight && (world.phase === 'night' || world.phase === 'dusk')) warn.push('IN THE DARK')
-      if (self.moist > 35) warn.push(`wet ${Math.round(self.moist)}%`)
-      lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | health ${pct(self.hp, self.hpMax)} hunger ${pct(self.hunger, self.hungerMax)} sanity ${pct(self.sanity, self.sanityMax)} | body temp ${fmt1(self.temp)} | light: ${self.inLight ? 'yes' : 'no'}${warn.length ? ` | ${warn.join(', ')}` : ''}`)
-      const inv = self.inv.slice(0, INV_CAP).map(itemLine)
-      lines.push(`inventory (${self.inv.length}): ${inv.length ? inv.join(', ') : 'empty'}`)
-      const changes = invDelta(self.inv)
-      if (changes.length) lines.push(`*** INVENTORY JUST CHANGED ***: ${changes.join(', ')}`)
-      const eq = Object.entries(self.equip).map(([slot, it]) => `${slot}=${it.prefab}`)
-      lines.push(`equipped: ${eq.length ? eq.join(' ') : 'nothing'}`)
+      // 261212 ghost mode: no vitals, no inventory, nothing to warn about.
+      if (self.ghost) {
+        const ways = rezList(self.rez)
+        const blocked = rezBlocked(self.rezSpent, self.rezCharging)
+        lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | you are a GHOST: you died and float as a ghost until something revives you${self.reviving ? ' | COMING BACK TO LIFE right now' : ''}`)
+        lines.push(`ghost: you can move, follow and talk, nothing else (no gathering, crafting, fighting or carrying). Ways back you know: ${ways || 'none yet'}${blocked ? `; not usable: ${blocked}` : ''}. A player can also give you a telltale heart.`)
+      } else {
+        const warn = []
+        if (self.freezing) warn.push('FREEZING')
+        if (self.overheating) warn.push('OVERHEATING')
+        if (!self.inLight && (world.phase === 'night' || world.phase === 'dusk')) warn.push('IN THE DARK')
+        if (self.moist > 35) warn.push(`wet ${Math.round(self.moist)}%`)
+        lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | health ${pct(self.hp, self.hpMax)} hunger ${pct(self.hunger, self.hungerMax)} sanity ${pct(self.sanity, self.sanityMax)} | body temp ${fmt1(self.temp)} | light: ${self.inLight ? 'yes' : 'no'}${warn.length ? ` | ${warn.join(', ')}` : ''}`)
+        const inv = self.inv.slice(0, INV_CAP).map(itemLine)
+        lines.push(`inventory (${self.inv.length}): ${inv.length ? inv.join(', ') : 'empty'}`)
+        const changes = invDelta(self.inv)
+        if (changes.length) lines.push(`*** INVENTORY JUST CHANGED ***: ${changes.join(', ')}`)
+        const eq = Object.entries(self.equip).map(([slot, it]) => `${slot}=${it.prefab}`)
+        lines.push(`equipped: ${eq.length ? eq.join(' ') : 'nothing'}`)
+      }
       const body = getBodyState() || {}
       const followEnt = self.follow != null ? state.ents.get(self.follow) : null
       const followLabel = body.followLabel ?? (followEnt ? (followEnt.name ?? followEnt.prefab) : null)
@@ -149,11 +158,13 @@ export function createSnapshotComposer({
         ? ` (${self.followDist != null ? `${Math.round(self.followDist)}m away` : `over ${PERCEPTION_RADIUS}m away`}, out of sight: while another command runs you stay behind)`
         : ''
       lines.push(`follow: ${followLabel ?? 'nobody'}${followFar} | fight back when hit: ${body.fight === false ? 'off' : 'on'}${self.target != null ? ` | fighting: ${state.ents.get(self.target)?.prefab ?? 'something'}` : ''}`)
-      if (prevHp != null && self.hp < prevHp - 0.5) lines.push(`recent_events: health -${Math.round(prevHp - self.hp)}`)
-      const habits = getHabits() ?? []
-      if (habits.length) lines.push(`your_habits (done on your own lately): ${habits.join('; ')}`)
-      const alerts = computeAlerts(state)
-      if (alerts.length) lines.push(`heads_up: ${alerts.map((a) => a.text).join('; ')}`)
+      if (!self.ghost) {
+        if (prevHp != null && self.hp < prevHp - 0.5) lines.push(`recent_events: health -${Math.round(prevHp - self.hp)}`)
+        const habits = getHabits() ?? []
+        if (habits.length) lines.push(`your_habits (done on your own lately): ${habits.join('; ')}`)
+        const alerts = computeAlerts(state)
+        if (alerts.length) lines.push(`heads_up: ${alerts.map((a) => a.text).join('; ')}`)
+      }
 
       const all = state.nearby()
       const used = new Set()
@@ -186,8 +197,9 @@ export function createSnapshotComposer({
       lines.push(`last_action_result: ${opts.lastActionResult ?? 'none'}`)
       if (Array.isArray(opts.companions) && opts.companions.length) lines.push(`companions here: ${opts.companions.join(', ')}`)
 
-      prevHp = self.hp
-      prevInv = self.inv.map((i) => ({ prefab: i.prefab, qty: i.qty }))
+      // A ghost's health is the game's placeholder; the revival sets it anew.
+      prevHp = self.ghost ? null : self.hp
+      prevInv = self.ghost ? null : self.inv.map((i) => ({ prefab: i.prefab, qty: i.qty }))
       return lines.join('\n')
     },
     reset() {

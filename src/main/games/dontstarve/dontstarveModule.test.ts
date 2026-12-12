@@ -123,6 +123,31 @@ describe('dontstarve GameModule', () => {
     expect(await mod2.setSummonOffer('c1', { port: 5000, token: 'tok-22345678', migrate: true, nearUserid: 'KU_1' })).toEqual({ ok: false, reason: 'no_world' });
   });
 
+  it('261212 ghost mode: the join target carries the death mode; a ghost follow asks for a ghost body, a living one never does', async () => {
+    const hello = { session: 'SESS', world: 'Sunny', day: 9, season: 'spring', phase: 'day', caves: false, players: [{ userid: 'KU_1', name: 'Steve' }] };
+    const ghostCfg = { dst_death_mode: 'ghost' } as unknown as UserConfig;
+    const { mod, watcher } = build(ghostCfg);
+    watcher.handleHello(hello);
+    expect((mod.getJoinTarget({ userConfig: ghostCfg, skinServerBaseUrl: null }) as DstJoinTarget).deathMode).toBe('ghost');
+    expect((mod.getJoinTarget({ userConfig: {} as UserConfig, skinServerBaseUrl: null }) as DstJoinTarget).deathMode).toBe('respawn');
+
+    const master = { session: 'SESS', shard: '1', mastershard: true, caves: false };
+    const caves = { session: 'SESS', shard: '1337', mastershard: false, caves: true };
+    const follow = async (ghost: boolean | undefined) => {
+      const b = build(ghostCfg);
+      b.watcher.handleHello({ ...master, players: [] });
+      await b.mod.setSummonOffer('c1', { port: 5000, token: 'tok-12345678', migrate: true, nearUserid: 'KU_1', fromShard: '1', ...(ghost !== undefined ? { ghost } : {}) });
+      return b.watcher.handleHello({ ...caves, players: [{ userid: 'KU_1', name: 'Steve' }] }).summon;
+    };
+    expect(await follow(true)).toMatchObject({ shardFollow: true, ghost: true });
+    expect(await follow(undefined)).not.toHaveProperty('ghost');
+    // A respawn is a fresh living body, whatever the listen says.
+    const b = build(ghostCfg);
+    b.watcher.handleHello(hello);
+    await b.mod.setSummonOffer('c1', { port: 5000, token: 'tok-32345678', respawn: true, nearUserid: 'KU_1', ghost: true });
+    expect(b.watcher.handleHello(hello).summon).not.toHaveProperty('ghost');
+  });
+
   it('pickRespawnHost prefers the original player', () => {
     const players = [{ userid: 'A', name: 'a' }, { userid: 'B', name: 'b' }];
     expect(pickRespawnHost(players, 'B')).toEqual({ userid: 'B', name: 'b' });

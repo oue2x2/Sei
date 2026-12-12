@@ -125,6 +125,11 @@ export const DstSummonOfferSchema = z.object({
    * opaque to Sei.
    */
   carry: z.array(z.unknown()).max(DST_CARRY_MAX_ITEMS).optional(),
+  /**
+   * 261212 ghost mode (helper 0.3.5+): the body that left the other shard
+   * was a ghost, so the new one arrives as a ghost (no revival by stairs).
+   */
+  ghost: z.boolean().optional(),
   /** Epoch ms after which the offer is stale and must not be delivered. */
   expiresAt: z.number().finite(),
 });
@@ -161,6 +166,8 @@ export const DstListenMessageSchema = z.object({
   fromShard: z.string().max(64).optional(),
   /** 261212: the inventory the old body carried (DstSummonOffer.carry). */
   carry: z.array(z.unknown()).max(DST_CARRY_MAX_ITEMS).optional(),
+  /** 261212: the body that moved was a ghost (DstSummonOffer.ghost). */
+  ghost: z.boolean().optional(),
 });
 export type DstListenMessage = z.infer<typeof DstListenMessageSchema>;
 
@@ -184,6 +191,10 @@ export interface DstRespawnOfferReply {
  * bot_session_ended (respawns, deaths, last_death_cause). The cause is a
  * game id (`darkness`, `hunger`, `spider`), never a player's name.
  */
+/** MIRROR of REVIVED_BY in src/bot/adapter/dontstarve/runtime.js. */
+export const DST_REVIVED_BY = ['heart', 'touchstone', 'effigy', 'amulet', 'watch', 'portal', 'other'] as const;
+export const DST_GHOST_MODES = ['respawn', 'ghost', 'ghost_unsupported'] as const;
+
 export const DstLivesMessageSchema = z.object({
   type: z.literal('dst-lives'),
   respawns: z.number().int().min(0).max(1000),
@@ -193,6 +204,17 @@ export const DstLivesMessageSchema = z.object({
   migrations: z.number().int().min(0).max(1000).optional(),
   /** 261212: times the body was put back beside a host it lost (wormhole, boat, walls). */
   catchups: z.number().int().min(0).max(1000).optional(),
+  /**
+   * 261212: the death mode this session ran: 'respawn', 'ghost', or
+   * 'ghost_unsupported' (ghost picked, the world runs a helper before 0.3.5).
+   */
+  ghostMode: z.enum(DST_GHOST_MODES).optional(),
+  /** 261212 ghost mode: seconds spent as a ghost this session. */
+  ghostSeconds: z.number().int().min(0).max(1_000_000).optional(),
+  /** 261212 ghost mode: times she was revived this session. */
+  revivals: z.number().int().min(0).max(1000).optional(),
+  /** 261212 ghost mode: what revived her last. */
+  revivedBy: z.enum(DST_REVIVED_BY).optional(),
 });
 export type DstLivesMessage = z.infer<typeof DstLivesMessageSchema>;
 
@@ -219,6 +241,11 @@ export interface DstJoinTarget {
   defaultPrefab: string;
   defaultBrief: string;
   announce: boolean;
+  /**
+   * 261212: UserConfig.dst_death_mode. 'ghost' = she stays a ghost until
+   * revived in game (helper 0.3.5+; an older helper keeps 'respawn').
+   */
+  deathMode?: 'respawn' | 'ghost';
 }
 
 /* ── World state (main → renderer, world:state) ─────────────────────────── */

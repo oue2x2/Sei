@@ -64,12 +64,25 @@ describe('DST fsm wires: survival routing', () => {
     expect(handlers.onAttacked).toHaveBeenCalledTimes(2)
   })
 
+  it('261212 ghost mode: a revival and a long time as a ghost each wake the brain once', () => {
+    const { link, handlers } = setup({ hasCaps: true })
+    link.emit('bodyrevived', { by: 'effigy', hp: 50, hpMax: 112, player: 'Steve' })
+    link.emit('ghoststuck', { minutes: 10, rez: [{ k: 'touchstone', d: 300 }], player: 'Steve' })
+    expect(handlers.onAttacked.mock.calls.map((c) => [c[0].attackerKind, c[0].survivalKind, c[0].player])).toEqual([
+      ['reflex', 'revived', 'Steve'], ['reflex', 'ghoststuck', 'Steve'],
+    ])
+    expect(handlers.onAttacked.mock.calls[0][0].revivedBy).toBe('effigy')
+    expect(handlers.onAttacked.mock.calls[1][0]).toMatchObject({ minutes: 10, rez: [{ k: 'touchstone', d: 300 }] })
+  })
+
   it('dispose unhooks everything', () => {
     const { link, handlers, dispose } = setup({ hasCaps: true })
     dispose()
     link.emit('survival', { what: 'retreat' })
     link.emit('caughtup', { player: 'Steve' })
     link.emit('leaderghost', { player: 'Steve', ghost: true })
+    link.emit('bodyrevived', { by: 'heart' })
+    link.emit('ghoststuck', { minutes: 10 })
     expect(handlers.onAttacked).not.toHaveBeenCalled()
   })
 })

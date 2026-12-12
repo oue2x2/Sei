@@ -27,13 +27,48 @@ describe('DST prompts', () => {
     }
   })
 
+  it('261212 ghost mode: death, revival, a long time a ghost, both ghosts, idle; facts and the job, never a line', () => {
+    const death = (detail) => eventAddendum('sei:death', { pos: { x: 3, y: 0, z: -10 }, detail: { outcome: 'ghost', cause: 'Spider', player: 'Steve', ...detail } })
+    const going = death({ rez: [{ k: 'touchstone', d: 40 }], spent: 0, charging: 0 })
+    const none = death({ rez: [], spent: 2, charging: 1 })
+    const texts = [
+      going, none,
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'revived', revivedBy: 'heart', player: 'Steve' }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'revived', revivedBy: 'nonsense', player: 'Steve' }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'ghoststuck', minutes: 10, rez: [], player: 'Steve' }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'hostghost', player: 'Steve' }, { ghost: true }),
+      eventAddendum('sei:idle', { quietMs: 90_000 }, { ghost: true, hasCaps: true }),
+      eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'moved', player: 'Steve', caves: true, carried: 0, expected: 0, ghost: true }),
+    ]
+    expect(going).toMatch(/DIED.*Spider.*You are a ghost now.*around 3,-10/)
+    expect(going).toMatch(/already floating to a touch stone \(40m away\)/)
+    expect(going).toMatch(/ONE short say\(\) line/)
+    expect(going).toMatch(/remember\(\)/)
+    expect(none).toMatch(/You know of no touch stone or effigy you can use \(not usable: 2 touch stones you already used .* and a touch stone still recharging\), so stay with Steve/)
+    expect(texts[2]).toMatch(/ALIVE again: a telltale heart brought you back/)
+    expect(texts[3]).toMatch(/something in the world brought you back/)
+    expect(texts[4]).toMatch(/ghost for about 10 minutes.*Do not bring it up again/)
+    expect(texts[5]).toMatch(/you are both ghosts now/)
+    expect(texts[6]).toMatch(/still a ghost, so there is nothing to gather/)
+    expect(texts[7]).toMatch(/You are still a ghost\./)
+    expect(texts[7]).not.toMatch(/stay close to a light/)
+    for (const t of texts) {
+      expect(t).not.toMatch(/\u2014/)
+      expect(t).not.toMatch(/\{\w+\}/)
+    }
+    // Alive, the host-ghost turn is the old one.
+    expect(eventAddendum('sei:attacked', { attackerKind: 'reflex', survivalKind: 'hostghost', player: 'Steve' })).toMatch(/Steve just died and is a ghost/)
+    expect(ACTION_DESCRIPTIONS.revive).toMatch(/Only while you are a ghost/)
+  })
+
   it('keeps the say() contract and describes every registered verb', () => {
     expect(DST_BASELINE).toMatch(/Others cannot see your text output by default/)
     expect(DST_BASELINE).toMatch(/say\(\)/)
     expect(DST_BASELINE).toMatch(/Don't Starve Together/)
     // With a 0.3.0 helper the registry is the full set (give included).
     const link = { events: new EventEmitter(), state: createObservationState(), handles: createHandleRegistry(), body: {}, playerName: () => null, send: async () => '', hasCaps: true }
-    const reg = createDefaultRegistry({ link })
+    // Ghost mode on (helper 0.3.5) registers revive as well.
+    const reg = createDefaultRegistry({ link, ghostMode: true })
     for (const name of reg.list()) expect(ACTION_DESCRIPTIONS[name], name).toBeTruthy()
     for (const name of Object.keys(ACTION_DESCRIPTIONS)) expect(reg.list(), name).toContain(name)
   })

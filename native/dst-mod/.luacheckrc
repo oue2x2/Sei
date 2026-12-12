@@ -8,7 +8,7 @@ globals = {
 }
 read_globals = {
   -- mod environment
-  "GetModConfigData", "AddSimPostInit", "AddPrefabPostInit", "modimport", "MODROOT",
+  "GetModConfigData", "AddSimPostInit", "AddPrefabPostInit", "AddComponentPostInit", "modimport", "MODROOT",
   -- engine
   "TheSim", "TheNet", "TheWorld", "AllPlayers", "Ents", "SpawnPrefab", "GetTime",
   "Vector3", "BufferedAction", "ACTIONS", "EQUIPSLOTS", "TUNING", "STRINGS",

@@ -156,7 +156,7 @@ describe('createRuntime + fake mod', () => {
     await mod.event('attacked', { label: 'something', stimuli: 'darkness', healthpct: 0.3 })
     await mod.event('death', { x: 1, z: 2, cause: 'NIL' })
     await waitFor(() => h.postPortMessage.mock.calls.some((c) => c[0]?.type === 'dst-lives'))
-    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 1, lastDeathCause: 'darkness' })
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 1, lastDeathCause: 'darkness', ghostMode: 'respawn' })
   })
 
   it('a death respawns the body beside the host under a new token, then gives the brain its death turn', async () => {
@@ -172,7 +172,7 @@ describe('createRuntime + fake mod', () => {
     expect(h.handlers.onDeath).not.toHaveBeenCalled()
     const { stillDying } = h.handlers.onDying.mock.calls[0][0]
     expect(stillDying()).toBe(true)
-    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 1, lastDeathCause: 'darkness' })
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 1, lastDeathCause: 'darkness', ghostMode: 'respawn' })
 
     // The corpse is despawned, then main is asked for a fresh body.
     const offer = await nextListen(h, 2)
@@ -201,7 +201,7 @@ describe('createRuntime + fake mod', () => {
     expect(h.onConnected).toHaveBeenCalledTimes(1)
     expect(h.onError).not.toHaveBeenCalled()
     expect(rt.lives).toEqual({ respawns: 1, deaths: 1, lastDeathCause: 'darkness' })
-    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 1, deaths: 1, lastDeathCause: 'darkness' })
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 1, deaths: 1, lastDeathCause: 'darkness', ghostMode: 'respawn' })
 
     // The new body takes commands on the new link.
     await waitFor(() => rt.link.state.hasFull)
@@ -268,7 +268,7 @@ describe('createRuntime + fake mod', () => {
     expect(h.onError.mock.calls[0][0].error).toBe('DST_DIED_TOO_OFTEN')
     expect(h.onError.mock.calls[0][0].message).toMatch(/died 2 times this session and came back 1 times/)
     expect(mod.received.some((c) => c.kind === 'despawn')).toBe(true)
-    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 1, deaths: 2, lastDeathCause: 'cold' })
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 1, deaths: 2, lastDeathCause: 'cold', ghostMode: 'respawn' })
   })
 
   it('two deaths in a row right after coming back end the session as DST_DANGEROUS_SPOT', async () => {
@@ -320,7 +320,7 @@ describe('createRuntime + fake mod', () => {
     expect(h.onConnected).toHaveBeenCalledTimes(1)
     expect(h.handlers.onDeath).not.toHaveBeenCalled()
     expect(rt.lives).toEqual({ respawns: 0, deaths: 0, lastDeathCause: null })
-    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 0, lastDeathCause: null, migrations: 1 })
+    expect(h.postPortMessage).toHaveBeenCalledWith({ type: 'dst-lives', respawns: 0, deaths: 0, lastDeathCause: null, migrations: 1, ghostMode: 'respawn' })
     expect(h.onError).not.toHaveBeenCalled()
   })
 

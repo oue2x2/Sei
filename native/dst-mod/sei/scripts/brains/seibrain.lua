@@ -25,6 +25,10 @@
 --               walk to (wormhole, boat, a ride) from the tick
 --   8. stand    still. The brain decides; the body does not wander.
 --
+-- A ghost (helper 0.3.5 ghost mode, sei/ghost.lua) runs its own short list
+-- instead: hold still while the game revives her, goto, the command slot
+-- (only revive reaches it, commands.lua refuses the rest), follow, stand.
+--
 -- Reflexes here never wait on the LLM (plan decision 4). What they did is
 -- reported through sei/events.lua so the brain can talk about it.
 
@@ -37,6 +41,7 @@ require("behaviours/panic")
 require("behaviours/standstill")
 
 local Commands = require("sei/commands")
+local Ghost = require("sei/ghost")
 local Events = require("sei/events")
 local Leader = require("sei/leader")
 local Reflexes = require("sei/reflexes")
@@ -292,6 +297,14 @@ local function reflexHolds(inst)
     return false
 end
 
+local function isGhost(inst)
+    return inst:HasTag("playerghost")
+end
+
+local function reviving(inst)
+    return inst:HasTag("reviving")
+end
+
 local function actionSlot(inst)
     return inst.sei ~= nil and not inst.sei.paused and Commands.IsActionSlot(inst.sei.cmd)
 end
@@ -328,9 +341,25 @@ function SeiBrain:OnStart()
     self.gearTarget = nil
     self.leader = {}
     if self.tickTask ~= nil then self.tickTask:Cancel() end
+    self.ticks = 0
     self.tickTask = inst:DoPeriodicTask(TICK_S, function()
         Util.Guard("brain.tick", function()
             Commands.Tick(inst)
+            -- 0.3.5: remember touch stones and effigies she passes, and while
+            -- a ghost keep her ways back current (every 2 s).
+            self.ticks = self.ticks + 1
+            if self.ticks % 4 == 0 then
+                Ghost.Scan(inst)
+                if isGhost(inst) and inst.sei ~= nil then inst.sei.rez = Ghost.Wire(inst) end
+            end
+            if isGhost(inst) then
+                -- Nothing of the living body's upkeep applies; keep up with
+                -- the leader and notice them dying or coming back.
+                if inst.sei ~= nil and not inst.sei.paused and not reviving(inst) then
+                    Leader.Tick(inst, self.leader, GetTime(), function() return false end)
+                end
+                return
+            end
             -- Report what the safety layer is doing (throttled) so the
             -- external brain can narrate it (sei:attacked kind 'reflex').
             local now = GetTime()
@@ -365,7 +394,19 @@ function SeiBrain:OnStart()
         end, require("sei/net").ReportError)
     end)
 
+    local ghost = PriorityNode({
+        WhileNode(function() return reviving(inst) end, "Reviving", StandStill(inst)),
+        WhileNode(function() return gotoSlot(inst) end, "GhostGoTo", SeiGoTo(inst)),
+        WhileNode(function() return actionSlot(inst) end, "GhostCommand",
+            DoAction(inst, function() return Commands.NextAction(inst) end, "SeiGhostCommand", true)),
+        WhileNode(function() return followTarget(inst) ~= nil end, "GhostFollow",
+            Follow(inst, function() return followTarget(inst) end, 2, inst.sei.followDist or 4, 14, true)),
+        StandStill(inst),
+    }, 0.25)
+
     local root = PriorityNode({
+        -- 0. a ghost (ghost mode, 0.3.5)
+        WhileNode(function() return isGhost(inst) end, "Ghost", ghost),
         -- 1. safety
         WhileNode(function() return onFire(inst) end, "OnFire", Panic(inst)),
         WhileNode(function() return shouldRunAway(inst) end, "LowHealthRunAway",

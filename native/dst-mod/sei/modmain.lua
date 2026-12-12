@@ -298,6 +298,14 @@ AddShardModRPCHandler("sei", "carried", function(_, key, okList)
     pcall(function() require("sei/carry").Confirm(key, okList) end)
 end)
 
+-- ── ghost mode (0.3.5) ──────────────────────────────────────────────────────
+-- Attunable:CanAttune wants a userid, which the ownerless body has empty, so
+-- she could never link to a Meat Effigy (sei/ghost.lua).
+AddComponentPostInit("attunable", function(self)
+    local ok, err = pcall(function() require("sei/ghost").PatchAttunable(self) end)
+    if not ok then log("attunable patch failed: " .. tostring(err)) end
+end)
+
 AddSimPostInit(function()
     local TheWorld = GLOBAL.TheWorld
     if TheWorld == nil or not TheWorld.ismastersim then

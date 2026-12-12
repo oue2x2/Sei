@@ -14,7 +14,8 @@ import { classifyConnectError } from './errors.js'
 import { createAlertWatcher, lightMeans, nudgesAllowed } from './observers/alerts.js'
 import { createHabitLog } from './observers/habits.js'
 import { createProgressionLatches, getProgression } from './observers/progression.js'
-import { GHOST_REVIVE_MIN_MOD, modVersionAtLeast } from './modVersion.js'
+import { GHOST_MODE_MIN_MOD, GHOST_REVIVE_MIN_MOD, modVersionAtLeast } from './modVersion.js'
+import { GHOST_ACTIONS, GHOST_REFUSAL } from './ghost.js'
 import {
   dstBaseline, worldPrimer, capabilityParagraph, actionRules, describeAction,
   eventAddendum, SESSION_END_CLAUSE, STUCK_NUDGES,
@@ -38,7 +39,11 @@ export function createDontStarveAdapter({ link, config, respawning }) {
   if (!link) throw new Error('createDontStarveAdapter: link required')
   if (!config) throw new Error('createDontStarveAdapter: config required')
   const dst = config.adapter?.dontstarve ?? {}
-  const registry = createDefaultRegistry({ link })
+  // 261212 ghost mode: the setting AND a helper that can (0.3.5). The
+  // adapter is built after the spawn, so the version is known here.
+  const ghostMode = dst.death_mode === 'ghost' && modVersionAtLeast(link.modVersion, GHOST_MODE_MIN_MOD)
+  const isGhost = () => link.body?.ghost === true
+  const registry = createDefaultRegistry({ link, ghostMode })
   // Mod 0.3.0+ (modVersion.js CAPS_MIN_MOD): survival habits, give, richer
   // perception. The adapter is built after the spawn, so the version is known
   // here and in the cached system prefix; an older helper keeps the 0.2
@@ -64,6 +69,9 @@ export function createDontStarveAdapter({ link, config, respawning }) {
     getActionSchema: (name) => registry.schema(name),
     getActionDescription: (name) => describeAction(name, hasCaps(), modVersionAtLeast(link.modVersion, GHOST_REVIVE_MIN_MOD)) || registry.description(name),
     executeAction: async (name, args, ctx = {}) => {
+      // A ghost moves, follows, talks (say is the brain's own tool) and
+      // haunts; every other verb gets the reason instead of a command.
+      if (isGhost() && !GHOST_ACTIONS.has(name)) return GHOST_REFUSAL
       const execConfig = { ...config, ...ctx }
       const result = await registry.execute(name, args, null, execConfig)
       latches.result(name, result)
@@ -82,7 +90,7 @@ export function createDontStarveAdapter({ link, config, respawning }) {
     worldPrimer: () => worldPrimer(dst.survivorBrief),
     capabilityParagraph: () => capabilityParagraph(hasCaps()),
     actionRules: () => actionRules(hasCaps()),
-    eventAddendum: (event, data) => eventAddendum(event, data, { hasCaps: hasCaps() }),
+    eventAddendum: (event, data) => eventAddendum(event, data, { hasCaps: hasCaps(), ghost: isGhost() }),
     /** The DST spine (observers/progression.js) for the heartbeat frontier. */
     getProgression: () => getProgression(link.state, latches),
 
@@ -119,7 +127,7 @@ export function createDontStarveAdapter({ link, config, respawning }) {
         allowNudges: () => nudgesAllowed(config.persona?.proactiveness),
       })
       const onObs = () => {
-        if (!hasCaps() || link.paused) return
+        if (!hasCaps() || link.paused || isGhost()) return
         const now = Date.now()
         if (now - lastCheck < ALERT_CHECK_MS) return
         lastCheck = now

@@ -128,3 +128,30 @@ describe('DST snapshot composer', () => {
     expect(c3.next({})).not.toContain('out of sight')
   })
 })
+
+describe('DST snapshot: ghost mode (261212)', () => {
+  it('says she is a ghost, what can bring her back and what cannot, with no vitals, inventory or alerts', () => {
+    const st = createObservationState()
+    const mod = createFakeMod({ botPort: 1, token: 'x' })
+    const frame = mod.frame(true)
+    frame.self.ghost = true
+    frame.self.rez = [{ k: 'touchstone', d: 41.3 }, { k: 'effigy', d: 500 }, { k: 'bogus' }]
+    frame.self.rezspent = 1
+    frame.self.inlight = false
+    st.apply(frame)
+    st.world.phase = 'night'
+    const composer = createSnapshotComposer({ state: st, handles: createHandleRegistry(), dst: { prefab: 'wilson' }, getBodyState: () => ({ fight: true, followLabel: 'Steve' }) })
+    const text = composer.next({})
+    expect(text).toMatch(/you: Wilson at \(10, -20\) \| you are a GHOST/)
+    expect(text).toMatch(/Ways back you know: a touch stone \(41m away\), your Meat Effigy; not usable: the touch stone you already used/)
+    expect(text).toMatch(/telltale heart/)
+    expect(text).not.toMatch(/health \d|inventory \(|equipped:|IN THE DARK|heads_up/)
+    frame.self.rez = []
+    frame.self.rezspent = 0
+    frame.self.reviving = true
+    st.apply({ ...mod.frame(true), self: { ...frame.self } })
+    const again = composer.next({})
+    expect(again).toMatch(/COMING BACK TO LIFE right now/)
+    expect(again).toMatch(/Ways back you know: none yet\. A player/)
+  })
+})

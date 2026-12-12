@@ -194,6 +194,12 @@ export const DontStarveAdapterSchema = z.object({
   cmd_hold_ms: z.number().int().min(0).max(5000).default(400),
   /** After a death, how long the brain gets to react before the session ends. */
   death_grace_ms: z.number().int().min(0).default(8_000),
+  /**
+   * 261212: what happens when she dies. 'respawn' = Sei brings her back
+   * beside the host (respawn.js); 'ghost' = she stays a ghost until revived
+   * in game (helper 0.3.5+, else respawn). UserConfig.dst_death_mode.
+   */
+  death_mode: z.enum(['respawn', 'ghost']).default('respawn'),
 })
 
 const AdapterSchema = z.object({

@@ -49,6 +49,7 @@ export async function handleDstPortMessage(a: DstPortGlueArgs): Promise<boolean>
       migrate: msg.migrate,
       fromShard: msg.fromShard,
       carry: msg.carry,
+      ghost: msg.ghost,
     });
     // A respawn or a move waits on this answer (no host = the session ends
     // instead of a body at the portal).

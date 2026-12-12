@@ -68,7 +68,7 @@ export interface DstGameModule extends GameModule {
    */
   setSummonOffer(
     characterId: string,
-    listen: Pick<DstListenMessage, 'port' | 'token' | 'respawn' | 'nearUserid' | 'migrate' | 'fromShard' | 'carry'> | null,
+    listen: Pick<DstListenMessage, 'port' | 'token' | 'respawn' | 'nearUserid' | 'migrate' | 'fromShard' | 'carry' | 'ghost'> | null,
   ): Promise<DstOfferResult>;
   getInstallState(): Promise<DstInstallState>;
   /**
@@ -256,6 +256,7 @@ export function createDontStarveGameModule(overrides: Partial<DstModuleDeps> = {
         defaultPrefab: DST_DEFAULT_SURVIVOR,
         defaultBrief: renderDstSurvivorBrief(DST_DEFAULT_SURVIVOR),
         announce: true,
+        deathMode: ctx.userConfig.dst_death_mode === 'ghost' ? 'ghost' : 'respawn',
       };
     },
     joinTargetMissingError: {
@@ -314,6 +315,7 @@ export function createDontStarveGameModule(overrides: Partial<DstModuleDeps> = {
         shardFollow: true,
         ...(strict ? { strict: true } : {}),
         ...(listen.carry?.length ? { carry: listen.carry } : {}),
+        ...(listen.migrate && listen.ghost ? { ghost: true } : {}),
         ...(listen.migrate && listen.fromShard ? { avoidShard: listen.fromShard, avoidUntil: Date.now() + MIGRATE_AVOID_FROM_MS } : {}),
         expiresAt: Date.now() + (strict ? MIGRATE_OFFER_TTL_MS : OFFER_TTL_MS),
       };

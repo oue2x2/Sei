@@ -5,17 +5,31 @@
  * row is GONE (260909): main binds the first free port of a fixed list and
  * the helper probes the same list, so there is nothing for the player to
  * set and nothing here to explain.
+ *
+ * 261212: "When a companion dies": come back on their own (the default, Sei
+ * respawns them beside the host) or stay a ghost until revived in game
+ * (UserConfig.dst_death_mode, helper 0.3.5+). Writes straight through like
+ * the Minecraft vision selector; takes effect at the next Play.
  */
 import React, { useEffect } from 'react';
 import { useT } from '../../lib/i18n';
 import type { GameSettingsSectionProps } from '../../lib/gameSettingsSections';
 import { Button } from '../Button';
+import { Seg } from '../Seg';
+import { InfoTip } from '../InfoTip';
 import { useDstStore } from './useDstStore';
 import settings from '../../screens/SettingsScreen.module.css';
 import styles from './dst.module.css';
 
-export function DstSettingsSection(_props: GameSettingsSectionProps): React.ReactElement {
+type DeathMode = 'respawn' | 'ghost';
+
+export function DstSettingsSection({ config, writeConfig }: GameSettingsSectionProps): React.ReactElement {
   const t = useT();
+  const deathMode: DeathMode = config?.dst_death_mode === 'ghost' ? 'ghost' : 'respawn';
+  const onSelectDeathMode = (mode: DeathMode): void => {
+    if (mode === deathMode) return;
+    void writeConfig({ dst_death_mode: mode });
+  };
   const install = useDstStore((s) => s.install);
   const installBusy = useDstStore((s) => s.installBusy);
   const refreshInstall = useDstStore((s) => s.refreshInstall);
@@ -59,6 +73,26 @@ export function DstSettingsSection(_props: GameSettingsSectionProps): React.Reac
           <span className={styles.pathValue}>{install.installPath}</span>
         </div>
       ) : null}
+      <div className={settings.row}>
+        <span className={settings.label}>
+          {t('When a companion dies')}
+          <InfoTip
+            label={t('About ghosts')}
+            text={t(
+              'As a ghost they stay in your world until you bring them back like a player: a telltale heart, a touch stone, a Meat Effigy or a Life Giving Amulet. Takes effect the next time you press Play.',
+            )}
+          />
+        </span>
+        <Seg
+          aria-label={t('When a companion dies')}
+          value={deathMode}
+          options={[
+            { value: 'respawn', label: t('Come back on their own') },
+            { value: 'ghost', label: t('Stay a ghost until revived') },
+          ]}
+          onChange={onSelectDeathMode}
+        />
+      </div>
     </>
   );
 }

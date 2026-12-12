@@ -61,6 +61,17 @@ describe('DST registry', () => {
     ])
   })
 
+  it('261212: registers revive only in ghost mode, and it sends the revive command', async () => {
+    const { link, sent } = fakeLink()
+    expect(createDefaultRegistry({ link }).list()).not.toContain('revive')
+    const reg = createDefaultRegistry({ link, ghostMode: true })
+    expect(reg.list()).toContain('revive')
+    expect(await reg.execute('revive', {}, null, {})).toBe('ok:revive')
+    expect(sent.at(-1)).toEqual({ kind: 'revive', timeoutS: 90 })
+    await reg.execute('revive', { source: 'effigy' }, null, {})
+    expect(sent.at(-1)).toEqual({ kind: 'revive', source: 'effigy', timeoutS: 90 })
+  })
+
   it('adds give for a 0.3.0 helper and hands an inventory item to the player', async () => {
     const { link, sent } = fakeLink()
     link.hasCaps = true

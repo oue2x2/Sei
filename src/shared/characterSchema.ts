@@ -1263,6 +1263,14 @@ export const UserConfigSchema = z.object({
    * here and NOT in character.metadata (metadata cloud-syncs verbatim and is
    * not editable on foreign characters). No `.default({})` on purpose.
    */
+  /**
+   * Don't Starve Together, when the companion dies (261212). 'respawn'
+   * (absent = this) = Sei brings them back beside the host a few seconds
+   * later; 'ghost' = they stay a ghost in the world until revived in game
+   * (telltale heart, touch stone, Meat Effigy, Life Giving Amulet). Needs
+   * helper 0.3.5; an older helper keeps 'respawn'. Settings > Games > DST.
+   */
+  dst_death_mode: z.enum(['respawn', 'ghost']).optional(),
   dst_survivor: z
     .record(
       z.object({

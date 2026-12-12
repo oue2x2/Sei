@@ -22,6 +22,7 @@ local Commands = require("sei/commands")
 local Survivors = require("sei/survivors")
 local Reflexes = require("sei/reflexes")
 local Carry = require("sei/carry")
+local Ghost = require("sei/ghost")
 
 local Companion = {}
 
@@ -72,6 +73,9 @@ function Companion.Summon(offer)
         -- 261212: Sei re-summons her beside the host on the other
         -- shard when the host she follows takes stairs or a sinkhole.
         shardFollow = offer.shardFollow == true,
+        -- 0.3.5: the app keeps her as a ghost when she dies (the
+        -- `deathmode` command; a ghost that followed the host is one).
+        ghostMode = offer.ghost == true,
     }
     Companion.inst = inst
     -- What the body carried on the shard it came from (a follow).
@@ -96,6 +100,7 @@ function Companion.Summon(offer)
     end)
     Reflexes.Attach(inst)
     Events.Attach(inst)
+    Ghost.Attach(inst)
     Perception.Start(inst)
     Commands.Start(inst)
     local ok, err = pcall(function()
@@ -106,6 +111,12 @@ function Companion.Summon(offer)
         Net.ReportError("SetBrain failed: " .. tostring(err))
         Companion.Despawn("brain failed")
         return nil, "brain failed: " .. tostring(err)
+    end
+    -- 0.3.5: a ghost that followed the host between shards stays a ghost
+    -- (no free revival by taking the stairs).
+    if offer.ghost == true then
+        local gok, gerr = pcall(function() Ghost.Become(inst) end)
+        if not gok then Net.ReportError("ghost on arrival failed: " .. tostring(gerr)) end
     end
     Events.Post("spawned", {
         guid = inst.GUID,
@@ -118,6 +129,7 @@ function Companion.Summon(offer)
         mod = require("sei/version"),
         carried = carried,
         caves = TheWorld:HasTag("cave"),
+        ghost = inst:HasTag("playerghost"),
     })
     return inst
 end
@@ -131,11 +143,17 @@ function Companion.OnPlayerMigrating(data)
     local who = data ~= nil and data.player or nil
     if who == nil or who == inst or who ~= inst.sei.follow then return end
     if inst.components.health ~= nil and inst.components.health:IsDead() then return end
+    -- 0.3.5: a ghost (health above 0 again, so not IsDead) follows only in
+    -- ghost mode, and arrives as a ghost. In respawn mode the app is about
+    -- to respawn her next to the host anyway; mid-revival she stays.
+    local ghost = inst:HasTag("playerghost")
+    if ghost and (not inst.sei.ghostMode or inst:HasTag("reviving")) then return end
     local move = {
         userid = who.userid or "",
         name = who.name or "",
         worldid = data.worldid ~= nil and tostring(data.worldid) or "",
         from = TheShard ~= nil and tostring(TheShard:GetShardId()) or "",
+        ghost = ghost or nil,
     }
     print("[sei] " .. tostring(move.name) .. " is leaving for shard " .. move.worldid .. ", the body follows")
     -- Next tick: this runs inside the migrator's event push. A body that

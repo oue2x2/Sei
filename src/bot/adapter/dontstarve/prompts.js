@@ -9,6 +9,8 @@
 // The say() contract is carried over from the Minecraft baseline verbatim in
 // intent: the text output is a private scratchpad, only say() speaks.
 
+import { rezBlocked, rezList, revivedLabel } from './ghost.js'
+
 const LEGACY_TOOLS = 'goTo, come, follow, gather, chop, mine, pick, pickup, craft, build, eat, equip, attack, flee, lightFire, cook, store, take, sleep, drop'
 const CAPS_TOOLS = `${LEGACY_TOOLS}, give`
 
@@ -30,6 +32,7 @@ Your memory is yours to keep and nothing writes it for you. The moment the playe
 `.trim()
 
 /** The surface baseline for a helper mod before 0.3.0 (no give). */
+
 export const DST_BASELINE = DST_BASELINE_TEMPLATE.replace('{tools}', LEGACY_TOOLS)
 /** The surface baseline for helper mod 0.3.0+ (modVersion.js CAPS_MIN_MOD). */
 export const DST_BASELINE_CAPS = DST_BASELINE_TEMPLATE.replace('{tools}', CAPS_TOOLS)
@@ -106,6 +109,7 @@ export const ACTION_DESCRIPTIONS = {
   sleep: 'Sleep in a tent or bedroll (`target`), or the nearest one. Restores sanity and health, costs hunger; only at night.',
   drop: 'Drop an `item` from your inventory on the ground (for the player to pick up).',
   give: 'Hand `count` (default 1) of `item` from your inventory or your hands to the player, or to `player` by exact name. It goes straight into their inventory; what does not fit drops at their feet. Walks to them first.',
+  revive: 'Only while you are a ghost: float to the best way back you know and haunt it to come back to life (a touch stone, your Meat Effigy, a Life Giving Amulet on the ground, or the portal). `source` picks one of those. Says why when nothing you know can revive you.',
 }
 
 /** Mod 0.3.0+ descriptions that differ: the body equips the right tool itself. */
@@ -190,11 +194,14 @@ export const ENTER_DARK_ADDENDUM = 'You just stepped into darkness ({phase}). If
  * `bodymoved`). Not a death and not an emergency: one natural line.
  */
 export const MOVED_ADDENDUM = 'You just followed {player} {where}, and you are standing next to them again.{items}{dark} Say one short line to {player} about it in your own voice, the way you would really react, then carry on with what you two were doing.'
+export const MOVED_GHOST = ' You are still a ghost.'
 export const MOVED_DARK = ' It is dark down here, so stay close to a light.'
 // 261212 (mod 0.3.4, sei/leader.lua): she fell far behind (a wormhole, a
 // boat, a ride) and her body found its way back to the player.
 export const CAUGHT_UP_ADDENDUM = 'You fell far behind {player} and just caught up with them again; they are close by now. If it fits, say one short line to {player} about it in your own voice, then carry on with what you two were doing.'
 export const HOST_GHOST_ADDENDUM = '{player} just died and is a ghost now. A ghost comes back to life when someone gives it a telltale heart (you can craft one from grass and a spider gland, it costs you some health), or at a touch stone, a meat effigy or with a life giving amulet. Say one short line to {player} in your own voice, the way you would really react, and if you can help bring them back, offer to or just do it.'
+// 261212 ghost mode (helper 0.3.5): she is a ghost too, so she cannot give a heart.
+export const HOST_GHOST_BOTH_ADDENDUM = '{player} just died too, so you are both ghosts now. A ghost cannot give anyone a telltale heart, so a touch stone, a Meat Effigy, a Life Giving Amulet or another player is the way back for each of you. Say one short line to {player} in your own voice, the way you would really react.'
 export const HOST_REVIVED_ADDENDUM = '{player} is alive again. Say one short line to them about it in your own voice if it fits, then carry on.'
 
 export const DEATH_ADDENDUM = 'You DIED{cause}. In Don\'t Starve Together an ownerless survivor does not come back as a ghost the player can revive, so this is the end of your body for now: everything you carried dropped where you fell (~{x},{z}). React in character in ONE short say() line (the player will need to summon you again), and if this session left something worth keeping, call remember() in the same turn.'
@@ -203,7 +210,33 @@ export const DEATH_ADDENDUM = 'You DIED{cause}. In Don\'t Starve Together an own
 export const DEATH_RESPAWNED_ADDENDUM = 'You DIED{cause} and you just came back in a fresh body next to {player}: health, hunger and sanity start fresh and your hands are empty, because everything you carried dropped where you fell (around {x},{z}).{left} Tell {player} about dying and coming back in ONE short say() line, in your own voice, the way you would really react, not a status report. Call remember() in the same turn with what killed you and what you will do differently so it does not happen again (for example staying in the light at night). If your dropped things are worth it and the spot is safe now, you can go get them.'
 export const DEATH_FINAL_ADDENDUM = 'You DIED{cause}, and this time you are not coming back this session: {why}. Everything you carried dropped where you fell (around {x},{z}). Say ONE short goodbye to {player} with say(), in your own voice (they can summon you again from Sei later). Call remember() in the same turn with what killed you, and anything else from this session worth keeping.'
 
+// 261212 ghost mode (helper 0.3.5, UserConfig.dst_death_mode 'ghost'): she
+// stays a ghost until revived. Facts and the job, never a line to copy.
+export const DEATH_GHOST_ADDENDUM = 'You DIED{cause}. You are a ghost now, floating where you fell (around {x},{z}), and everything you carried dropped there. You stay a ghost until something revives you: a telltale heart a player gives you, haunting a touch stone (each works once for you), a Meat Effigy linked to you, or a Life Giving Amulet. {plan} As a ghost you can move, follow and talk, nothing else. Tell {player} in ONE short say() line, in your own voice, the way you would really react, and what could bring you back if they can help. Say it this once: do not keep reminding them you are a ghost. Call remember() in the same turn with what killed you.'
+export const GHOST_PLAN_GOING = 'Your body is already floating to {first}.'
+export const GHOST_PLAN_NONE = 'You know of no touch stone or effigy you can use{blocked}, so stay with {player} until someone can help.'
+export const GHOST_REVIVED_ADDENDUM = 'You are ALIVE again: {by} brought you back. Coming back costs some of your max health, your hunger and sanity are low, and your things are still on the ground where you died. Say one short line to {player} in your own voice if it fits, then carry on. If your dropped things are worth it and the spot is safe now, go get them.'
+export const GHOST_STUCK_ADDENDUM = 'You have been a ghost for about {minutes} minutes now. {ways} If it fits, tell {player} once, in your own voice, what would bring you back (a telltale heart from them is quickest: grass and a spider gland, and it costs them some health). Do not bring it up again after this.'
+export const GHOST_IDLE_TEXT = '\n\nIDLE TICK. {quiet} with no new events. You are still a ghost, so there is nothing to gather, craft or build: stay with the player, or wait. Do not repeat that you are a ghost or ask again for help you already asked for. Talk only if you have something new to say, about the player or what they are doing; not calling say() is fine.'
+
 const fill = (tpl, vars) => Object.entries(vars).reduce((s, [k, v]) => s.split(`{${k}}`).join(String(v ?? '')), tpl)
+
+function ghostDeathAddendum(d, { cause, player, at }) {
+  const rez = Array.isArray(d?.rez) ? d.rez : []
+  const blocked = rezBlocked(d?.spent, d?.charging)
+  const plan = rez.length
+    ? fill(GHOST_PLAN_GOING, { first: rezList(rez.slice(0, 1)) })
+    : fill(GHOST_PLAN_NONE, { player, blocked: blocked ? ` (not usable: ${blocked})` : '' })
+  return fill(DEATH_GHOST_ADDENDUM, { cause, player, plan, ...at })
+}
+
+function ghostStuckAddendum(data) {
+  const rez = Array.isArray(data?.rez) ? data.rez : []
+  const ways = rez.length
+    ? `Your body is trying ${rezList(rez.slice(0, 1))}; if that does not work out, a player can still help.`
+    : 'You know of no touch stone or effigy you can use from here.'
+  return fill(GHOST_STUCK_ADDENDUM, { minutes: Number.isFinite(data?.minutes) ? data.minutes : 10, ways, player: data?.player || 'the player' })
+}
 
 function movedAddendum(data) {
   const expected = Number(data?.expected) || 0
@@ -215,7 +248,7 @@ function movedAddendum(data) {
     player: data?.player || 'the player',
     where: data?.caves ? 'down into the caves' : 'back up to the surface',
     items,
-    dark: data?.caves ? MOVED_DARK : '',
+    dark: (data?.ghost ? MOVED_GHOST : '') + (data?.caves && !data?.ghost ? MOVED_DARK : ''),
   })
 }
 
@@ -223,7 +256,8 @@ function movedAddendum(data) {
  * The adapter's eventAddendum: the ONLY source of DST event prose.
  * @param {string} event
  * @param {any} data
- * @param {{ hasCaps?: boolean }} [opts]  hasCaps: the helper runs mod 0.3.0+
+ * @param {{ hasCaps?: boolean, ghost?: boolean }} [opts]  hasCaps: the helper
+ *   runs mod 0.3.0+; ghost: she is a ghost right now (ghost mode, 261212)
  */
 export function eventAddendum(event, data, opts = {}) {
   const caps = opts?.hasCaps === true
@@ -233,6 +267,7 @@ export function eventAddendum(event, data, opts = {}) {
     const quiet = secs == null ? 'The world has gone quiet'
       : secs < 60 ? `The world has been quiet for about ${secs}s`
         : `The world has been quiet for about ${Math.round(secs / 60)} min`
+    if (opts?.ghost === true) return fill(GHOST_IDLE_TEXT, { quiet })
     let text = fill(caps ? IDLE_TICK_TEXT_CAPS : IDLE_TICK_TEXT, { quiet, stuck: STUCK_NUDGE })
     if (data?.reason === 'phase_change' && data?.phase) {
       text += ` The phase just changed to ${data.phase} (day ${data.day ?? '?'}).`
@@ -260,7 +295,9 @@ export function eventAddendum(event, data, opts = {}) {
       if (data?.survivalKind === 'ate') return fill(SURVIVAL_ATE, { item: data?.item ?? 'food' })
       if (data?.survivalKind === 'moved') return movedAddendum(data)
       if (data?.survivalKind === 'caughtup') return fill(CAUGHT_UP_ADDENDUM, { player: data?.player || 'the player' })
-      if (data?.survivalKind === 'hostghost') return fill(HOST_GHOST_ADDENDUM, { player: data?.player || 'the player' })
+      if (data?.survivalKind === 'hostghost') return fill(opts?.ghost === true ? HOST_GHOST_BOTH_ADDENDUM : HOST_GHOST_ADDENDUM, { player: data?.player || 'the player' })
+      if (data?.survivalKind === 'revived') return fill(GHOST_REVIVED_ADDENDUM, { by: revivedLabel(data?.revivedBy), player: data?.player || 'the player' })
+      if (data?.survivalKind === 'ghoststuck') return ghostStuckAddendum(data)
       if (data?.survivalKind === 'hostrevived') return fill(HOST_REVIVED_ADDENDUM, { player: data?.player || 'the player' })
       return fill(SURVIVAL_RETREAT, { label })
     }
@@ -280,6 +317,7 @@ export function eventAddendum(event, data, opts = {}) {
     const cause = typeof d?.cause === 'string' && d.cause
       ? ` (killed by ${d.cause}${la?.label && la.label !== d.cause ? `; the last thing that hit you was ${la.label}` : ''})`
       : la?.label ? ` (the last thing that hit you was ${la.label})` : ''
+    if (d?.outcome === 'ghost') return ghostDeathAddendum(d, { cause, player, at })
     if (d?.outcome === 'respawned') {
       const leftN = Number(d.respawnsLeft)
       const left = !Number.isFinite(leftN) ? ''

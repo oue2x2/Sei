@@ -36,3 +36,11 @@ export const GHOST_REVIVE_MIN_MOD = '0.3.4'
 export function modHasCaps(version) {
   return modVersionAtLeast(version, CAPS_MIN_MOD)
 }
+
+/**
+ * Mod 0.3.5: ghost mode. A dead body stays a player ghost (`deathmode`
+ * command), can be revived (Meat Effigy attunement, touch stone memory,
+ * `revive` command) and reports `ghost` / `revived`. An older helper keeps
+ * the respawn path whatever the setting says.
+ */
+export const GHOST_MODE_MIN_MOD = '0.3.5'

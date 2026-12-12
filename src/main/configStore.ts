@@ -882,6 +882,8 @@ export const RENDERER_SETTABLE_KEYS: readonly (keyof UserConfig)[] = [
   // 260926: the free-play-is-back banner's memory of the last wall.
   'free_play_wall',
   'vision_mode',
+  // 261212: Settings > Games > DST, when the companion dies.
+  'dst_death_mode',
   'stt_engine',
   'stt_local_fallback',
   'tts_engine',
