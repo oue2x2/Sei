@@ -1,4 +1,5 @@
 // src/behaviors/place.js — place a block against a reference face (D-22)
+import { adventureMode, adventureText } from './adventure.js'
 import { Vec3 } from 'vec3'
 import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
 import { reason } from '../../../brain/errStrings.js'
@@ -80,6 +81,8 @@ export async function placeBlockAction(args, bot, config) {
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
 
+  // 261212 (deep sweep): adventure mode places nothing; say why.
+  if (adventureMode(bot)) return adventureText('place', args.block)
   const itemName = args.block
   let invItem = bot.inventory.items().find((i) => i.name === itemName)
   if (!invItem && hasLiveInventory(bot)) {

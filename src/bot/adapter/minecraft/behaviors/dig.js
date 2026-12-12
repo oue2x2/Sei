@@ -5,6 +5,7 @@ import { goTo, stopPathfinderDig, dropWalkOpts } from './pathfind.js'
 import { equipBestTool, harvestNote } from './toolSelect.js'
 import { firstLine, truncate } from '../../../brain/errStrings.js'
 import { lowOnAir, surfaceForAir, airLevel, isWaterBlock } from './air.js'
+import { adventureMode, adventureText } from './adventure.js'
 
 export const DEFAULT_TIMEOUT_MS = 8000
 // Hard ceiling on the derived timeout below. Anything that needs longer than
@@ -97,6 +98,111 @@ export function enumerateDigCells(from, to, hollow) {
 }
 
 /**
+ * The name of the sand / gravel that will land on her when the block at `pos`
+ * breaks: a falling block right above it, and `pos` in her own column over
+ * her feet. Null otherwise.
+ */
+export function fallingOnto(bot, pos) {
+  const me = bot.entity?.position
+  if (!me || Math.floor(me.x) !== pos.x || Math.floor(me.z) !== pos.z || pos.y < Math.floor(me.y)) return null
+  let up = null
+  try { up = bot.blockAt?.(pos.offset(0, 1, 0)) ?? null } catch {}
+  return up && FALLS.test(up.name) ? up.name : null
+}
+
+export const FALLEN_BUDGET_MS = 9000
+const FALLEN_CLEAR_MS = 700
+
+/** Dig falling blocks out of her feet and head cells until both stay clear. Returns how many. */
+export async function digOffFallen(bot, signal, { budgetMs = FALLEN_BUDGET_MS, clearMs = FALLEN_CLEAR_MS } = {}) {
+  const end = Date.now() + budgetMs
+  let clearSince = Date.now()
+  let n = 0
+  while (Date.now() < end && !signal?.aborted) {
+    const me = bot.entity?.position
+    if (!me) break
+    let hit = null
+    for (const dy of [1, 0]) {
+      let b = null
+      try { b = bot.blockAt?.(new Vec3(Math.floor(me.x), Math.floor(me.y) + dy, Math.floor(me.z))) ?? null } catch {}
+      if (b && FALLS.test(b.name)) { hit = b; break }
+    }
+    if (!hit) {
+      if (Date.now() - clearSince >= clearMs) break
+      await new Promise((r) => setTimeout(r, 50))
+      continue
+    }
+    try {
+      const tool = bot.pathfinder?.bestHarvestTool?.(hit)
+      if (tool) await bot.equip(tool, 'hand')
+    } catch {}
+    try { await bot.dig(hit); n++ } catch { await new Promise((r) => setTimeout(r, 100)) }
+    clearSince = Date.now()
+  }
+  return n
+}
+
+export const LAVA_PREFIX = 'left '
+const isLava = (b) => b?.name === 'lava' || b?.name === 'flowing_lava'
+
+/**
+ * Lava that would get out if the block at `pos` broke: lava on top of it or
+ * on one of its four sides, or under it when she is standing on it. Lava
+ * under a block she is not standing on stays where it is. Returns the lava's
+ * position, or null.
+ */
+export function lavaTouching(bot, pos) {
+  const at = (dx, dy, dz) => { try { return bot.blockAt?.(pos.offset(dx, dy, dz)) ?? null } catch { return null } }
+  for (const [dx, dy, dz] of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+    if (isLava(at(dx, dy, dz))) return { x: pos.x + dx, y: pos.y + dy, z: pos.z + dz }
+  }
+  const me = bot.entity?.position
+  if (me && Math.floor(me.x) === pos.x && Math.floor(me.z) === pos.z && Math.floor(me.y - 0.01) === pos.y && isLava(at(0, -1, 0))) {
+    return { x: pos.x, y: pos.y - 1, z: pos.z }
+  }
+  return null
+}
+
+export function lavaText(blockName, x, y, z, lava) {
+  return `${LAVA_PREFIX}${blockName} @${x},${y},${z} alone: lava is touching it (lava at ${lava.x},${lava.y},${lava.z}) and breaking it lets the lava out onto you. Dig blocks that do not touch lava, or go another way, and tell the player there is lava here`
+}
+
+// 261212 (deep sweep): a break the server refuses. mineflayer clears the
+// block on its side the moment the swing ends, and a server that does not
+// allow the break (spawn protection, a land claim, adventure mode) sends the
+// block back a tick or two later. The dig used to answer "dug stone" with the
+// stone still standing, a cuboid counted it, and the model told the player it
+// was done.
+export const PROTECTED_PREFIX = 'could not break '
+/** The server gets this long after the swing to put the block back. */
+export const PUT_BACK_WAIT_MS = 350
+const FALLS = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel)$|concrete_powder$/
+
+/** True when the block that was just broken is standing there again. */
+export async function putBackByServer(bot, pos, blockName, brokeAt, signal, { waitMs = PUT_BACK_WAIT_MS } = {}) {
+  // brokeAt null: the block was never seen gone, so there is nothing to compare.
+  if (brokeAt == null) return false
+  const at = (p) => { try { return bot.blockAt?.(p) ?? null } catch { return null } }
+  // Sand or gravel with more of it on top: the next one falls into the hole,
+  // and that looks the same as a block put back. Never called protected.
+  if (FALLS.test(blockName)) {
+    let up = null
+    try { up = at(pos.offset(0, 1, 0)) } catch {}
+    if (up?.name === blockName) return false
+  }
+  const end = brokeAt + waitMs
+  while (Date.now() < end && !signal?.aborted) {
+    if (at(pos)?.name === blockName) return true
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return at(pos)?.name === blockName
+}
+
+export function protectedText(blockName, x, y, z) {
+  return `${PROTECTED_PREFIX}${blockName} @${x},${y},${z}: it broke and the server put it straight back, so this spot is protected (spawn protection, a land claim, or adventure mode). Nothing here can be broken by you. Do not retry; tell the player`
+}
+
+/**
  * Cuboid dig. Mirrors gatherAction loop discipline: per-cell signal
  * check, pre-pathfind to dig reach (range:3) ONLY when out of reach,
  * skip air cells silently (D-06), accumulate K/N + skipped count.
@@ -108,7 +214,8 @@ export async function digCuboid(args, bot, config) {
   const from = { x: args.x, y: args.y, z: args.z }
   const cells = enumerateDigCells(from, args.to, args.hollow === true)
   const total = cells.length
-  let dug = 0, skippedAir = 0
+  let dug = 0, skippedAir = 0, refused = 0
+  const lavaCells = []
 
   for (const c of cells) {
     if (signal?.aborted) return `aborted after ${dug}/${total}`
@@ -128,10 +235,20 @@ export async function digCuboid(args, bot, config) {
     const r = await digAction({ x: c.x, y: c.y, z: c.z }, bot, config)
     if (r === 'aborted') return `aborted after ${dug}/${total}`
     if (typeof r === 'string' && r.startsWith('dug ')) dug++
+    // 261212: two refused breaks in a row and the area is protected; the
+    // rest of the span would only be refused too.
+    if (typeof r === 'string' && r.startsWith(LAVA_PREFIX)) lavaCells.push(c)
+    if (typeof r === 'string' && r.startsWith(PROTECTED_PREFIX)) {
+      if (++refused >= 2) return `dug ${dug}/${total} (stopped: the server puts the blocks back when you break them here, so this area is protected: spawn protection, a land claim, or adventure mode. Do not retry; tell the player)`
+    } else refused = 0
     config?.onProgress?.({ dug, skippedAir, total, currentY: c.y })
   }
   const skipNote = skippedAir > 0 ? ` (${skippedAir} skipped air)` : ''
-  return `dug ${dug}/${total}${skipNote}`
+  const refusedNote = refused > 0 ? ' (the last block was put back by the server: that spot is protected)' : ''
+  const lavaNote = lavaCells.length
+    ? ` (left ${lavaCells.length} alone because lava is touching ${lavaCells.length === 1 ? 'it' : 'them'}, the first at ${lavaCells[0].x},${lavaCells[0].y},${lavaCells[0].z}: breaking ${lavaCells.length === 1 ? 'it' : 'those'} lets the lava out. Tell the player there is lava behind here)`
+    : ''
+  return `dug ${dug}/${total}${skipNote}${refusedNote}${lavaNote}`
 }
 
 /**
@@ -210,6 +327,17 @@ export async function digAction(args, bot, config) {
     return `cannot break ${blockName} at ${bx},${by},${bz} (unbreakable)`
   }
 
+  // 261212 (deep sweep): adventure mode. The server ignores the break and
+  // sends nothing back, so mineflayer kept the block as air on its side and
+  // the dig answered "dug stone" with the stone still standing.
+  if (adventureMode(bot)) return adventureText('break', blockName)
+
+  // 261212 (deep sweep): lava touching the block comes out when it breaks.
+  // Told to dig out a stone wall with lava behind it, she broke the block in
+  // front of the lava and died in it twice in a row.
+  const lava = lavaTouching(bot, block.position)
+  if (lava) return lavaText(blockName, bx, by, bz, lava)
+
   // Auto-equip the best tool we own for this block (see toolSelect.js). Runs
   // before every swing, including each cell of a cuboid and each block of a
   // gather; it no-ops when the right thing is already in hand, so the cost of
@@ -229,6 +357,7 @@ export async function digAction(args, bot, config) {
   const dropPos = { x: bx, y: by, z: bz }
   let pickupNote = ''
 
+  const fallsOnHer = fallingOnto(bot, block.position)
   bot._seiDigActive = (bot._seiDigActive ?? 0) + 1
   let digReleased = false
   const releaseDig = () => {
@@ -239,6 +368,14 @@ export async function digAction(args, bot, config) {
   const op = bot.dig(block)
     .then(async () => {
       releaseDig()
+      // mineflayer clears the block on its side when the swing ends. (Read
+      // now: a refusing server sends it back within a tick or two.)
+      let brokeAt = Date.now()
+      try { if (bot.blockAt?.(block.position)?.name === blockName) brokeAt = null } catch { brokeAt = null }
+      // 261212 (deep sweep): sand or gravel over the block she just broke
+      // above her own head falls onto her. Dig it off as it lands.
+      const fell = fallsOnHer ? await digOffFallen(bot, signal) : 0
+      if (fell > 0) pickupNote = ` (${fell} ${fallsOnHer} fell on you from above and you dug ${fell === 1 ? 'it' : 'them'} off)`
       // Walk onto the drop so mineflayer's auto-pickup fires. Best-effort:
       // bounded timeout, ignore result (if blocked, we still dug successfully).
       //
@@ -254,7 +391,10 @@ export async function digAction(args, bot, config) {
       // the model's arguments). The drop falls down the shaft to whoever
       // stands in it, and walking after it meant pathing into a 1x1 hole
       // with the player at the bottom.
-      if (config?.noDropWalk === true) return `dug ${blockName}${harvest ? '' : harvestNote(blockName)}`
+      if (config?.noDropWalk === true) {
+        if (await putBackByServer(bot, block.position, blockName, brokeAt, signal)) return protectedText(blockName, bx, by, bz)
+        return `dug ${blockName}${harvest ? '' : harvestNote(blockName)}`
+      }
       // 261207 (quality pass 77): an item in water floats up instead of
       // falling. The scan went on down through the water to the lake bed, so
       // she swam down after a drop that was rising away from her (12-07
@@ -281,8 +421,9 @@ export async function digAction(args, bot, config) {
         // 261025: with the action's signal, so a stop ends this walk too
         // instead of leaving the pathfinder walking for up to 3s.
         const r = await goTo(bot, dropPos.x, ly, dropPos.z, 1, PICKUP_TIMEOUT_MS, signal, dropWalkOpts(blockName))
-        if (r !== 'reached') pickupNote = ' (pickup walk did not reach)'
+        if (r !== 'reached') pickupNote += ' (pickup walk did not reach)'
       } catch {}
+      if (await putBackByServer(bot, block.position, blockName, brokeAt, signal)) return protectedText(blockName, bx, by, bz)
       return `dug ${blockName}${pickupNote}${harvest ? '' : harvestNote(blockName)}`
     })
     .catch((err) => {
