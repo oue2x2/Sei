@@ -44,6 +44,9 @@ const QUIET_ACTIONS = new Set([
   'setPvp', 'openContainer', 'openFurnace', 'stop', 'visualize',
 ])
 
+// Actions whose failures are kept too: the player was told it was coming.
+const KEEP_EVERY_OUTCOME = new Set(['shelter'])
+
 function clip(s, n = EVENT_TEXT_MAX) {
   let t = String(s ?? '').replace(/\s+/g, ' ').trim()
   // A result's first clause is the fact; what follows a ';' is advice for the
@@ -77,6 +80,14 @@ export function describeActionEvent(name, result) {
   if (!name || QUIET_ACTIONS.has(name)) return null
   const text = clip(resultText(result))
   if (!text) return null
+  // 261212 (quality pass 81): every shelter outcome but a bare abort is kept.
+  // She says she is building one before the call ends, and the player plans
+  // around it ("can we stay in the box till morning"). In the 12-11 compare
+  // (combat_night-01-B) "no shelter built yet: Alex is standing where a wall
+  // goes" was dropped here as a failure that changed nothing, the record kept
+  // only her "walls going up now", and a minute later she said "box is
+  // holding" with no box.
+  if (KEEP_EVERY_OUTCOME.has(name)) return text === 'aborted' ? null : `you used ${name}: ${text}`
   // "no coal within 4m", "no target", "no oak_log in inventory": a failure
   // that changed nothing, whatever the classifier makes of it.
   if (/^no\b/i.test(text)) return null

@@ -12,6 +12,7 @@ import { digAction } from './dig.js'
 import { digToolAction } from './digTool.js'
 import { goTo as realGoTo } from './pathfind.js'
 import { HOSTILE_MOBS } from './hostiles.js'
+import { noteShelterResult, clearShelterState } from './shelterState.js'
 
 // Wall layers (y range height); the roof sits one above. 261102 (pass 36):
 // 2, not 3. A 2-high room fits her and the player, and a 3x3 now takes 25
@@ -450,6 +451,7 @@ async function pitShelter(bot, config, deps, g) {
   }
   const plan = pitPlan(bot, { ...g, baseY })
   if (!plan) return null
+  if (g.state) g.state.plan = { cx, cz, baseY, size, pit: true }
   const inner = innerColumns(minX, maxX, minZ, maxZ)
   const roofFrom = { x: minX + 1, y: plan.roofY, z: minZ + 1 }
   const roofTo = { x: maxX - 1, y: plan.roofY, z: maxZ - 1 }
@@ -486,7 +488,12 @@ async function pitShelter(bot, config, deps, g) {
   // She stays outside (the player is in the middle): the dug blocks fall
   // down the shaft to them, so she gets the roof blocks first.
   const notes = []
-  if (!inside.me && blocksOnHand(bot, material) < roofNeed) {
+  // 261212 (quality pass 81): the same when the player is down in the pit
+  // with her. Their side of it drops its blocks to them, not her: in the
+  // 12-11 compare (combat_night-02-A) a 2x2 pit with the player in it came
+  // back "roof: built 1 of ~4 needed, then ran out of dirt", and the player
+  // was holding the dirt.
+  if ((!inside.me || inside.players.length) && blocksOnHand(bot, material) < roofNeed) {
     const roofTick = () => report(`digging up blocks for the pit's roof first (${Math.min(blocksOnHand(bot, material), roofNeed)} of the ${roofNeed} it needs so far). Nothing is dug in yet and there is no roof`)
     roofTick()
     const before = new Map(buildingKinds(bot, material).map(k => [k.name, k.n]))
@@ -564,7 +571,89 @@ async function pitShelter(bot, config, deps, g) {
   return `dug in: a ${size}x${size} pit shelter, ${PIT_DEPTH} blocks down at ${where} with the ground as its walls and a roof of ${roof.used.join(' and ') || material} (${roof.res}${extra}). Inside: ${whoText}, out of reach of mobs.${outside}${room} It has no door: any walk (follow, goTo) digs out of it again.`
 }
 
+/** Players standing in the bottom ring of the walls of a `size` shelter centered on cx,cz. */
+function ringPlayers(bot, cx, cz, size, baseY) {
+  const half = Math.floor((size - 1) / 2)
+  return playersInRing(bot, cx - half, cx - half + size - 1, cz - half, cz - half + size - 1, baseY)
+}
+
+/** The result when a player stands where a wall goes and stays there. */
+function blockedResult(bot, { who, at }, { cx, cz, size, baseY, have }) {
+  const where = `${at.x},${at.y},${at.z}`
+  if (size === 3) {
+    const h5 = 2, topY = baseY + WALL_HEIGHT - 1
+    const need5 = cellsNeeded(bot, { x: cx - h5, y: baseY, z: cz - h5 }, { x: cx + h5, y: topY, z: cz + h5 }, true) +
+      cellsNeeded(bot, { x: cx - h5, y: topY + 1, z: cz - h5 }, { x: cx + h5, y: topY + 1, z: cz + h5 }, false)
+    return `no shelter built yet: ${who} is standing where a wall goes (${where}), and a block cannot go where someone stands. A 3x3 shelter only has room inside for you. Ask ${who} to step a few blocks away and build it again, or build size 5 so you both fit inside (that needs ${need5} blocks, you have ${have}).`
+  }
+  return `no shelter built yet: ${who} is standing where a wall goes (${where}), and a block cannot go where someone stands. Ask ${who} to step into the middle with you or a few blocks away, then build it again.`
+}
+
+// 261212 (quality pass 81): how far the footprint may move to get a player
+// off its wall line.
+export const SHIFT_MAX = 2
+
+/**
+ * Where to put a `size` shelter asked for at cx0,cz0 so no player stands on
+ * its wall line. Unchanged when nobody does. When someone does and the room
+ * fits her and them, the nearest footprint within SHIFT_MAX that has them
+ * (and, if it can, her) inside the room and nobody on its walls, on ground
+ * within a block of the asked one. Returns { cx, cz, baseY, blocked, moved }:
+ * `blocked` lists who is still on the walls when no such spot exists.
+ */
+export function clearFootprint(bot, cx0, cz0, y0, size) {
+  const baseY0 = shelterBaseY(bot, cx0, y0, cz0)
+  const blocked = ringPlayers(bot, cx0, cz0, size, baseY0)
+  const stay = { cx: cx0, cz: cz0, baseY: baseY0, blocked, moved: null }
+  if (!blocked.length) return stay
+  // The people this shelter is for: on its walls or in its room now.
+  const theirs = playersNear(bot, { x: cx0 + 0.5, y: baseY0, z: cz0 + 0.5 }, size)
+    .filter(pl => blocked.some(b => b.who === pl.name) || insideRoom(pl.pos, cx0, cz0, size))
+  const roomCells = Math.max(0, size - 2) ** 2
+  if (roomCells < 1 + theirs.length) return stay
+  const me = bot.entity?.position
+  const cands = []
+  for (let dx = -SHIFT_MAX; dx <= SHIFT_MAX; dx++) {
+    for (let dz = -SHIFT_MAX; dz <= SHIFT_MAX; dz++) {
+      if (dx || dz) cands.push({ dx, dz })
+    }
+  }
+  const meIn = (c) => (insideRoom(me, cx0 + c.dx, cz0 + c.dz, size) ? 0 : 1)
+  cands.sort((a, b) => meIn(a) - meIn(b) || (Math.abs(a.dx) + Math.abs(a.dz)) - (Math.abs(b.dx) + Math.abs(b.dz)))
+  for (const { dx, dz } of cands) {
+    const cx = cx0 + dx, cz = cz0 + dz
+    const baseY = shelterBaseY(bot, cx, y0, cz)
+    if (Math.abs(baseY - baseY0) > 1) continue
+    if (solidAt(bot, cx, baseY - 1, cz) !== true) continue
+    if (!theirs.every(pl => insideRoom(pl.pos, cx, cz, size))) continue
+    if (ringPlayers(bot, cx, cz, size, baseY).length) continue
+    const names = blocked.map(b => b.who).filter((n, i, a) => a.indexOf(n) === i).join(' and ')
+    const steps = Math.abs(dx) + Math.abs(dz)
+    return { cx, cz, baseY, blocked: [], moved: `moved it ${steps} block${steps === 1 ? '' : 's'} from the spot asked for, so ${names} ended up inside it instead of on a wall line` }
+  }
+  return stay
+}
+
+/**
+ * shelter(). 261212 (quality pass 81): the outcome is also kept as a state
+ * for the snapshot (shelterState.js), so "is there a shelter" is something
+ * she can see after the result has scrolled out of her last_action_result.
+ */
 export async function shelterAction(args, bot, config, deps = {}) {
+  const state = { plan: null }
+  clearShelterState(bot)
+  let res
+  try {
+    res = await buildShelter(args, bot, config, deps, state)
+  } catch (err) {
+    noteShelterResult(bot, state.plan, 'no shelter built')
+    throw err
+  }
+  noteShelterResult(bot, state.plan, typeof res === 'string' ? res : '')
+  return res
+}
+
+async function buildShelter(args, bot, config, deps, state) {
   const walk = deps.goTo ?? realGoTo
   const digBlock = deps.digBlock ?? digToolAction
   // 261128 (pass 67): the in_flight line said only "shelter running" while it
@@ -600,10 +689,28 @@ export async function shelterAction(args, bot, config, deps = {}) {
   // did not snap took 32s, like before pass 74.
   if (named && !insideRoom(named.pos, Math.round(args.center.x), Math.round(args.center.z), size)) target = named
   else if (!args?.center && args?.size == null && nearMe.length) target = nearMe[0]
-  const cx = target ? Math.floor(target.pos.x) : args?.center ? Math.round(args.center.x) : Math.floor(p.x)
-  const cz = target ? Math.floor(target.pos.z) : args?.center ? Math.round(args.center.z) : Math.floor(p.z)
+  const cx0 = target ? Math.floor(target.pos.x) : args?.center ? Math.round(args.center.x) : Math.floor(p.x)
+  const cz0 = target ? Math.floor(target.pos.z) : args?.center ? Math.round(args.center.z) : Math.floor(p.z)
   const y0 = target ? Math.floor(target.pos.y + 0.01) : args?.center ? Math.floor(args.center.y) : Math.floor(p.y)
-  const baseY = shelterBaseY(bot, cx, y0, cz)
+  // 261212 (quality pass 81): a player on a wall line moves the shelter a
+  // block or two so they are inside it, before anything is dug. In the 12-11
+  // compare (combat_night-01-B) she dug dirt for 45 s, then found the player
+  // on a wall cell and built nothing.
+  const spot = clearFootprint(bot, cx0, cz0, y0, size)
+  const { cx, cz, baseY } = spot
+  if (state) state.plan = { cx, cz, baseY, size }
+  if (spot.blocked.length) {
+    // Nowhere close by is clear: give them the usual few seconds to step
+    // off now, and say so before any digging rather than after it.
+    let inRing0 = spot.blocked
+    const end0 = Date.now() + BODY_WAIT_MS
+    while (inRing0.length && Date.now() < end0) {
+      await sleep(BODY_POLL_MS)
+      if (signal?.aborted) return 'aborted'
+      inRing0 = ringPlayers(bot, cx, cz, size, baseY)
+    }
+    if (inRing0.length) return blockedResult(bot, inRing0[0], { cx, cz, size, baseY, have: blocksOnHand(bot, material) })
+  }
 
   const half = Math.floor((size - 1) / 2)
   const minX = cx - half
@@ -616,6 +723,7 @@ export async function shelterAction(args, bot, config, deps = {}) {
   const wallFrom = { x: minX, y: baseY, z: minZ }, wallTo = { x: maxX, y: topY, z: maxZ }
   const roofFrom = { x: minX, y: roofY, z: minZ }, roofTo = { x: maxX, y: roofY, z: maxZ }
   const notes = []
+  if (spot.moved) notes.push(spot.moved)
 
   // 1. Enough blocks for the whole shelter? 261019 (pass 19): the walls used
   // to need enough of ONE kind, so 20 planks and 30 dirt came back "1 short"
@@ -634,7 +742,7 @@ export async function shelterAction(args, bot, config, deps = {}) {
   const startedInside = !!sp && Math.floor(sp.x) > minX && Math.floor(sp.x) < maxX && Math.floor(sp.z) > minZ && Math.floor(sp.z) < maxZ
   let wentDigging = false
   if (have < need) {
-    const pit = await pitShelter(bot, config, deps, { size, material, cx, cz, baseY, minX, maxX, minZ, maxZ, report })
+    const pit = await pitShelter(bot, config, deps, { size, material, cx, cz, baseY, minX, maxX, minZ, maxZ, report, state })
     if (pit != null) return pit
     const before = new Map(buildingKinds(bot, material).map(k => [k.name, k.n]))
     const cands = supplyCandidates(bot, { cx, cz, baseY, minX, maxX, minZ, maxZ, doorX })
@@ -670,6 +778,18 @@ export async function shelterAction(args, bot, config, deps = {}) {
   // the edge of her block, or the player stood next to her where the wall
   // goes (combat_night eval: the same 3x3 shelter failed three times with
   // the player in a wall cell).
+  // 261212 (quality pass 81): the player can walk onto a wall line while she
+  // digs (12-11 compare, combat_night-01-B: 45 s of digging, then "no shelter
+  // built yet"). With the blocks in her bag by now, the shelter moves to a
+  // clear spot that has them inside and goes on from there, once.
+  if (!state?.replanned && playersInRing(bot, minX, maxX, minZ, maxZ, baseY).length) {
+    const again = clearFootprint(bot, cx, cz, baseY, size)
+    if (!again.blocked.length && (again.cx !== cx || again.cz !== cz)) {
+      if (state) state.replanned = true
+      const res = await buildShelter({ ...args, size, center: { x: again.cx, y: again.baseY, z: again.cz } }, bot, onProgress ? { ...config, onProgress } : config, deps, state)
+      return typeof res === 'string' && /^built shelter /.test(res) && again.moved ? res.replace(/\)$/, `; ${again.moved})`) : res
+    }
+  }
   const wallCells = enumerateBuildCells(wallFrom, wallTo, true)
   // After digging around, she goes back in the middle when that is where she
   // was going to be.
@@ -686,17 +806,7 @@ export async function shelterAction(args, bot, config, deps = {}) {
     if (signal?.aborted) return 'aborted'
     inRing = playersInRing(bot, minX, maxX, minZ, maxZ, baseY)
   }
-  if (inRing.length) {
-    const { who, at } = inRing[0]
-    const where = `${at.x},${at.y},${at.z}`
-    if (size === 3) {
-      const h5 = 2, y5 = baseY
-      const need5 = cellsNeeded(bot, { x: cx - h5, y: y5, z: cz - h5 }, { x: cx + h5, y: topY, z: cz + h5 }, true) +
-        cellsNeeded(bot, { x: cx - h5, y: roofY, z: cz - h5 }, { x: cx + h5, y: roofY, z: cz + h5 }, false)
-      return `no shelter built yet: ${who} is standing where a wall goes (${where}), and a block cannot go where someone stands. A 3x3 shelter only has room inside for you. Ask ${who} to step a few blocks away and build it again, or build size 5 so you both fit inside (that needs ${need5} blocks, you have ${have}).`
-    }
-    return `no shelter built yet: ${who} is standing where a wall goes (${where}), and a block cannot go where someone stands. Ask ${who} to step into the middle with you or a few blocks away, then build it again.`
-  }
+  if (inRing.length) return blockedResult(bot, inRing[0], { cx, cz, size, baseY, have })
 
   // 3. Four hollow walls across the full height range, then a solid roof.
   // 261102 (pass 36): walls that are already there (she stands in a pit or
