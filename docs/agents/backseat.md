@@ -806,6 +806,49 @@ The design and its measurements are committed at
   that path (backseat lines carry no `replyTiming`). The look rate, the
   always-speaks rule and the prompts are unchanged.
 
+- **Fresh pictures and event reactions (261213, branch
+  fix/backseat-fresh-events).** QA replay (`scripts/backseat-qa/`, report in
+  Suisei's work dir backseat-qa-261213) reproduced a player's complaint: late
+  replies about the old scene, no reaction to kills.
+  - Player turns: the grid is composited at SEND time (newest frame = the
+    screen as they finish). The oldest cell reaches back to the utterance
+    start (`mic.t0`, or the first keystroke when typed) via
+    `gridPick.userGridAnchor`; when the ring no longer covers it, the worker
+    keeps the onset sample (`pin` / `unpin` messages). The old 30 s grid latch
+    is gone: a junk blip used to arm it and the next real question was
+    answered from a picture 20 s old. Junk and dropped fillers `disarmUserGrid`.
+    The note now says the last frame is their screen right now, and older
+    frames (a closed map, a place they left) are gone.
+  - Grid: near-duplicate runs keep their NEWEST frame (`gridPick.ts`, shared
+    by worker, replay and tests), so a still screen is no longer shipped as a
+    single 6 s old cell and `capturedAt` is honest. Every look's note marks
+    the last frame as now.
+  - HUD arm (`hudSignal.ts`, worker, 64x36 at 10 Hz): one 8x6 block changes
+    over 1.2 s and holds, while the screen as a whole does not
+    (`long - 4*max(settle, pre) - median`, per-block median+6*MAD bars,
+    floor 0.05, global guard 0.1, revert suppression for the element going
+    away). Synthetic: catches kill banners, loot and fire toasts, level-up,
+    boss entrance; misses a full-edge low-health vignette. Real footage
+    (three 170 s clips): 0.7-1.8 fires/min, about half of them burned-in
+    subtitles. `probe-hud.ts` measures both.
+  - Event looks (`eventLooks.ts`): gain waits `GAIN_LOOK_DELAY_MS` 1.2 s so
+    the banner after the bang is in frame; a HUD fire takes over a waiting
+    gain look; triggers within 3 s of an event look are dropped.
+  - Event ticks (gain, hud, fast switch) skip the quiet backoff in main and
+    are capped at `EVENT_LINES_MAX` 2 per 60 s instead (`eventGate.ts`).
+    Idle looks and ordinary switches keep the backoff.
+  - A hard cut after 10 s of calm (colour delta >= 0.45 and >= 2.5x its bar)
+    gets a 1.5 s dwell instead of 6 s (`switchDwellFor`, `fastSwitch` on the
+    tick, its own note).
+  - Filler-only utterances (`so um`) are held 1.5 s past the player's last
+    speech and merged into the next line during a share (`fillerHold.ts`).
+  - The user tick skips the screen STT flush when the transcript already
+    covers the utterance and caps it at 400 ms otherwise
+    (`USER_STT_FLUSH_WAIT_MS`), in parallel with the composite.
+  - `reply_latency` aborted turns carry `abort_cause` / `abort_stage`.
+  Not done: streaming the first sentence to TTS (still the "do not stream"
+  product rule; plan in the branch report).
+
 **Extracted:** the screen-watching half is mirrored as a public standalone repo
 at `sei-studio/backseat` (AGPL-3.0) with a plain-language architecture README.
 Changes here should be mirrored there when the design moves.

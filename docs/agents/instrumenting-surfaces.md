@@ -502,7 +502,9 @@ sessions, and a roll-up is lost when a session never closes cleanly. Clocks:
   timeout-and-retry path) and `llm_rate_limited` (personality calls dropped
   by the 30/min bucket, which ends the turn with no reply; also a session
   counter on `mc_session_actions`). `busy_at_line` (`idle|llm|action|turn`)
-  is what the brain was doing when the line arrived. Read these on
+  is what the brain was doing when the line arrived. On voice turns that end
+  `aborted`, `abort_cause` (`next_utterance|call_reset|call_end`) and
+  `abort_stage` (`before_line|line_queued`) say why (261213). Read these on
   `outcome = 'replied'`: silent and error lines are >= 20 s by construction
   (the lazy sweep reports them at 20-34 s) and set the all-outcome p90 by
   themselves, so track the non-reply rate separately from the replied p90.
