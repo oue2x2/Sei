@@ -286,7 +286,12 @@ function lostTick(bot, me, yielding) {
     if (!_lost.noWayNoted) { _lost.noWayNoted = true; try { sessionActionStats.noteTrailStep('no_way') } catch {} }
     return
   }
-  _lost.tried[step] = Date.now()
+  // Marked while it runs (so the tick does not start it twice) and kept only
+  // if it ran to an end: a step a fight, a pause, a creeper flee or a
+  // respawn cut short is tried again, not skipped for good (which left
+  // 'no_way' after one hit during the walk).
+  const stamp = Date.now()
+  _lost.tried[step] = stamp
   try { sessionActionStats.noteTrailStep(step) } catch {}
   const ctl = new AbortController()
   _catchup = ctl
@@ -311,7 +316,10 @@ function lostTick(bot, me, yielding) {
   trailLog(`catch-up: ${step}`)
   run()
     .catch((e) => `error: ${e?.message ?? e}`)
-    .then((r) => trailLog(`catch-up ${step}: ${r}`))
+    .then((r) => {
+      trailLog(`catch-up ${step}: ${r}`)
+      if ((ctl.signal.aborted || r === 'aborted') && lost.tried?.[step] === stamp) delete lost.tried[step]
+    })
     .finally(() => {
       if (_catchup === ctl) _catchup = null
       try { bot.clearControlStates?.() } catch {}
