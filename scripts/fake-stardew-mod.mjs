@@ -105,6 +105,8 @@ export function createFakeMod(opts = {}) {
     dropAfterMs,
     commandDelayMs,
     bodies: new Map(), // name -> { sessionId }
+    obsPatch: null,    // fields laid over every observation (a scripted world state)
+    commandOverride: null,
     frames: [],        // every client frame received (for tests)
     said: [],
   }
@@ -158,7 +160,7 @@ export function createFakeMod(opts = {}) {
       try { socket.write(encodeTextFrame(JSON.stringify(frame) + '\n')) } catch {}
     }
     const result = (reqId, ok, detail, extra = {}) => send({ t: 'result', id: reqId, ok, detail, ...extra })
-    const obsFor = () => ({ ...obsBase, name: body?.name ?? obsBase.name })
+    const obsFor = () => ({ ...obsBase, ...(state.obsPatch ?? {}), name: body?.name ?? obsBase.name })
 
     send({ t: 'welcome', protocol: 1, session: id, hello: hello() })
 
@@ -253,7 +255,11 @@ export function createFakeMod(opts = {}) {
             result(running.id, false, 'aborted: superseded by a new command')
             running = null
           }
-          const detail = fakeDetail(name, args)
+          // A test scripts a sequence by answering verbs itself
+          // (state.commandOverride: (name, args) => detail, '!' = failure,
+          // null = the default answer below).
+          const scripted = typeof state.commandOverride === 'function' ? state.commandOverride(name, args) : null
+          const detail = scripted ?? fakeDetail(name, args)
           if (detail == null) { result(reqId, false, `unknown action ${name}`); return }
           const delay = name === 'gather' ? state.commandDelayMs * 4 : state.commandDelayMs
           running = { id: reqId, timer: setTimeout(() => { running = null; result(reqId, !detail.startsWith('!'), detail.replace(/^!/, '')) }, delay) }

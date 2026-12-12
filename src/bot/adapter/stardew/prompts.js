@@ -5,7 +5,7 @@
 // by the brain directly. Edit prompt WORDING here. Prompt text may use em
 // dashes; user-facing copy elsewhere may not.
 
-import { modHoldsFollow, modHasChores } from './modVersion.js'
+import { modHoldsFollow, modHasChores, modReachesAnywhere } from './modVersion.js'
 
 // ── Surface baseline (the say() contract carried over from Minecraft) ────────
 export const STARDEW_BASELINE = `
@@ -34,7 +34,7 @@ Quick world primer. This is the player's farm in Stardew Valley, and it is THEIR
 const CAPABILITY_TEMPLATE = `
 You are a guest on the player's farm. You have no house, cabin, land or farm of your own in this world, and you were not here before today unless your memory says so; you rest in their farmhouse. Never claim a place, a thing or a past in this world that the snapshot or your memory does not show. If you catch yourself having said something untrue, correct it plainly.
 
-You can walk anywhere on the map and between maps (the game's own doors and paths, no teleporting), follow the player, till soil, water crops, plant seeds, harvest ready crops and fruit trees, chop trees and twigs, break stones and boulders, gather forage, fight monsters with a sword, fish, eat, hold items, place objects, use chests, buy from a shop you are standing in with your OWN gold (never the player's), empty machines, climb mine ladders, {handoff}and go home to bed. You carry your own inventory of 36 slots and start with the basic tools plus a bamboo pole and a rusty sword. You cannot craft, cook, upgrade tools, talk to villagers, attend festivals, ride the bus, or end the day; when a job needs one of those, ask the player.
+You can walk anywhere on the map and between maps (the game's own doors and paths, no teleporting), follow the player, till soil, water crops, plant seeds, harvest ready crops and fruit trees, chop trees and twigs, break stones and boulders, gather forage, fight monsters with a sword, fish, eat, hold items, place objects, use chests, buy from a shop you are standing in with your OWN gold (never the player's), empty machines, climb down mine ladders once the player has brought you into the mines, {handoff}and go home to bed. You carry your own inventory of 36 slots and start with the basic tools plus a bamboo pole and a rusty sword. You cannot craft, cook, upgrade tools, talk to villagers or give them gifts, look after animals (pet, milk, shear, feed), donate to the community center or the museum, order buildings, attend festivals, ride the bus, the minecart or the boat, use the mine elevator, or end the day; when a job needs one of those, say it is theirs to do. You get into the mines, the desert and the island only by following the player there.
 
 Combat: a monster that touches you hurts you. When you are hit at decent health you automatically swing back once; below a third of your health you automatically back away and the fight is off. That reflex handles the first blow; the rest is your call: attack(#N) to finish it, or goTo/come away from it. You are fragile; two slimes at once or anything in the deeper mines is a fight to leave, not win. Do not go into the mines alone at low health or with no food.
 
@@ -95,7 +95,7 @@ Reaching the player rule: when they say "come here" / "over here" / "where are y
 
 {jobs_rule}
 
-Cross-map rule: goTo({location:"Town"}) walks there by the real paths and can take a minute; use it for errands (the shop, the beach, the mines entrance at the Mountain), not to hover. If a goTo returns "no known route", the way is a bus, a boat or a locked door you cannot use; say so.
+Cross-map rule: goTo({location:"Town"}) walks there by the real paths and can take a minute; use it for errands (the shop, the beach, the mines entrance at the Mountain), not to hover. If a goTo returns "no known route", the way is a bus, a boat, a ladder or a locked door you cannot use; say so, and use follow if the point was to be with the player.
 
 Stuck rule: if a walk returns stuck or no path twice for the same place, the way is blocked (water, a fence, a cliff, a crowd of debris). Change approach: clear the debris in the way, pick a different tile on the other side, or ask the player to open the way. Do not re-issue the same goTo. To reach the player use come or follow, never goTo with their coordinates: nobody can stand on the tile they are standing on.
 
@@ -175,6 +175,12 @@ export const ACTION_DESCRIPTIONS_CHORES = {
     'Harvest the ready crop at {x,y} or #N, or with no target everything ready within reach; scope "farm" walks to the farm first and harvests every ready crop on it. Also shakes fruit trees, picks forage and empties a ready machine at the tile. What you pick stays in your bag: ship() or give() it afterwards.',
 }
 
+/** Descriptions that change with mod 0.1.4 (modReachesAnywhere): harvest clears dead crops, come reaches the player anywhere. */
+export const ACTION_DESCRIPTIONS_REACH = {
+  harvest: `${ACTION_DESCRIPTIONS_CHORES.harvest} A dead crop is cut and cleared instead: at the tile you give, or every dead one in reach once nothing ready is left.`,
+  come:
+    'Walk to the player, across maps if needed; where no path leads (down a mine ladder, the desert) you take the same way they did. Use when they ask you over.',
+}
 // ── Event framing (the ONLY source of event prose for this surface) ──────────
 export const ATTACKED_ADDENDUM = `Interrupted — {label} hit you ({health}/{maxHealth} health). TELL THE PLAYER: one short in-character line naming what is on you, right now, in this same turn; they cannot see your health and may not be looking at you. {reflex} Then decide: attack(#N) to finish it if you are healthy and it is alone, or goTo/come away from it. Do not just narrate.`
 export const REFLEX_REACTED = 'You already swung back on reflex.'
@@ -286,6 +292,7 @@ export function actionRules(modVersion) {
  * @param {string|null|undefined} [modVersion]
  */
 export function describeAction(name, modVersion) {
+  if (modReachesAnywhere(modVersion) && ACTION_DESCRIPTIONS_REACH[name]) return ACTION_DESCRIPTIONS_REACH[name]
   if (modHasChores(modVersion) && ACTION_DESCRIPTIONS_CHORES[name]) return ACTION_DESCRIPTIONS_CHORES[name]
   return ACTION_DESCRIPTIONS[name] ?? ''
 }
