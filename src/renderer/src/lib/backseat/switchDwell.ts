@@ -61,8 +61,12 @@ export function createSwitchDwell(opts: {
 
 /** 261213: a change this far over the colour bar is a hard cut... */
 export const FAST_SWITCH_MIN_DELTA = 0.45;
-/** ...and this many times the bar it had to clear. */
-export const FAST_SWITCH_BAR_RATIO = 2.5;
+/** ...and this many times the bar it had to clear. 2.5 left a cut to a
+ *  full-screen victory card on the edge (0.47 over a 0.19 bar). On busy real
+ *  footage (Elden Ring, Minecraft, Roblox clips) the bar sits at 0.2-0.7 and
+ *  every colour jolt was within 1.3x of it, so 2.0 adds no fast switches
+ *  there: this only shortens the wait for a cut out of a calm screen. */
+export const FAST_SWITCH_BAR_RATIO = 2.0;
 /** The settle time for such a cut, instead of SWITCH_DWELL_MS. */
 export const FAST_SWITCH_DWELL_MS = 1_500;
 /** No fast dwell when the previous colour change was this recent: a run of

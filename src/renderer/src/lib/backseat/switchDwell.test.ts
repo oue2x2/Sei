@@ -63,7 +63,7 @@ describe('switchDwellFor (261213, QA R6)', () => {
   });
   it('a change near the bar, or one in a run of cuts, keeps the full dwell', () => {
     expect(switchDwellFor(0.3, 0.18, 60_000, 6_000).fast).toBe(false);
-    expect(switchDwellFor(0.6, 0.3, 60_000, 6_000).fast).toBe(false);
+    expect(switchDwellFor(0.6, 0.35, 60_000, 6_000).fast).toBe(false);
     expect(switchDwellFor(0.6, 0.18, 4_000, 6_000).fast).toBe(false);
     expect(switchDwellFor(null, null, 60_000, 6_000)).toEqual({ dwellMs: 6_000, fast: false });
   });

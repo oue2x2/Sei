@@ -837,7 +837,7 @@ The design and its measurements are committed at
   - Event ticks (gain, hud, fast switch) skip the quiet backoff in main and
     are capped at `EVENT_LINES_MAX` 3 per 60 s instead (`eventGate.ts`).
     Idle looks and ordinary switches keep the backoff.
-  - A hard cut after 10 s of calm (colour delta >= 0.45 and >= 2.5x its bar)
+  - A hard cut after 10 s of calm (colour delta >= 0.45 and >= 2x its bar)
     gets a 1.5 s dwell instead of 6 s (`switchDwellFor`, `fastSwitch` on the
     tick, its own note).
   - Filler-only utterances (`so um`) are held 1.5 s past the player's last
