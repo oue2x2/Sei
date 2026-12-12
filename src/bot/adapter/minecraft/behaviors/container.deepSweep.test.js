@@ -96,6 +96,29 @@ describe('transfer counts', () => {
     expect(r).toMatch(/^deposited 40 of 64 cobblestone, then the chest/)
     await closeContainerSession()
   })
+  it('the part that did not fit goes back in her bag, and a second deposit sees it', async () => {
+    const { bot, container } = makeBot({ bag: [{ name: 'cobblestone', type: 35, count: 64 }] })
+    container.inventoryEnd = 63
+    container.firstEmptySlotRange = () => 30
+    bot.putSelectedItemRange = vi.fn(async () => { container.live[0].count = container.selectedItem.count; container.selectedItem = null })
+    container.deposit = vi.fn(async () => { container.live[0].count = 0; container.selectedItem = { name: 'cobblestone', type: 35, count: 24 }; throw new Error('destination full') })
+    await openContainerAction({ x: 5, y: -60, z: 2 }, bot, {})
+    expect(await depositItemAction({ item: 'cobblestone', count: 64 }, bot, {})).toMatch(/^deposited 40 of 64 cobblestone/)
+    expect(bot.putSelectedItemRange).toHaveBeenCalledWith(27, 63, container, null)
+    container.deposit = vi.fn(async () => { container.selectedItem = { name: 'cobblestone', type: 35, count: container.live[0].count }; container.live[0].count = 0; throw new Error('destination full') })
+    expect(await depositItemAction({ item: 'cobblestone', count: 24 }, bot, {})).toMatch(/the chest is full, nothing went in/)
+    await closeContainerSession()
+  })
+  it('a stack that cannot be put back is named, not called missing', async () => {
+    const { bot, container } = makeBot({ bag: [{ name: 'cobblestone', type: 35, count: 64 }] })
+    container.deposit = vi.fn(async () => { container.live[0].count = 0; container.selectedItem = { name: 'cobblestone', type: 35, count: 24 }; throw new Error('destination full') })
+    await openContainerAction({ x: 5, y: -60, z: 2 }, bot, {})
+    await depositItemAction({ item: 'cobblestone', count: 64 }, bot, {})
+    const r = await depositItemAction({ item: 'cobblestone', count: 24 }, bot, {})
+    expect(r).toMatch(/the 24 cobblestone that did not fit before are still in your hand/)
+    expect(r).not.toMatch(/^no cobblestone/)
+    await closeContainerSession()
+  })
   it('a withdraw that fills her bag part way says how many came out', async () => {
     const { bot, container } = makeBot({ chest: [{ name: 'bread', type: 3, count: 30 }], bag: [{ name: 'bread', type: 3, count: 2 }] })
     container.withdraw = vi.fn(async () => { container.live[0].count = 12; throw new Error('no room in inventory') })

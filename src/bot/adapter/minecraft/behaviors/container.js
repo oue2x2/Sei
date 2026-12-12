@@ -95,6 +95,25 @@ function onCursor(name) {
   } catch { return 0 }
 }
 
+// A transfer that stopped part way leaves a stack on the cursor. Put it back
+// where it came from (her inventory after a deposit, the container after a
+// withdraw) so the next call sees it in a slot. Only into a free slot:
+// mineflayer throws a stack away when the range has no room for it.
+const SETTLE_WAIT_MS = 1500
+async function settleCursor(bot, where) {
+  try {
+    const w = SESSION.container
+    if (!w?.selectedItem || typeof bot.putSelectedItemRange !== 'function') return
+    const [start, end] = where === 'bag' ? [w.inventoryStart, w.inventoryEnd] : [0, w.inventoryStart]
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return
+    if (typeof w.firstEmptySlotRange !== 'function' || w.firstEmptySlotRange(start, end) == null) return
+    await Promise.race([
+      bot.putSelectedItemRange(start, end, w, null),
+      new Promise((r) => setTimeout(r, SETTLE_WAIT_MS)),
+    ])
+  } catch {}
+}
+
 function itemIdByName(bot, name) {
   try {
     const data = mcDataLib(bot.version)
@@ -237,7 +256,13 @@ export async function depositItemAction(args, bot, config) {
 
   const { item } = args
   const count = args.count ?? 1
-  const invItem = bagItems(bot).find((i) => i.name === item)
+  let invItem = bagItems(bot).find((i) => i.name === item)
+  if (!invItem && onCursor(item) > 0) {
+    // What an earlier deposit could not fit is still on the cursor.
+    await settleCursor(bot, 'bag')
+    invItem = bagItems(bot).find((i) => i.name === item)
+    if (!invItem) return `deposit ${item} failed: the ${onCursor(item)} ${item} that did not fit before are still in your hand over the open ${SESSION.name ?? 'container'}. Close it (they go back in your inventory) and open another chest`
+  }
   if (!invItem) {
     // 261111: armor is put on automatically, so say where it is.
     if (wornArmor(bot).some((w) => w.item.name === item)) return `no ${item} to deposit: you are wearing it`
@@ -255,9 +280,10 @@ export async function depositItemAction(args, bot, config) {
 
   const op = SESSION.container.deposit(itemId, null, actualCount)
     .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${actualCount} ${item}` })
-    .catch((err) => {
+    .catch(async (err) => {
       const r = reason(err)
       const moved = carried - countInBag(bot, item) - onCursor(item)
+      await settleCursor(bot, 'bag')
       if (moved > 0) { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${moved} of ${actualCount} ${item}, then the ${SESSION.name ?? 'container'} was full. You still carry the rest` }
       if (/destination full/i.test(String(err?.message ?? err))) return `deposit ${item} failed: the ${SESSION.name ?? 'container'} is full, nothing went in. Use another chest`
       return r ? `deposit ${item} failed: ${r}` : `deposit ${item} failed`
@@ -304,9 +330,12 @@ export async function withdrawItemAction(args, bot, config) {
 
   const op = SESSION.container.withdraw(itemId, null, take)
     .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `withdrew ${take} ${item}${shortNote}` })
-    .catch((err) => {
+    .catch(async (err) => {
       const msg = String(err?.message || err).toLowerCase()
       const gotSome = countInBag(bot, item) - before
+      // What did not fit in her bag goes back in the container (left on the
+      // cursor it would be thrown on the ground when the window closes).
+      await settleCursor(bot, 'chest')
       if (msg.includes('no room')) return gotSome > 0 ? `withdrew ${gotSome} of ${take} ${item}, then your inventory was full` : `inventory full (could not withdraw ${item})`
       if (gotSome > 0) { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `withdrew ${gotSome} of ${take} ${item} (the rest did not move: ${reason(err) || 'unknown'})` }
       const r = reason(err)

@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { Vec3 } from 'vec3'
 import {
   passDoors, installDoorManners, isPassableDoor, fixDoorNodes,
-  OPEN_RETRY_MS, OPEN_MAX_TRIES, DOORWAY_REST_MS,
+  OPEN_RETRY_MS, OPEN_MAX_TRIES, DOORWAY_REST_MS, DOOR_STEP_COST,
 } from './doors.js'
 
 const blk = (name, p = {}) => ({ name, getProperties: () => p })
@@ -15,6 +15,7 @@ function movements(name, p) {
   return {
     openable: new Set(),
     canOpenDoors: false,
+    exclusionAreasStep: [],
     getBlock: () => ({ name, type: IDS[name], position: new Vec3(5, 64, 0), getProperties: () => p, safe: false, physical: true, openable: false }),
   }
 }
@@ -49,6 +50,20 @@ describe('passDoors', () => {
     const lowerAsFloor = passDoors({ registry }, movements('oak_door', { open: true, half: 'lower' })).getBlock({}, 1, -1, 0)
     expect(lowerAsFloor.physical).toBe(true)
   })
+  it('a shut gate at head height (gates stacked) is not a way through; an open one is', () => {
+    expect(passDoors({ registry }, movements('oak_fence_gate', { open: false })).getBlock({}, 1, 1, 0).safe).toBe(false)
+    expect(passDoors({ registry }, movements('oak_fence_gate', { open: true })).getBlock({}, 1, 1, 0).safe).toBe(true)
+    expect(passDoors({ registry }, movements('oak_fence_gate', { open: false })).getBlock({}, 1, 0, 0).safe).toBe(true)
+  })
+  it('a doorway costs extra steps, once per doorway', () => {
+    const m = passDoors({ registry }, movements('stone', {}))
+    const step = (name, p) => m.exclusionAreasStep.reduce((n, f) => n + f({ type: IDS[name], name, getProperties: () => p }), 0)
+    expect(step('oak_door', { half: 'lower' })).toBe(DOOR_STEP_COST)
+    expect(step('oak_door', { half: 'upper' })).toBe(0)
+    expect(step('oak_fence_gate', { open: true })).toBe(DOOR_STEP_COST)
+    expect(step('stone', {})).toBe(0)
+    expect(step('iron_door', { half: 'lower' })).toBe(0)
+  })
   it('iron doors stay walls, and so does a door that would not open', () => {
     const iron = passDoors({ registry }, movements('iron_door', { open: true, half: 'lower' })).getBlock({}, 1, 0, 0)
     expect(iron.safe).toBe(false)
@@ -74,6 +89,7 @@ function world({ opens = true } = {}) {
     blockAt: (p) => (p.x === 5 && p.y === 64 && p.z === 0 ? door : air(p)),
     activateBlock: vi.fn(async () => { if (opens) door.open = !door.open }),
     on: (ev, fn) => { (handlers[ev] ??= []).push(fn) },
+    emit: (ev, ...args) => { for (const f of [...(handlers[ev] ?? [])]) f(...args) },
     off: (ev, fn) => { handlers[ev] = (handlers[ev] ?? []).filter((f) => f !== fn) },
     look: () => {},
     setControlState: (k, v) => controls.push([k, v]),
@@ -134,6 +150,30 @@ describe('installDoorManners', () => {
     expect(b.activateBlock).toHaveBeenCalledTimes(2)
   })
 
+  it('a door she opened on an earlier walk is shut behind her on the next, and stays shut', async () => {
+    const { b, door, ticks, plan } = world()
+    installDoorManners(b)
+    plan()
+    await ticks(6)
+    b.entity.position = new Vec3(5.5, 64, 0.5)
+    await ticks(3)
+    b.entity.position = new Vec3(6.5, 64, 0.5) // rests just inside: too near to close
+    b.moving = false
+    await ticks(6)
+    expect(door.open).toBe(true)
+    b.moving = true // a new walk, back out through the same door
+    plan()
+    b.entity.position = new Vec3(5.5, 64, 0.5)
+    await ticks(3)
+    b.entity.position = new Vec3(3.6, 64, 0.5)
+    await ticks(6)
+    expect(door.open).toBe(false)
+    await new Promise((r) => setTimeout(r, OPEN_RETRY_MS + 50))
+    await ticks(12)
+    expect(door.open).toBe(false)
+    expect(b.activateBlock).toHaveBeenCalledTimes(2)
+  })
+
   it('does not shut a door the player opened again after someone closed it', async () => {
     const { b, door, ticks, plan } = world()
     installDoorManners(b)
@@ -153,6 +193,7 @@ describe('installDoorManners', () => {
   it('a door that will not open is tried a few times, then treated as a wall', async () => {
     const { b, door, ticks, plan } = world({ opens: false })
     installDoorManners(b)
+    b.emit('goal_updated', b.pathfinder.goal, true)
     plan()
     for (let i = 0; i < OPEN_MAX_TRIES + 2; i++) {
       await ticks(6)
@@ -162,6 +203,8 @@ describe('installDoorManners', () => {
     expect(b.activateBlock).toHaveBeenCalledTimes(OPEN_MAX_TRIES)
     expect(door.open).toBe(false)
     expect(b._seiDoorsRefused.get('5,64,0')).toBeGreaterThan(Date.now())
+    // Planned again with the same goal, still a moving (follow) goal.
+    expect(b.pathfinder.setGoal).toHaveBeenCalledWith(b.pathfinder.goal, true)
   }, 15_000)
 })
 

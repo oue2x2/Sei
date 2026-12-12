@@ -183,6 +183,50 @@ export const DEEP_SCENARIOS = [
     },
   },
   {
+    id: 'house-no-shortcut',
+    what: "a house with a door on each side stands between her and where she is sent: she walks round it, not through it; sent inside, she still uses the door",
+    timeoutMs: 120_000,
+    async run(ctx) {
+      await buildHouse(ctx, 'oak_planks', { open: false })
+      await ctx.cmds([`setblock 14 ${Y} 0 oak_door[half=lower,facing=west,open=false]`, `setblock 14 ${Y + 1} 0 oak_door[half=upper,facing=west,open=false]`], 150)
+      await ctx.sleep(600)
+      let wentIn = false
+      let watching = true
+      const watch = (async () => { while (watching) { if (insideHouse(await ctx.probe())) wentIn = true; await ctx.sleep(250) } })()
+      const r = await act(ctx, 'go round the back', 'goTo', { x: 18, y: Y, z: 0, range: 1 }, 60_000)
+      watching = false
+      await watch
+      let p = await ctx.probe()
+      ctx.check('she got to the far side', !!p?.pos && p.pos.x > 15, `${r?.slice(0, 120)}; at ${p?.pos?.x?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`, 'missing')
+      ctx.check('she did not cut through the house', !wentIn, '')
+      const r2 = await act(ctx, 'ok go inside', 'goTo', { x: 11, y: Y, z: 0, range: 1 }, 60_000)
+      p = await ctx.probe()
+      ctx.check('sent inside, she still goes in by a door', insideHouse(p), `${r2?.slice(0, 120)}; at ${p?.pos?.x?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`, 'missing')
+    },
+  },
+  {
+    id: 'gate-stacked',
+    what: 'a pen fenced two high with two shut gates one on the other: goTo inside ends with an honest answer, no crash, nothing broken',
+    timeoutMs: 120_000,
+    async run(ctx) {
+      await ctx.cmds([
+        `fill 8 ${Y} -3 14 ${Y + 1} 3 oak_fence`, `fill 9 ${Y} -2 13 ${Y + 1} 2 air`,
+        `setblock 8 ${Y} 0 oak_fence_gate[facing=east,open=false]`, `setblock 8 ${Y + 1} 0 oak_fence_gate[facing=east,open=false]`,
+      ], 150)
+      await ctx.sleep(1000)
+      const crashes0 = ctx.comp.crashes.length
+      const fences0 = countBlocks(ctx, 'oak_fence', [8, Y, -3], [14, Y + 1, 3])
+      const r = await act(ctx, 'go in the pen', 'goTo', { x: 11, y: Y, z: 0, range: 1 }, 60_000)
+      const p = await ctx.probe()
+      const inside = !!p?.pos && p.pos.x > 9 && p.pos.x < 14 && p.pos.z > -2 && p.pos.z < 3
+      ctx.note(`goTo: ${r?.slice(0, 200)}; at ${p?.pos?.x?.toFixed(1)},${p?.pos?.y?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`)
+      ctx.check('goTo answered and she is still running', r != null && ctx.comp.alive && ctx.comp.crashes.length === crashes0, r?.slice(0, 160))
+      ctx.check('she is inside, or the answer says she could not get there', inside || /cant_reach|stuck|no path|unreachable|timeout/i.test(r ?? ''), r?.slice(0, 160), 'missing')
+      ctx.check('no fence broken', countBlocks(ctx, 'oak_fence', [8, Y, -3], [14, Y + 1, 3]) === fences0, '')
+      await ctx.cmds([`fill 8 ${Y} -3 14 ${Y + 1} 3 air`], 150)
+    },
+  },
+  {
     id: 'door-toggle-text',
     what: 'activateBlock on a door, an open door, an iron door and a lever: the result says what really happened',
     async run(ctx) {
@@ -468,13 +512,18 @@ export const DEEP_SCENARIOS = [
       part.push(`item replace block 5 ${Y} 5 container.26 with cobblestone 24`)
       await ctx.cmds(part, 50)
       await ctx.sleep(1000)
-      t = await ctx.order('put the cobblestone in that chest', [{ name: 'openContainer', input: { x: 5, y: Y, z: 5 } }, { name: 'depositItem', input: { item: 'cobblestone', count: 64 } }])
+      // (Asked twice with the chest still open: what did not fit the first time is still hers the second time.)
+      t = await ctx.order('put the cobblestone in that chest', [{ name: 'openContainer', input: { x: 5, y: Y, z: 5 } }, { name: 'depositItem', input: { item: 'cobblestone', count: 64 } }, { name: 'depositItem', input: { item: 'cobblestone', count: 24 } }])
       r = await ctx.actionResult('depositItem', t, 30_000)
-      await ctx.sleep(800)
+      await ctx.waitFor(() => ctx.comp.events.filter((e) => e.t >= t && e.kind === 'action_result' && e.action === 'depositItem').length >= 2, 20_000, 300)
+      const second = ctx.comp.events.filter((e) => e.t >= t && e.kind === 'action_result' && e.action === 'depositItem')[1]?.result ?? null
+      await ctx.sleep(1500)
       p = await ctx.probe()
       ctx.note(`part-full chest: ${String(r).slice(0, 200)}`)
       ctx.check('part-full chest: 40 went in, 24 stay with her', inv(p, 'cobblestone') === 24, `has ${inv(p, 'cobblestone')}`)
       ctx.check('part-full chest: the result says 40 of 64', /\b40 of 64\b/.test(String(r ?? '')) && !/nothing went in/.test(String(r ?? '')), String(r).slice(0, 180))
+      ctx.note(`second deposit: ${String(second).slice(0, 200)}`)
+      ctx.check('second deposit: the answer is about a full chest, not "no cobblestone"', second != null && !/^no cobblestone/.test(String(second)) && /full|did not fit/i.test(String(second)), String(second).slice(0, 180))
     },
   },
   {

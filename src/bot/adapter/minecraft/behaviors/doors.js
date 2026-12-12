@@ -75,6 +75,17 @@ export function passDoors(bot, m) {
   if (!m || typeof m.getBlock !== 'function' || m._seiDoors) return m
   m._seiDoors = true
   const ids = doorIds(bot)
+  // A doorway costs a few extra steps, so a walk goes round a house rather
+  // than in one door and out the other, and still takes the door when that is
+  // the way in. (Counted once per doorway: the lower half or the gate.)
+  if (Array.isArray(m.exclusionAreasStep)) {
+    m.exclusionAreasStep.push((block) => {
+      try {
+        if (!block || !ids.has(block.type)) return 0
+        return props(block)?.half === 'upper' ? 0 : DOOR_STEP_COST
+      } catch { return 0 }
+    })
+  }
   const base = m.getBlock.bind(m)
   m.getBlock = (pos, dx, dy, dz) => {
     const b = base(pos, dx, dy, dz)
@@ -82,7 +93,9 @@ export function passDoors(bot, m) {
     const p = props(b)
     const gate = isGate(b.name)
     const upper = p?.half === 'upper'
-    const fits = gate ? (dy === 0 || dy === 1) : (upper ? dy === 1 : dy === 0)
+    // A gate at head height (gates stacked two high) is only a way through
+    // while it stands open: the opener works the one at her feet.
+    const fits = gate ? (dy === 0 || (dy === 1 && isOpen(b))) : (upper ? dy === 1 : dy === 0)
     if (!fits) return b
     // The lower half carries the refusal for both halves.
     const low = b.position ? (upper ? b.position.offset(0, -1, 0) : b.position) : null
@@ -130,6 +143,9 @@ const CHECK_EVERY_TICKS = 3
 // before another one (a second use too soon shuts the door again), how many
 // unanswered uses make a door "will not open", and for how long.
 export const OPEN_DIST = 2.2
+// Extra path cost of a doorway. The pathfinder counts it twice on a plain
+// step forward, so a doorway weighs about six blocks of walking.
+export const DOOR_STEP_COST = 3
 export const OPEN_RETRY_MS = 1200
 const USE_WAIT_MS = 800
 export const OPEN_MAX_TRIES = 3
@@ -167,6 +183,8 @@ export function installDoorManners(bot) {
   let planned = [] // door cells (lower half / gate) on the route in hand
   let lastGoal = null
   let busy = false // one use at a time
+  let goalDynamic = false // how the goal in hand was set (setGoal's second argument)
+  const onGoal = (_goal, dynamic) => { goalDynamic = dynamic === true }
 
   const live = (pos) => { try { return bot.blockAt(pos) } catch { return null } }
   // A use turns her head to the door first. The walk turns it back every
@@ -222,7 +240,9 @@ export function installDoorManners(bot) {
         // for a while so the next plan goes round or says it cannot get in.
         tries.delete(k)
         bot._seiDoorsRefused.set(k, Date.now() + REFUSED_MS)
-        try { bot.pathfinder?.setGoal?.(bot.pathfinder.goal ?? null) } catch {}
+        // Plan again with the door as a wall. Same goal, same kind: a follow
+        // goal has to stay a moving one.
+        try { bot.pathfinder?.setGoal?.(bot.pathfinder.goal ?? null, goalDynamic) } catch {}
         continue
       }
       tries.set(k, { n: (t?.n ?? 0) + 1, at: Date.now() })
@@ -230,6 +250,19 @@ export function installDoorManners(bot) {
       use(b)
       return
     }
+  }
+
+  // An open door she is standing in is no longer a door AHEAD on this route.
+  // Left on the list it would be opened again right after she shuts it behind
+  // her (she is still within reach of it for a few steps).
+  const dropPassed = (me) => {
+    if (!planned.length) return
+    planned = planned.filter((pos) => {
+      if (Math.abs(me.y - pos.y) > 1.5) return true
+      if (Math.hypot(me.x - (pos.x + 0.5), me.z - (pos.z + 0.5)) >= 0.9) return true
+      const b = live(pos)
+      return !(b && isPassableDoor(b.name) && isOpen(b))
+    })
   }
 
   /** Close what she opened once she is through and the doorway is clear. */
@@ -246,12 +279,7 @@ export function installDoorManners(bot) {
       const d = Math.hypot(me.x - (rec.pos.x + 0.5), me.z - (rec.pos.z + 0.5))
       // Only behind her: she has to have been in the doorway first, or the
       // door she just opened on the way up to it would be shut in her face.
-      if (d < 0.9 && !rec.through) {
-        rec.through = true
-        // She is through it: it is no longer a door ahead on this route, or
-        // the next look would open it again right after she shuts it.
-        planned = planned.filter((p) => keyOf(p) !== k)
-      }
+      if (d < 0.9) rec.through = true
       // Opened and never walked through (the route changed): forget it. One
       // she did walk through stays hers while she is near, however long she
       // rests beside it, and is shut when she moves on.
@@ -315,6 +343,7 @@ export function installDoorManners(bot) {
     if (++n % CHECK_EVERY_TICKS) return
     const me = bot.entity?.position
     if (!me) return
+    try { dropPassed(me) } catch {}
     try { openAhead(me) } catch {}
     try { closeBehind(me) } catch {}
     try { stepOutOfDoorway(me) } catch {}
@@ -325,7 +354,9 @@ export function installDoorManners(bot) {
   }
   bot.on('physicsTick', tick)
   bot.on('path_update', onPath)
+  bot.on('goal_updated', onGoal)
   return () => {
+    try { bot.off?.('goal_updated', onGoal) } catch {}
     try { bot.off?.('physicsTick', tick) } catch {}
     try { bot.off?.('path_update', onPath) } catch {}
     bot._seiDoorManners = false
