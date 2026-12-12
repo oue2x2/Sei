@@ -89,6 +89,15 @@ function cancelCatchup() {
   _catchup = null
 }
 
+// The step out of an arrival portal (scheduleArrivalStepOut). Its own
+// controller: the player coming back into view, which ends a catch-up, must
+// not end it (on the sweep it was cut every time she arrived next to them).
+let _stepOut = null
+function cancelStepOut() {
+  if (_stepOut) { try { _stepOut.abort() } catch {} }
+  _stepOut = null
+}
+
 /** The followed player's entity left her entity table: remember how. */
 function onEntityGone(bot, e) {
   if (_bot !== bot || !_target || _target.kind !== 'player') return
@@ -187,8 +196,42 @@ async function stepOutOfPortal(bot, signal) {
   if (!feetInPortal(bot)) return 'out'
   const c = portalExitCell(bot)
   if (!c) return 'no_exit'
-  await goTo(bot, c.x, c.y, c.z, 0, 5000, signal)
-  return feetInPortal(bot) ? 'still_in' : 'out'
+  const r = await goTo(bot, c.x, c.y, c.z, 0, 5000, signal)
+  return feetInPortal(bot) ? `still_in (walk to ${c.x},${c.y},${c.z}: ${r})` : 'out'
+}
+
+/**
+ * After a dimension change (or any respawn) she may stand in the portal she
+ * came out of. In it the portal cooldown restarts every tick, so it would
+ * never take her back: step out once she has landed. A pause, a fight, a
+ * reflex or a stop cancels it.
+ */
+export const ARRIVAL_STEP_OUT_MS = 1000
+// Right after a dimension change the chunks around her may still be
+// arriving (no exit found, or a walk with no path): try a few times.
+export const ARRIVAL_STEP_OUT_TRIES = 4
+function scheduleArrivalStepOut(bot, attempt = 1) {
+  const t = setTimeout(() => {
+    if (_bot !== bot || bot._seiPaused || _stepOut || !feetInPortal(bot)) return
+    if (_catchup || bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat) {
+      if (attempt < ARRIVAL_STEP_OUT_TRIES) scheduleArrivalStepOut(bot, attempt + 1)
+      return
+    }
+    const ctl = new AbortController()
+    _stepOut = ctl
+    stepOutOfPortal(bot, ctl.signal)
+      .catch((e) => `error: ${e?.message ?? e}`)
+      .then((r) => {
+        trailLog(`step out of the arrival portal: ${r}`)
+        if (r !== 'out' && !ctl.signal.aborted && attempt < ARRIVAL_STEP_OUT_TRIES) scheduleArrivalStepOut(bot, attempt + 1)
+      })
+      .finally(() => {
+        if (_stepOut === ctl) _stepOut = null
+        _movementsOwed = true
+        _lastProgressAt = Date.now()
+      })
+  }, ARRIVAL_STEP_OUT_MS * attempt)
+  t.unref?.()
 }
 
 /** Walk into the portal the player used and wait to be moved. */
@@ -295,6 +338,7 @@ function lostTick(bot, me, yielding) {
   if (!bot.players?.[username]) { _lost = null; cancelCatchup(); return }
   if (!_lost) _lost = { kind: 'unknown', at: Date.now(), pos: null, dim: bot.game?.dimension ?? null, tried: {}, doing: 'wait' }
   if (_catchup) { if (yielding) cancelCatchup(); return }
+  if (_stepOut) { if (yielding) cancelStepOut(); return }
   if (yielding) return
   const sp = bot.spawnPoint
   const step = nextStep(_lost, {
@@ -323,11 +367,9 @@ function lostTick(bot, me, yielding) {
     if (step === 'portal' && lost.portalPos) {
       const r = await walkIntoPortal(bot, lost.portalPos, ctl.signal)
       if (r === 'moved' && _lost === lost) {
-        // Through. She stands in the arrival portal; never walk back into it,
-        // and step out of it so it can take her back later.
+        // Through. Never walk back into the arrival portal; the respawn the
+        // dimension change fires steps her out of it (startFollow).
         _lost = { kind: 'arrived', at: Date.now(), pos: null, dim: bot.game?.dimension ?? null, tried: { portal: Date.now() }, doing: 'wait' }
-        await sleepMs(1000, ctl.signal)
-        if (!ctl.signal.aborted) trailLog(`step out of the arrival portal: ${await stepOutOfPortal(bot, ctl.signal)}`)
       }
       return r
     }
@@ -454,6 +496,14 @@ export function startFollow(bot, config, { keepMovements = false, logger = null 
   // A respawn or a dimension change re-runs startFollow: a catch-up walk
   // from before it is stale.
   cancelCatchup()
+  cancelStepOut()
+  const dimNow = bot.game?.dimension ?? null
+  if (_lost && _lost.kind === 'portal' && _lost.dim != null && dimNow != null && _lost.dim !== dimNow) {
+    // Through the portal after them (the dimension change re-ran this and
+    // cut the catch-up before it could note it): never walk back into it.
+    _lost = { kind: 'arrived', at: Date.now(), pos: null, dim: dimNow, tried: { portal: Date.now() }, doing: 'wait' }
+  }
+  scheduleArrivalStepOut(bot)
 
   clearInterval(_interval)
   _interval = setInterval(() => {
@@ -463,7 +513,7 @@ export function startFollow(bot, config, { keepMovements = false, logger = null 
     // so a long pause never surfaces as a bogus stuck report on resume.
     // A climb out of a hole stops too (261016 review): left running, its
     // staircase kept digging and its scaffold kept jumping through the pause.
-    if (bot._seiPaused) { cancelClimb(); cancelCatchup(); _stuck = null; _lastPos = null; _lastProgressAt = Date.now(); return }
+    if (bot._seiPaused) { cancelClimb(); cancelCatchup(); cancelStepOut(); _stuck = null; _lastPos = null; _lastProgressAt = Date.now(); return }
     if (!_target) { _stuck = null; _lastPos = null; return }
     const ent = resolveTargetEntity()
     const me = bot?.entity
@@ -482,6 +532,11 @@ export function startFollow(bot, config, { keepMovements = false, logger = null 
       trailLog(`${_target.username} back in view after ${Math.round((Date.now() - _lost.at) / 1000)}s`)
       _lost = null
       cancelCatchup()
+    }
+    // The step out of an arrival portal is a short walk of its own.
+    if (_stepOut) {
+      if (bot._seiReflexActive || bot._seiSurvivalActive || bot._seiCriticalRetreat) cancelStepOut()
+      return
     }
     // Re-install the follow goal when the pathfinder has gone idle (yields to
     // any LLM-issued movement without an explicit pause). Also yield while a
@@ -589,6 +644,7 @@ export function startFollow(bot, config, { keepMovements = false, logger = null 
 export function pauseFollow() {
   cancelClimb()
   cancelCatchup()
+  cancelStepOut()
   clearInterval(_interval)
   _interval = null
   _stuck = null
@@ -598,6 +654,7 @@ export function pauseFollow() {
 export function stopFollow() {
   cancelClimb()
   cancelCatchup()
+  cancelStepOut()
   _lost = null
   clearInterval(_interval)
   _interval = null
