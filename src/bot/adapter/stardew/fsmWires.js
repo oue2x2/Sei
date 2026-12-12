@@ -68,6 +68,9 @@ export function morningText(obs) {
     const ready = Number(fm.readyCrops) || 0
     if (dry > 0 && !raining) parts.push(`${dry} crop${dry === 1 ? ' needs' : 's need'} water`)
     if (ready > 0) parts.push(`${ready} ${ready === 1 ? 'is' : 'are'} ready to harvest`)
+    // The first morning of a season: what did not survive the change.
+    const dead = Number(fm.deadCrops) || 0
+    if (dead > 0) parts.push(`${dead} crop${dead === 1 ? '' : 's'} died${Number(obs.day) === 1 ? ' with the change of season' : ''} and ${dead === 1 ? 'needs' : 'need'} clearing before anything is planted there`)
   }
   let text = parts.length ? MORNING_CHORES.replace('{chores}', parts.join(', ')) : ''
   if (raining && fm && (Number(fm.crops) || 0) > 0) text += MORNING_RAIN

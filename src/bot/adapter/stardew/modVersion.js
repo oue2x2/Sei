@@ -16,6 +16,13 @@ export const CHORES_MIN_MOD = '0.1.3'
 /** Verbs an older mod answers with "unknown action"; hidden from the tool list until the mod has them. */
 export const CHORES_VERBS = Object.freeze(['ship', 'give'])
 
+/**
+ * Mod 0.1.4: come reaches the player on a map with no walking route (the
+ * mines, the desert, the island) the way follow does, a trip out of the mines
+ * climbs to the entrance first, and harvest clears dead crops.
+ */
+export const REACH_MIN_MOD = '0.1.4'
+
 function parts(version) {
   const m = /^\s*v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(version ?? ''))
   return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)] : null
@@ -44,4 +51,9 @@ export function modHoldsFollow(version) {
 /** Does this mod have ship / give / farm-wide chores (see CHORES_MIN_MOD)? */
 export function modHasChores(version) {
   return modVersionAtLeast(version, CHORES_MIN_MOD)
+}
+
+/** Does come reach the player anywhere, and does harvest clear dead crops (see REACH_MIN_MOD)? */
+export function modReachesAnywhere(version) {
+  return modVersionAtLeast(version, REACH_MIN_MOD)
 }

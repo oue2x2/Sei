@@ -6,9 +6,11 @@
 // about 1.2k tokens; every list is already capped by the mod.
 
 import { getInFlightLineForSnapshot } from '../../../brain/inflight.js'
-import { modHoldsFollow, modHasChores } from '../modVersion.js'
+import { modHoldsFollow, modHasChores, modReachesAnywhere } from '../modVersion.js'
 
 const MAX_INV = 20
+/** The companion's bag (SeiBody: Shadow.MaxItems). */
+export const BAG_SLOTS = 36
 
 function n(v, d = 0) { return Number.isFinite(Number(v)) ? Number(v) : d }
 
@@ -76,6 +78,11 @@ export function farmChores(obs, { modVersion = null } = {}) {
     // whole-farm count says so rather than promising one call covers it.
     if (dry > 0) out.push(`${dry} dry crop${dry === 1 ? '' : 's'} on the farm${chores ? ' (water scope "farm")' : ' (water() covers those within 20 tiles of you)'}`)
     if (ready > 0) out.push(`${ready} crop${ready === 1 ? '' : 's'} ready to harvest on the farm${chores ? ' (harvest scope "farm")' : ' (harvest() covers those within 20 tiles of you)'}`)
+    // Crops out of season die on the first night of the new one and stay in
+    // the ground as dead plants: nothing grows there until they are cut.
+    // Before mod 0.1.4 no verb clears them (harvest answered "not ready yet").
+    const dead = n(fm.deadCrops)
+    if (dead > 0) out.push(`${dead} dead crop${dead === 1 ? '' : 's'} on the farm${modReachesAnywhere(modVersion) ? ' (harvest scope "farm" clears them)' : ' (they will not grow back and you cannot clear them; the player cuts them with a scythe)'}`)
   }
   const machines = Array.isArray(obs.tiles?.machines) ? obs.tiles.machines.filter((m) => m?.ready) : []
   if (machines.length) out.push(`${machines.map((m) => `${m.handle} ${m.name}`).slice(0, 3).join(', ')} ready to empty (harvest with its #N)`)
@@ -143,6 +150,85 @@ export function forecastWord(id) {
 }
 
 /**
+ * The festivals that replace a map for the day (Stardew Valley Wiki,
+ * "Festivals"): the player walks in during the hours, the clock stops, and
+ * they come out late at night. `late` is when they are back.
+ */
+export const FESTIVALS = {
+  'spring 13': { name: 'the Egg Festival', where: 'Town', hours: '9 AM to 2 PM', back: '10 PM' },
+  'spring 24': { name: 'the Flower Dance', where: 'the Forest', hours: '9 AM to 2 PM', back: '10 PM' },
+  'summer 11': { name: 'the Luau', where: 'the Beach', hours: '9 AM to 2 PM', back: '10 PM' },
+  'summer 28': { name: 'the Dance of the Moonlight Jellies', where: 'the Beach', hours: '10 PM to midnight', back: 'midnight' },
+  'fall 16': { name: 'the Stardew Valley Fair', where: 'Town', hours: '9 AM to 3 PM', back: '10 PM' },
+  'fall 27': { name: "Spirit's Eve", where: 'Town', hours: '10 PM to 11:50 PM', back: 'midnight' },
+  'winter 8': { name: 'the Festival of Ice', where: 'the Forest', hours: '9 AM to 2 PM', back: '10 PM' },
+  'winter 25': { name: 'the Feast of the Winter Star', where: 'Town', hours: '9 AM to 2 PM', back: '10 PM' },
+}
+const NEXT_SEASON = { spring: 'summer', summer: 'fall', fall: 'winter', winter: 'spring' }
+
+/**
+ * What today's date means for the plan, or '' on an ordinary day: a festival
+ * (the companion cannot go in, and the player's day ends inside it) or the
+ * last day of a season (crops die overnight). Pure; read from the date only,
+ * so it holds for every mod version.
+ */
+export function calendarNote(obs) {
+  const season = String(obs?.season ?? '').toLowerCase()
+  const day = n(obs?.day)
+  if (!season || !day) return ''
+  const f = FESTIVALS[`${season} ${day}`]
+  if (f) {
+    return `${f.name} is today in ${f.where}, ${f.hours}. Most shops are closed. You cannot go in: when the player does, wait outside, and they are back on the farm at ${f.back} with the day nearly over, so the watering and harvesting need doing before they go`
+  }
+  if (season === 'winter' && day >= 15 && day <= 17) {
+    return 'the Night Market is at the Beach tonight, 5 PM to 2 AM (an ordinary map, you can walk there with the player)'
+  }
+  if (day === 28) {
+    const next = NEXT_SEASON[season]
+    if (!next) return ''
+    return season === 'winter'
+      ? 'last day of winter: spring starts tomorrow and crops can be planted outdoors again'
+      : `last day of ${season}: tomorrow is ${next} and every crop that does not grow in ${next} dies overnight, so harvest what is ready today and do not plant ${season} seeds now`
+  }
+  return ''
+}
+
+/** "UndergroundMine37" -> 37 (the Skull Cavern counts on from 121), else null. */
+export function mineLevelOf(location) {
+  const m = /^UndergroundMine(\d+)$/.exec(String(location ?? ''))
+  return m ? Number(m[1]) : null
+}
+
+/** A map name the way the player would say it, for the mines; the raw name otherwise. */
+function placeName(location) {
+  const level = mineLevelOf(location)
+  if (level == null) return String(location ?? '')
+  return level > 120 ? `the Skull Cavern, level ${level - 120}` : `the mines, level ${level}`
+}
+
+/**
+ * The owner line when the player is on another map. Three cases need more
+ * than "call follow or come": a festival or cutscene stage (nothing reaches
+ * it), and a map with no walking route (the mines), where an older mod's come
+ * fails and only follow reaches them.
+ */
+export function ownerElsewhereLine(ownerName, obs, modVersion) {
+  const p = obs?.player ?? {}
+  const there = String(p.location ?? '')
+  if (there === 'Temp' || obs?.host?.atFestival) {
+    return `owner ${ownerName}: at a festival or in a cutscene, a place you cannot enter. Wait where you are; if you are following them it picks up by itself when they are back`
+  }
+  const reach = modReachesAnywhere(modVersion)
+  const theirMine = mineLevelOf(there) != null
+  const myMine = mineLevelOf(obs?.location) != null
+  if (theirMine || myMine) {
+    const where = theirMine ? `in ${placeName(there)}` : `in ${there}, outside the mines you are in`
+    return `owner ${ownerName}: ${where} (a different map; ${reach ? 'call follow or come to reach them' : 'call follow to reach them, it takes the ladder with them; come and goTo cannot path in or out of the mines'})`
+  }
+  return `owner ${ownerName}: in ${there} (a different map; call follow or come to reach them)`
+}
+
+/**
  * Pure: render one observation as snapshot text.
  * @param {object} obs   The mod's observation (may be null before the first push).
  * @param {{ lastActionResult?: string|null, inFlight?: any, pinUsername?: string|null, companions?: string[], worldTag?: string|null, modVersion?: string|null }} opts
@@ -154,9 +240,12 @@ export function composeSnapshot(obs, opts = {}) {
   if (!obs) return '(snapshot unavailable: waiting for the first observation from the game)'
   const lines = []
   if (worldTag) lines.push(`world: ${worldTag}`)
-  lines.push(`location: ${obs.location} (${obs.locationKind ?? 'map'})  pos: ${n(obs.x)},${n(obs.y)}  facing: ${obs.facing ?? 'down'}`)
+  const myLevel = mineLevelOf(obs.location)
+  lines.push(`location: ${obs.location} (${myLevel != null ? placeName(obs.location) : (obs.locationKind ?? 'map')})  pos: ${n(obs.x)},${n(obs.y)}  facing: ${obs.facing ?? 'down'}`)
   const tomorrow = forecastWord(obs.tomorrow)
   lines.push(`${obs.season ?? '?'} ${n(obs.day)}, year ${n(obs.year, 1)}${obs.dayOfWeek ? ` (${obs.dayOfWeek})` : ''}  time: ${obs.timeText ?? obs.time}  weather: ${obs.weather ?? 'sunny'}${tomorrow ? ` (tomorrow: ${tomorrow})` : ''}${obs.isDark ? '  (dark)' : ''}`)
+  const calendar = calendarNote(obs)
+  if (calendar) lines.push(`calendar: ${calendar}`)
   const ex = obs.exhausted ? ' EXHAUSTED' : ''
   lines.push(`energy: ${n(obs.stamina)}/${n(obs.maxStamina)}${ex}  health: ${n(obs.health)}/${n(obs.maxHealth)}  gold: ${n(obs.gold)}g`)
   if (obs.sleeping) lines.push('status: resting in bed (the day ends when the player sleeps)')
@@ -167,7 +256,10 @@ export function composeSnapshot(obs, opts = {}) {
   if (inFlightLine) lines.push(inFlightLine)
 
   const inv = Array.isArray(obs.inventory) ? obs.inventory : []
-  lines.push(`inventory (${inv.length}/36 slots): ${fmtItems(inv)}`)
+  // A full bag: what a chop, a rock or a monster drops stays on the ground,
+  // and harvest / fish / buy / chest take stop with "full".
+  const full = inv.length >= BAG_SLOTS ? ', FULL: nothing new fits until you ship, give or put something in a chest' : ''
+  lines.push(`inventory (${inv.length}/${BAG_SLOTS} slots${full}): ${fmtItems(inv)}`)
 
   const t = obs.tiles ?? {}
   const c = t.counts ?? {}
@@ -225,7 +317,7 @@ export function composeSnapshot(obs, opts = {}) {
   const ownerName = p?.name || pinUsername || 'the player'
   if (p) {
     if (p.sameLocation) lines.push(`owner ${ownerName}: @${n(p.x)},${n(p.y)} (${n(p.dist)} tiles away)`)
-    else lines.push(`owner ${ownerName}: in ${p.location} (a different map; call follow or come to reach them)`)
+    else lines.push(ownerElsewhereLine(ownerName, obs, modVersion))
   } else {
     lines.push(`owner ${ownerName}: out of view (call follow to reach them)`)
   }
