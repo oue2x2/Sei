@@ -29,6 +29,7 @@ import { resolveBlock, isStaleHandle } from '../observers/targeting.js'
 import { resolveTerm } from '../loose-terms.js'
 import { pickBlock } from './blockPick.js'
 import { isWaterBlock } from './air.js'
+import { noHarvestToolText, noRoomText } from './toolSelect.js'
 
 // An out-of-range dig only says something about the block when she ended up
 // within this distance of it (the rule registry.js and unreachable.js keep).
@@ -225,6 +226,18 @@ export async function digToolAction(args, bot, config, _deps) {
     return `no block at ${pos.x},${pos.y},${pos.z} (target was ${name})`
   }
   const items = dropItemsFor(bot, name)
+
+  // 261212: a dig BY NAME is for getting the block; with nothing that can
+  // harvest it, say so instead of breaking one for nothing. A dig at a spot
+  // (coords or a #handle) still breaks it: that may be clearing a way.
+  const byName = !(typeof args.x === 'number' && typeof args.y === 'number' && typeof args.z === 'number') &&
+    !(typeof args.target === 'string' && args.target.startsWith('#'))
+  if (byName) {
+    const noTool = noHarvestToolText(bot, block)
+    if (noTool) return `cannot dig ${name}: ${noTool}`
+    const noRoom = noRoomText(bot, items)
+    if (noRoom) return `cannot dig ${name}: ${noRoom}`
+  }
 
   // 261123 (pass 62): out of reach and already failed to reach a moment ago:
   // the walk would fail the same way (gather_craft-02 A38 walked at the same

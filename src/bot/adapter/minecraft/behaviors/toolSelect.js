@@ -21,6 +21,8 @@
 // (no pickaxe anywhere in the inventory) SAYS so in its result string instead
 // of silently returning nothing — the attack.js weakWeaponNote pattern.
 
+import { seenContainers } from './container.js'
+
 const WATER = new Set(['water', 'flowing_water'])
 
 // Mirror the dig-speed context mineflayer's own bot.digTime() builds, so our
@@ -151,4 +153,110 @@ export async function equipBestTool(bot, block, config) {
  */
 export function harvestNote(blockName) {
   return ` (no drop — you have no tool that can harvest ${blockName}; craft the right pickaxe first)`
+}
+
+// 261212 (user report: "she mines stone without a pickaxe"): gather and a
+// dig by name broke one block bare-handed (7.5 s for stone) before the
+// result said it dropped nothing, and the model often asked again. Now they
+// check first. Tier order for naming the cheapest tool that harvests.
+const TOOL_TIERS = ['wooden', 'stone', 'copper', 'iron', 'diamond', 'netherite', 'golden']
+
+/** The cheapest item name that harvests `block` (e.g. 'wooden_pickaxe'), or null. */
+export function cheapestHarvestTool(bot, block) {
+  const ids = Object.keys(block?.harvestTools ?? {})
+  const names = ids.map((id) => bot?.registry?.items?.[id]?.name).filter(Boolean)
+  if (!names.length) return null
+  const rank = (n) => { const i = TOOL_TIERS.findIndex((t) => n.startsWith(`${t}_`)); return i < 0 ? 99 : i }
+  return names.sort((a, b) => rank(a) - rank(b))[0]
+}
+
+/**
+ * Null when something she carries (or her bare hand) harvests `block`; else
+ * one plain sentence for the model: what it needs, her best pickaxe if any,
+ * and what she has toward a wooden pickaxe, so the next step is clear.
+ * Exported for tests.
+ */
+export function noHarvestToolText(bot, block) {
+  if (!block || typeof block.canHarvest !== 'function') return null
+  let best
+  try { best = chooseDigTool(bot, block) } catch { return null }
+  if (best.harvest) return null
+  const need = cheapestHarvestTool(bot, block)
+  if (!need) return null
+  let items = []
+  try { items = bot.inventory?.items?.() ?? [] } catch { items = [] }
+  if (mayBeModdedTool(bot, items, need)) return null
+  const count = (re) => items.filter((it) => re.test(it?.name ?? '')).reduce((n, it) => n + (it.count ?? 0), 0)
+  const kind = need.replace(/^[a-z]+_/, '') // pickaxe, shovel, ...
+  const own = items.filter((it) => (it?.name ?? '').endsWith(`_${kind}`)).map((it) => it.name)
+  const ownText = own.length ? `your ${[...new Set(own)].join(' and ')} cannot` : `you have no ${kind}`
+  let craft = ''
+  if (need === 'wooden_pickaxe') {
+    const planks = count(/_planks$/)
+    const sticks = count(/^stick$/)
+    const logs = count(/(_log|_stem|_wood|_hyphae)$/)
+    let table = false
+    try {
+      const id = bot.registry?.blocksByName?.crafting_table?.id
+      table = count(/^crafting_table$/) > 0 || (id != null && !!bot.findBlock?.({ matching: id, maxDistance: 16 }))
+    } catch { table = false }
+    craft = ` You can craft one: 3 planks + 2 sticks at a crafting table (you have ${planks} planks, ${sticks} sticks, ${logs} logs, ${table ? 'a table in reach' : 'no table'}).`
+  } else if (need === 'stone_pickaxe') {
+    craft = ` You can craft one: 3 cobblestone + 2 sticks at a crafting table (you have ${count(/^(cobblestone|cobbled_deepslate|blackstone)$/)} cobblestone, ${count(/^stick$/)} sticks).`
+  } else {
+    craft = ' Craft or find one first.'
+  }
+  let chest = ''
+  try {
+    for (const c of seenContainers(bot)) {
+      const hit = c.items.find((it) => it.type != null && it.name?.endsWith(`_${kind}`) && block.canHarvest(it.type))
+      if (hit) {
+        const ago = Math.max(1, Math.round((Date.now() - c.at) / 60_000))
+        chest = ` The ${c.name ?? 'chest'} @${c.pos.x},${c.pos.y},${c.pos.z} had a ${hit.name} when you looked ${ago} min ago (openContainer it, then withdrawItem).`
+        break
+      }
+    }
+  } catch { chest = '' }
+  return `${block.name} needs a ${need} or better to drop anything, and ${ownText}.${chest}${craft}`
+}
+
+/**
+ * True when she may be carrying a tool the vanilla tables do not know: a
+ * modded server (Fabric/Forge) sends item ids past the vanilla registry,
+ * which mineflayer names 'unknown', or a name that is not a vanilla item but
+ * reads as the needed kind ("copper_pickaxe" from a mod on an older version).
+ * The refusal then stands aside and the dig decides, as before 261212.
+ * Not a blanket "modded server" switch: many Fabric worlds only carry client
+ * mods (skins, performance), and there the refusal is still right.
+ */
+export function mayBeModdedTool(bot, items, need) {
+  const kind = String(need ?? '').replace(/^[a-z]+_/, '')
+  const known = bot?.registry?.itemsByName
+  const carried = [...(items ?? [])]
+  try { if (bot?.heldItem) carried.push(bot.heldItem) } catch {}
+  for (const it of carried) {
+    const name = it?.name
+    if (!name || name === 'unknown') return true
+    if (kind && name.includes(kind) && known && !known[name]) return true
+  }
+  return false
+}
+
+/**
+ * Null when the bag has room for at least one of `itemNames` (an empty slot,
+ * or a stack of it that is not full); else one sentence for the model.
+ * 261212 (MC sweep): with a full bag a gather broke 7 stone, none reached
+ * her, and the result said "pickup collects them", which it never could.
+ */
+export function noRoomText(bot, itemNames) {
+  const inv = bot?.inventory
+  if (!inv || typeof inv.items !== 'function' || !itemNames?.length) return null
+  let empty
+  try { empty = typeof inv.emptySlotCount === 'function' ? inv.emptySlotCount() : null } catch { empty = null }
+  if (empty == null || empty > 0) return null
+  let items = []
+  try { items = inv.items() } catch { return null }
+  const room = items.some((it) => itemNames.includes(it?.name) && (it.count ?? 0) < (it.stackSize ?? 64))
+  if (room) return null
+  return `your inventory is full (no free slot, and no ${itemNames.join(' or ')} stack with room): drop, store or give away something first`
 }

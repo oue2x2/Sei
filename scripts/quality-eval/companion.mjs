@@ -29,6 +29,9 @@
 //                   the account catalog lists it)
 //   QE_LLM_KEY_ENV  NAME of the env var holding that provider's key (the key
 //                   itself never goes on a command line or into a file)
+//   QE_LLM_BASE_URL optional base URL for that provider. With 'ollama' and no
+//                   key this points the brain at a local stand-in (the MC
+//                   mechanics sweep's fake Ollama, scripts/mc-sweep)
 //   QE_MODE         'brain' (default): the full app path, Haiku decides.
 //                   'direct': the same runtime and adapter with a stub brain;
 //                   the orchestrator calls actions itself over stdin
@@ -60,10 +63,12 @@ let llmInit
 if (llmProvider) {
   const keyEnv = process.env.QE_LLM_KEY_ENV || ''
   const llmKey = keyEnv ? (process.env[keyEnv] || '').trim() : ''
-  if (!llmKey) { console.error(`[qe-companion] QE_LLM_PROVIDER=${llmProvider} needs QE_LLM_KEY_ENV naming a set env var`); process.exit(2) }
+  // Ollama has no key (the MC sweep points it at a stand-in server).
+  if (!llmKey && llmProvider !== 'ollama') { console.error(`[qe-companion] QE_LLM_PROVIDER=${llmProvider} needs QE_LLM_KEY_ENV naming a set env var`); process.exit(2) }
   llmInit = {
     provider: llmProvider,
     api_key: llmKey,
+    ...(process.env.QE_LLM_BASE_URL ? { base_url: process.env.QE_LLM_BASE_URL } : {}),
     ...(process.env.QE_LLM_MODEL ? { model: process.env.QE_LLM_MODEL } : {}),
     ...(process.env.QE_LLM_EFFORT ? { reasoning_effort: process.env.QE_LLM_EFFORT } : {}),
     ...(llmProvider === 'chatgpt' ? { vision: true } : {}),
@@ -254,12 +259,21 @@ try {
   mineflayer.createBot = (...a) => { mcBot = orig(...a); return mcBot }
 } catch (e) { emit({ kind: 'qe_warn', text: `mineflayer capture failed: ${e?.message}` }) }
 
+// The follow target, read from the bot's own module (same URL = same instance).
+let qeFollowLabel = null
+import(pathToFileURL(path.join(repo, 'src', 'bot', 'adapter', 'minecraft', 'behaviors', 'follow.js')).href)
+  .then((m) => { qeFollowLabel = m.getFollowTargetLabel }).catch(() => {})
+
 function qeProbe(msg) {
   const b = mcBot
   const inv = {}
   try { for (const it of b?.inventory?.items?.() ?? []) inv[it.name] = (inv[it.name] || 0) + it.count } catch {}
   const p = b?.entity?.position
-  emit({ kind: 'qe_probe', id: msg.id ?? null, pos: p ? { x: p.x, y: p.y, z: p.z } : null, hp: b?.health ?? null, food: b?.food ?? null, oxy: b?.oxygenLevel ?? null, wet: b?.entity?.isInWater ?? null, yaw: b?.entity?.yaw ?? null, held: b?.heldItem?.name ?? null, inv })
+  emit({ kind: 'qe_probe', id: msg.id ?? null, pos: p ? { x: p.x, y: p.y, z: p.z } : null, hp: b?.health ?? null, food: b?.food ?? null, oxy: b?.oxygenLevel ?? null, wet: b?.entity?.isInWater ?? null, yaw: b?.entity?.yaw ?? null, held: b?.heldItem?.name ?? null, inv,
+    // MC sweep extras: where she is and what the body is doing.
+    dim: b?.game?.dimension ?? null, mode: b?.game?.gameMode ?? null, sleeping: b?.isSleeping ?? null,
+    vehicle: b?.vehicle ? (b.vehicle.name ?? 'vehicle') : null, onGround: b?.entity?.onGround ?? null,
+    follow: qeFollowLabel?.() ?? null, moving: (() => { try { return b?.pathfinder?.isMoving?.() ?? null } catch { return null } })() })
 }
 
 // ── direct mode: actions called by the orchestrator ────────────────────

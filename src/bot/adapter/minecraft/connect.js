@@ -31,6 +31,7 @@ import { forgeHandshakeEnabled, installForgeHandshake, sampleWorldNames } from '
 import { fabricSyncEnabled, installFabricRegistrySync } from './fabricRegistrySync.js'
 import { markBoot } from '../../bootTiming.js'
 import { sessionActionStats } from '../../brain/actionStats.js'
+import { trackCommandAccess } from './behaviors/ownerTrail.js'
 
 /**
  * Extract human-readable text from mineflayer kick/disconnect reasons,
@@ -632,6 +633,9 @@ export function createBotInstance({
   markBoot('create_bot')
   const bot = createBot(botOpts)
   markBoot('bot_created')
+  // 261212: whether this world lets her /tp (follow's last-resort catch-up).
+  // The command tree arrives during login, before 'spawn'.
+  try { trackCommandAccess(bot) } catch {}
   try { bot.once('login', () => markBoot('login')) } catch {}
   // 261124: split bot_created -> login (1.20.2+ only; older versions have no
   // configuration state, so both stay unstamped). `configuration` = the login
@@ -752,9 +756,9 @@ export function createBotInstance({
       safeStart('startAutoArmor', () => startAutoArmor(bot, { logger }))
       safeStart('startCombat', () => startCombat(bot, config))
       safeStart('startReflex', () => startReflex(bot, config))
-      safeStart('startSurvival', () => startSurvival(bot, config))
+      safeStart('startSurvival', () => startSurvival(bot, config, { logger }))
       safeStart('startGaze', () => startGaze(bot, config))
-      safeStart('startFollow', () => startFollow(bot, config))
+      safeStart('startFollow', () => startFollow(bot, config, { logger }))
       // 260725: a reconnect while the player has the game paused must come
       // back frozen, not quietly resume trailing/evading on the fresh bot.
       safeStart('applyWorldPause', () => applyWorldPause(bot))
@@ -774,9 +778,9 @@ export function createBotInstance({
       // loops (their disposers tear down on death, so respawn must re-arm).
       safeStart('startReflex(respawn)', () => startReflex(bot, config))
       safeStart('startAutoArmor(respawn)', () => startAutoArmor(bot, { logger }))
-      safeStart('startSurvival(respawn)', () => startSurvival(bot, config))
+      safeStart('startSurvival(respawn)', () => startSurvival(bot, config, { logger }))
       safeStart('startGaze(respawn)', () => startGaze(bot, config))
-      safeStart('startFollow(respawn)', () => startFollow(bot, config))
+      safeStart('startFollow(respawn)', () => startFollow(bot, config, { logger }))
       safeStart('applyWorldPause(respawn)', () => applyWorldPause(bot))
     }
   })
