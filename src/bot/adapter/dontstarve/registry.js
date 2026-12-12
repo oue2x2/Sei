@@ -88,8 +88,11 @@ export function createDefaultRegistry({ link }) {
       if (requireFlag && !e.flags.includes(requireFlag)) return false
       const p = e.prefab.toLowerCase()
       const n = (e.name ?? '').toLowerCase()
-      if (n === s.toLowerCase()) return true
-      if (!loose) return wants.some((w) => p === w || n === w) || p.replace(/_/g, '') === bare || normalizeName(n).replace(/_/g, '') === bare
+      if (n !== '' && n === s.toLowerCase()) return true
+      // A name with nothing left after normalizing (non-Latin text, only
+      // punctuation) matches no id: it once matched every unnamed thing.
+      if (bare === '') return false
+      if (!loose) return wants.some((w) => p === w || n === w) || p.replace(/_/g, '') === bare || (n !== '' && normalizeName(n).replace(/_/g, '') === bare)
       return wants.some((w) => p.startsWith(w) || (w.length >= 4 && p.includes(w)))
     }
     // An exact name beats a partial one, however far: "rabbit" is the
@@ -276,7 +279,7 @@ export function createDefaultRegistry({ link }) {
     const cooker = args.cooker != null ? resolveEntity(args.cooker) : (state.nearby((e) => e.flags.includes('cooker') || e.flags.includes('fire'))[0]?.guid ?? null)
     if (cooker == null) {
       if (args.cooker != null) return notFound(args.cooker, 'fire or crock pot')
-      const pot = state.nearby((e) => e.flags.includes('stewer'))[0]
+      const pot = modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD) ? state.nearby((e) => e.flags.includes('stewer'))[0] : null
       if (pot) return `no fire nearby. There is a crock pot (${handles.handleFor(pot.guid)}): cook(item, cooker: "${handles.handleFor(pot.guid)}") puts the item in it, and it starts cooking once it holds 4`
       return 'no fire or cooker nearby; lightFire() first'
     }
@@ -323,7 +326,10 @@ export function createDefaultRegistry({ link }) {
   registry.register('sleep', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {
     const guid = args.target != null ? resolveEntity(args.target) : (state.nearby((e) => e.flags.includes('sleep'))[0]?.guid ?? null)
     if (guid == null) {
-      // A straw roll or fur roll she carries is slept in from the bag.
+      // A straw roll or fur roll she carries is slept in from the bag. Only
+      // with a helper that lets her stay asleep (0.3.5): an older one woke
+      // her the next tick and the roll was used up for nothing.
+      if (!modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD)) return 'no tent or bedroll nearby'
       const roll = args.target != null ? state.findInventory(args.target) : state.carried().find((i) => i.prefab.startsWith('bedroll'))
       if (roll?.prefab.startsWith('bedroll')) return link.send({ kind: 'action', name: 'SLEEPIN', invobject: roll.guid }, execOpts(cfg))
       return 'no tent or bedroll nearby, and none in your inventory'

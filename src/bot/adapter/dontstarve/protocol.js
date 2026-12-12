@@ -33,6 +33,8 @@ export const COMMAND_KINDS = Object.freeze([
   'attack', 'flee', 'action', 'gather', 'build', 'container', 'lightfire', 'resync',
   // mod 0.3.0
   'give',
+  // mod 0.3.5
+  'stew',
 ])
 
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
@@ -200,7 +202,8 @@ export function createObservationState() {
 
   function findInventory(name) {
     const inv = carried()
-    const want = normalizeName(name)
+    // "my axe", "the torch": the leading word is not part of the item.
+    const want = normalizeName(name).replace(/^(?:my|the|a|an|your|her|his|some)_(?=.)/, '')
     if (!want) return null
     const bare = want.replace(/_/g, '')
     return inv.find((i) => i.prefab === want)

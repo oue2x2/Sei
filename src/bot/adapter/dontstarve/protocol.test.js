@@ -52,6 +52,14 @@ describe('findInventory (helper 0.3.5 names)', () => {
     expect(st.carried().map((i) => i.prefab)).toEqual(['log', 'heatrock', 'goldnugget'])
   })
 
+  it('drops a leading "my" or "the"', () => {
+    const st = createObservationState()
+    st.apply(frame([{ g: 1, p: 'axe', q: 1, f: [] }, { g: 2, p: 'log', q: 3, f: [] }]))
+    expect(st.findInventory('my axe')?.guid).toBe(1)
+    expect(st.findInventory('the log')?.guid).toBe(2)
+    expect(st.findInventory('my')).toBeNull()
+  })
+
   it('does not hand over a log for a living log', () => {
     const st = createObservationState()
     st.apply(frame([{ g: 1, p: 'log', q: 3, f: [] }, { g: 4, p: 'meat', q: 1, f: [] }]))

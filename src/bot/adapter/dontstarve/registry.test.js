@@ -151,7 +151,7 @@ describe('DST registry', () => {
     expect(await reg.execute('store', { container: 'chest', item: 'logs', count: 2 }, null, {})).toBe('ok:container')
     expect(sent.at(-1)).toMatchObject({ kind: 'container', op: 'store', container: 1010, item: 'log', count: 2 })
     expect(await reg.execute('take', { container: '#99', item: 'log' }, null, {})).toMatch(/no chest matching/)
-    expect(await reg.execute('sleep', {}, null, {})).toBe('no tent or bedroll nearby, and none in your inventory')
+    expect(await reg.execute('sleep', {}, null, {})).toBe('no tent or bedroll nearby')
     expect(await reg.execute('drop', { item: 'twigs' }, null, {})).toBe('ok:drop')
     expect(await reg.execute('unfollow', {}, null, {})).toBe('ok:unfollow')
     expect(link.body.followLabel).toBeNull()
@@ -237,6 +237,33 @@ describe('DST registry: backpack, crock pot and station names (helper 0.3.5)', (
     state.apply(frame)
     expect(await reg.execute('sleep', {}, null, {})).toBe('ok:action')
     expect(sent.at(-1)).toMatchObject({ kind: 'action', name: 'SLEEPIN', invobject: 9100 })
+  })
+
+  it('a carried roll is not used with a helper that cannot hold sleep', async () => {
+    const { reg, sent, state } = stationLink('0.3.4')
+    const frame = createFakeMod({ botPort: 1, token: 'x' }).frame(true)
+    frame.self.inv = [...frame.self.inv, { g: 9100, p: 'bedroll_straw', f: [] }]
+    state.apply(frame)
+    const n = sent.length
+    expect(await reg.execute('sleep', {}, null, {})).toBe('no tent or bedroll nearby')
+    expect(sent.length).toBe(n)
+  })
+
+  it('an older helper gets no crock pot hint from a bare cook', async () => {
+    const old = stationLink('0.3.4')
+    expect(await old.reg.execute('cook', { item: 'berries' }, null, {})).not.toMatch(/crock pot/)
+  })
+
+  it('a name with nothing left after normalizing matches nothing', async () => {
+    const { reg, sent, state } = stationLink()
+    const frame = createFakeMod({ botPort: 1, token: 'x' }).frame(true)
+    frame.ents.push({ g: 7201, p: 'chester', x: 1, z: 0, f: ['combat'] })
+    state.apply(frame)
+    const n = sent.length
+    for (const name of ['ウサギ', '???', '   ']) {
+      expect(String(await reg.execute('attack', { target: name }, null, {}))).not.toMatch(/^ok/)
+    }
+    expect(sent.length).toBe(n)
   })
 
   it('an exact name beats a nearer partial one', async () => {
