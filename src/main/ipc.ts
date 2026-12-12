@@ -1973,8 +1973,9 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         capturedAt: z.number(),
         frameAges: z.array(z.number()).max(16).default([]),
         text: z.string().max(4000).optional(),
-        joltReason: z.enum(['gain', 'color', 'switch']).optional(),
+        joltReason: z.enum(['gain', 'color', 'switch', 'hud']).optional(),
         sinceSwitchS: z.number().min(0).max(3600).optional(),
+        fastSwitch: z.boolean().optional(),
         transcript: z.string().max(4000).optional(),
         shareLabel: z.string().max(200).optional(),
         // 260925 act: the line came from the mic; how close companion audio was.

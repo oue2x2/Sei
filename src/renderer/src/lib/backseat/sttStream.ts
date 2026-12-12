@@ -67,7 +67,9 @@ export interface SttStream {
   push(pcm: Float32Array): void;
   /** Bounded flush, then the transcript window a tick should carry.
    *  Resolves '' when there is no audio, no speech, or no model yet. */
-  tickTranscript(): Promise<string>;
+  /** `maxWaitMs` (261213) bounds the flush below STT_FLUSH_WAIT_MS; 0 reads
+   *  what is already transcribed without waiting. */
+  tickTranscript(maxWaitMs?: number): Promise<string>;
   /** Echo gate (260807): every segment overlapping [t0, t1], joined. Reads
    *  what has been chewed so far — no flush, no cap; the gate compares words,
    *  it does not ship them to a model. */
@@ -309,10 +311,11 @@ export function createSttStream(opts: { language?: string } = {}): SttStream {
       maybeDispatch(false);
     },
 
-    async tickTranscript(): Promise<string> {
+    async tickTranscript(maxWaitMs: number = STT_FLUSH_WAIT_MS): Promise<string> {
       // Bounded wait: let the current job finish and the tail go through, but
       // never hold a tick longer than STT_FLUSH_WAIT_MS past its trigger.
-      await new Promise<void>((resolve) => {
+      const waitMs = Math.max(0, Math.min(maxWaitMs, STT_FLUSH_WAIT_MS));
+      if (waitMs > 0) await new Promise<void>((resolve) => {
         const waiter = (): void => {
           clearTimeout(timer);
           resolve();
@@ -322,7 +325,7 @@ export function createSttStream(opts: { language?: string } = {}): SttStream {
         const timer = setTimeout(() => {
           settleWaiters = settleWaiters.filter((w) => w !== waiter);
           resolve();
-        }, STT_FLUSH_WAIT_MS);
+        }, waitMs);
         settleWaiters.push(waiter);
         maybeDispatch(true);
       });

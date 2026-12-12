@@ -80,6 +80,7 @@ import {
   type MicEchoInfo,
 } from '../voice/echoGate';
 import { createInterruptStats } from '../voice/interruptStats';
+import { createFillerHold } from '../voice/fillerHold';
 import { createCutTracker } from '../voice/bargeCut';
 import { createVoiceReplyClock } from '../voice/replyClock';
 import type { CallInterruptCounts } from '@shared/callInterrupts';
@@ -1846,7 +1847,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // Reject Whisper hallucinations (echo/breath/silence → "hhhhh", "you",
     // "[BLANK_AUDIO]") before they become a turn: otherwise they inject lines
     // the player never said and, via supersede, delay the real reply.
-    if (isJunkTranscript(text)) return;
+    // 261213: and forget the screen moment its onset armed (QA R1).
+    if (isJunkTranscript(text)) {
+      backseatCapture()?.disarmUserGrid();
+      return;
+    }
     if (cut && parts.includes(cut.speakerId)) interruptStats.note('cut_lines');
     // A confirmed, dispatched utterance is real presence (junk and echo-gated
     // transcripts never reach this line, so phantom audio cannot keep an
@@ -2466,6 +2471,20 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
       };
 
+      // 261213 (QA R8): during a share, a filler-only utterance ("so um")
+      // waits a moment for the rest of the sentence instead of becoming a
+      // turn of its own (fillerHold.ts).
+      const fillerHold = createFillerHold({
+        deliver: (text, span) => {
+          if (session !== mySession) return;
+          const s = get();
+          if (s.status !== 'live' || !s.participants.length) return;
+          dispatchUserTurn(text, span);
+        },
+        onDrop: () => backseatCapture()?.disarmUserGrid(),
+        speaking: () => get().userSpeaking,
+        enabled: () => useBackseatStore.getState().sharingFor !== null,
+      });
       try {
         dictation = await createDictation({
           language: chatLanguage,
@@ -2529,7 +2548,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             const s = get();
             if (s.status !== 'live' || !s.participants.length) return;
             // The director handles addressing, mirroring, and the reply chain.
-            dispatchUserTurn(text, span);
+            fillerHold.offer(text, span);
           },
           // Speakers-into-the-mic filter (260807): her own leaked TTS and the
           // shared screen's audio must not become "the player said ...".
@@ -2574,10 +2593,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             // now so the STT request at utterance-end (and the TTS reply after)
             // lands on a warm connection. Throttled in main; fire-and-forget.
             if (active) void sei.voiceSttPrewarm?.().catch(() => {});
-            // Latch the screen as it looked when they STARTED talking, not as it
-            // looks when they stop. Someone reacting to a moment describes the
-            // moment they reacted to, and by the end of the sentence it is gone.
-            if (active) backseatCapture()?.armUserGrid();
+            // Keep the frame from when they STARTED talking: their line's grid
+            // is taken as they finish (the newest frame is now), and reaches
+            // back to this moment as history (261213, QA R1).
+            if (active) backseatCapture()?.armUserGrid('voice');
             const speaking = active && !useUiStore.getState().callMuted;
             // 261204: the screen looks wait while the player talks.
             backseatCapture()?.setPlayerSpeaking(speaking);

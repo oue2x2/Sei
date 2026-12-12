@@ -1,6 +1,6 @@
 /** The switch dwell (260806): fire once, dwellMs after the LAST change. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createSwitchDwell } from './switchDwell';
+import { createSwitchDwell, FAST_SWITCH_DWELL_MS, switchDwellFor } from './switchDwell';
 
 describe('createSwitchDwell', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -54,5 +54,17 @@ describe('createSwitchDwell', () => {
     d.change();
     vi.advanceTimersByTime(6000);
     expect(fired).toEqual([6000, 6000]);
+  });
+});
+
+describe('switchDwellFor (261213, QA R6)', () => {
+  it('a hard cut after a calm stretch gets the short dwell', () => {
+    expect(switchDwellFor(0.6, 0.18, 60_000, 6_000)).toEqual({ dwellMs: FAST_SWITCH_DWELL_MS, fast: true });
+  });
+  it('a change near the bar, or one in a run of cuts, keeps the full dwell', () => {
+    expect(switchDwellFor(0.3, 0.18, 60_000, 6_000).fast).toBe(false);
+    expect(switchDwellFor(0.6, 0.3, 60_000, 6_000).fast).toBe(false);
+    expect(switchDwellFor(0.6, 0.18, 4_000, 6_000).fast).toBe(false);
+    expect(switchDwellFor(null, null, 60_000, 6_000)).toEqual({ dwellMs: 6_000, fast: false });
   });
 });

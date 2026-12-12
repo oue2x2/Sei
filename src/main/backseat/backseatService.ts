@@ -40,7 +40,6 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { ChatMessage, SpokenLineContext } from '../../shared/ipc';
 import {
   clipFpsOf,
-  MIN_SPEAK_GAP_MS,
   quietExtraMs,
   PREV_GRID_MAX_AGE_MS,
   START_LOOK_TIMEOUT_MS,
@@ -50,6 +49,7 @@ import {
   type BackseatTick,
   type BackseatTickOutcome,
 } from '../../shared/backseatIpc';
+import { isEventTick, pruneEventLines, speakGapVerdict } from './eventGate';
 import { paths } from '../paths';
 import { loadConfig } from '../configStore';
 import { getCharacter } from '../characterStore';
@@ -215,6 +215,8 @@ interface Session {
    * Carried over a resumed share (RESUME_WINDOW_MS), which is the same sitting.
    */
   unansweredLines: number;
+  /** 261213: when event ticks last produced a line (eventGate.ts cap). */
+  eventLineTimes: number[];
   /**
    * Index into the chat history where this session's verbatim window starts.
    *
@@ -443,6 +445,7 @@ export async function startBackseat(
     firstLineAt: null,
     resumedAfterMs: resumedAfterMs(lastEnded.get(characterId), Date.now()),
     unansweredLines: 0,
+    eventLineTimes: [],
     watched: new WatchedTally(),
   };
   // A resumed share is the same sitting: a player who was not answering
@@ -874,14 +877,11 @@ export async function handleTick(tick: BackseatTick): Promise<BackseatTickOutcom
   // floor. Everything else respects it: two lines about the same six seconds
   // is worse than one. 261103: the floor grows while nobody answers her
   // (quietExtraMs); the renderer already pushed its idle look back by the
-  // same amount, so in practice this drops jolts, not idle looks.
-  const gapMs = MIN_SPEAK_GAP_MS + quietExtraMs(s.unansweredLines);
-  if (!isUser && Date.now() - s.lastSpokeAt < gapMs) {
-    slog(
-      s,
-      `tick ${label} dropped (spoke ${((Date.now() - s.lastSpokeAt) / 1000).toFixed(1)}s ago, ` +
-        `gap ${(gapMs / 1000).toFixed(0)}s, ${s.unansweredLines} unanswered)`,
-    );
+  // same amount. 261213: event ticks (a loud moment, a HUD event, a hard cut)
+  // wait only the base gap and are capped per minute instead (eventGate.ts).
+  const gap = speakGapVerdict(tick, Date.now(), s.lastSpokeAt, s.unansweredLines, s.eventLineTimes);
+  if (!gap.ok) {
+    slog(s, `tick ${label} dropped (${gap.why})`);
     return 'dropped';
   }
 
@@ -920,7 +920,10 @@ export async function handleTick(tick: BackseatTick): Promise<BackseatTickOutcom
   const spokeBefore = s.lastSpokeAt;
   try {
     await prepareAndRunTurn(s, tick, ctrl, { isUser, label, acting });
-    if (s.lastSpokeAt !== spokeBefore) return 'spoke';
+    if (s.lastSpokeAt !== spokeBefore) {
+      if (isEventTick(tick)) s.eventLineTimes = [...pruneEventLines(s.eventLineTimes, Date.now()), Date.now()];
+      return 'spoke';
+    }
     return ctrl.signal.aborted || s.inflight !== ctrl ? 'aborted' : 'silent';
   } catch (err) {
     const e = err as { name?: string; message?: string };
@@ -1280,6 +1283,7 @@ async function runTurn(
     kind: tick.kind,
     joltReason: tick.joltReason,
     sinceSwitchS: tick.sinceSwitchS,
+    fastSwitch: tick.fastSwitch,
     secondsSinceLastLine: s.lastSpokeAt ? (Date.now() - s.lastSpokeAt) / 1000 : null,
     sourceName: s.state.sourceName,
     transcript: tick.transcript,

@@ -645,10 +645,13 @@ function openerNote(openers: string[] | undefined): string {
 
 export function tickNote(args: {
   kind: BackseatTickKind;
-  joltReason?: 'gain' | 'color' | 'switch';
+  joltReason?: 'gain' | 'color' | 'switch' | 'hud';
   /** On a 'switch' jolt: seconds since the last change signal, i.e. how long
    *  they have been on the new content. */
   sinceSwitchS?: number;
+  /** 261213: the switch was a hard cut looked at after the short dwell, so
+   *  the older frames still show what came before it. */
+  fastSwitch?: boolean;
   secondsSinceLastLine: number | null;
   sourceName: string;
   /** What the game audio said over the grid's window (local Whisper). Quoted
@@ -696,10 +699,10 @@ export function tickNote(args: {
     ages.length === 0
       ? ''
       : ages.length === 1
-        ? ' Only one frame this time, because nothing on the screen has changed.'
+        ? ' Only one frame this time, because the screen looked the same the whole time. It is the screen right now.'
         : ` The ${ages.length} frames, in the order you read them, are from ${ages
             .map((a) => (a === 0 ? 'now' : `${a.toFixed(a < 1 ? 2 : 1)}s ago`))
-            .join(', then ')}.`;
+            .join(', then ')}. The last one is the screen right now; the others are the seconds before it.`;
   const extras = `${what}${heard}${grid}`;
   const openers = openerNote(args.recentOpeners);
 
@@ -737,8 +740,17 @@ export function tickNote(args: {
   // The player talked to you. Nothing to judge.
   if (args.kind === 'user') {
     return (
-      '[System note, not the player speaking: the image is what was on screen at the moment they ' +
-      `started saying this.${prev}${extras} Answer them, talking about it as their screen, never as ` +
+      // 261213 (QA R1): the newest frame is taken as they FINISH speaking.
+      // The image used to be latched at their first word and the note said
+      // so, which is how a closed map, a trench they had walked out of and a
+      // kill banner that landed mid-sentence were all answered as the
+      // present. The older frames reach back to when they started, as
+      // history, and the note says plainly which one is now.
+      '[System note, not the player speaking: the last frame is their screen right now, as they ' +
+      'finished saying this. The frames before it go back to around when they started saying it. ' +
+      'Anything in those that is not in the last frame (a menu or map they closed, a place they left) ' +
+      'is gone now, so when the frames disagree, go by the last one.' +
+      `${prev}${extras} Answer them, talking about it as their screen, never as ` +
       // 261010: the dog-house question pulled the player's real dog from
       // memory into the answer, and later looks then read that back as fact.
       'frames or images, and without describing the rest of the screen to them. Your notes about their ' +
@@ -757,12 +769,32 @@ export function tickNote(args: {
       args.sinceSwitchS !== undefined
         ? `about ${Math.round(args.sinceSwitchS)} seconds ago`
         : 'a few seconds ago';
+    // 261213 (QA R6): a hard cut (a death screen, a match starting, a boss
+    // arena) is looked at after a short dwell, so the older frames still show
+    // what came before it.
+    const span = args.fastSwitch
+      ? 'The last frames are the new thing; the earlier ones show what came just before, and that is gone now.'
+      : 'Everything you can see is the new thing; at most the oldest frame catches the tail of what came before, and that is gone now.';
     return (
       `[System note, not the player speaking: what is on their screen changed to something new ` +
-      `${ago}, and they have stayed on it since. Everything you can see is the new thing; at most ` +
-      `the oldest frame catches the tail of what came before, and that is gone now. React to what ` +
+      `${ago}, and they have stayed on it since. ${span} React to what ` +
       `is in front of you both NOW. Do not mention the old thing, and do not remark on the switch ` +
       `itself, they are the one who made it.${prev}${extras} ${gap}${openers} Do not mention this note. ${LINE_LENGTH_REMINDER}]`
+    );
+  }
+
+  // 261213 (QA R3-R5): something appeared in one part of the screen and
+  // stayed: a kill banner, a loot toast, a level-up card, an alert. The
+  // detector knows only that a region changed and held, so the note points at
+  // what is new in the last frame without claiming what it is.
+  if (args.kind === 'jolt' && args.joltReason === 'hud') {
+    return (
+      `[System note, not the player speaking: something just appeared on part of their screen and ` +
+      `stayed, so something probably just happened. Here are the last few seconds.${prev} Compare the ` +
+      `last frame with the ones before it and work out in your head what is new and what it means for ` +
+      `them. Out loud, say only your piece about it.${extras} If what is new is something routine, like ` +
+      `a subtitle or a tooltip, say what you think of where they are instead. ` +
+      `${gap}${openers} Do not mention this note. ${LINE_LENGTH_REMINDER}]`
     );
   }
 

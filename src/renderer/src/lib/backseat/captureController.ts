@@ -39,6 +39,7 @@ import {
   SHARE_LABEL_INTERVAL_MS,
   STT_SAMPLE_RATE,
   SWITCH_DWELL_MS,
+  USER_STT_FLUSH_WAIT_MS,
   shouldRetryOpening,
   type BackseatTickKind,
   type BackseatTickOutcome,
@@ -47,7 +48,9 @@ import { pushEnv, shareVoiceDuring, SHARE_VOICE_LEAD_MS, type EnvSample } from '
 import { downmixInterleaved, resampleMono, rmsDb } from './pcm';
 import { createSttStream, type SttStream } from './sttStream';
 import { blockMaxDelta } from './signals';
-import { createSwitchDwell } from './switchDwell';
+import { createSwitchDwell, switchDwellFor } from './switchDwell';
+import { createEventLooks, type EventLookReason } from './eventLooks';
+import { USER_ANCHOR_MAX_AGE_MS, userGridAnchor } from './gridPick';
 import { createPlayerFloor } from './playerFloor';
 import {
   captureSourceKind,
@@ -61,13 +64,6 @@ import type { CaptureFailDetail } from '../../../../shared/callEndReasons';
 import { userChatLanguage } from '@shared/chatLanguage';
 import { BACKSEAT_PERF_EVENT, type BackseatPerfPhase } from '../../../../shared/backseatPerf';
 
-/**
- * How long a grid captured at the player's first word stays usable. Someone can
- * start a sentence and take half a minute to finish it (or start typing, get
- * distracted, and come back); past this the held grid no longer shows what they
- * are talking about, so the send recomposites instead of shipping stale pixels.
- */
-const USER_GRID_MAX_AGE_MS = 30_000;
 /** 261204: how often a switch look deferred for the talking player re-checks. */
 const PLAYER_HOLD_RECHECK_MS = 750;
 
@@ -116,7 +112,12 @@ export interface CaptureHandle {
   stop: () => void;
   setPaused: (paused: boolean) => void;
   /** Latch a grid ending now, to ride along with the message being composed. */
-  armUserGrid: () => void;
+  /** The player started speaking ('voice') or typing ('typed'): keep the frame
+   *  that is live now, so the grid sent with their line can open on it. */
+  armUserGrid: (source?: 'voice' | 'typed') => void;
+  /** 261213: the utterance that armed it was discarded (junk, a filler that
+   *  never got its second half): forget that start moment. */
+  disarmUserGrid: () => void;
   /** Send the player's finished line with the latched (or a fresh) grid. */
   /**
    * `mic` (260925): set when the line came from the call's microphone (see
@@ -587,13 +588,23 @@ export async function startCapture(
   const switchDwell = createSwitchDwell({
     dwellMs: SWITCH_DWELL_MS,
     onFire: (sinceChangeMs) => {
-      void fireSwitch(sinceChangeMs);
+      void fireSwitch(sinceChangeMs, pendingSwitchFast);
     },
   });
-  /** A further change signal: any deferred fire is stale, the dwell restarts. */
-  const noteSwitchSignal = (): void => {
+  /** 261213 (QA R6): whether the pending switch is a hard cut on the short
+   *  dwell (switchDwellFor), and when the previous change signal landed. */
+  let pendingSwitchFast = false;
+  let lastSwitchSignalAt = -Infinity;
+  /** A further change signal: any deferred fire is stale, the dwell restarts.
+   *  `color` carries the colour arm's reading when that is what changed. */
+  const noteSwitchSignal = (color?: { delta: number | null; thr: number | null }): void => {
     window.clearTimeout(switchDeferTimer);
-    switchDwell.change();
+    const t = Date.now();
+    const { dwellMs, fast } = switchDwellFor(color?.delta ?? null, color?.thr ?? null, t - lastSwitchSignalAt, SWITCH_DWELL_MS);
+    lastSwitchSignalAt = t;
+    pendingSwitchFast = fast;
+    if (fast) console.log(`[backseat] hard cut (colorDelta ${color?.delta}): short dwell ${dwellMs}ms`);
+    switchDwell.change(dwellMs);
   };
   /** When the companion last spoke, mirrored from noteSpoke. The dwell often
    *  expires just inside main's MIN_SPEAK_GAP_MS (a swipe tends to follow a
@@ -607,7 +618,7 @@ export async function startCapture(
   /** 261103: main's current backoff (quietExtraMs), mirrored from noteSpoke. */
   let quietExtra = 0;
   let switchDeferTimer = 0;
-  async function fireSwitch(sinceChangeMs: number): Promise<void> {
+  async function fireSwitch(sinceChangeMs: number, fast = false): Promise<void> {
     if (paused || stopped) return;
     // 261204: the player sent a line since the switch, so her answer to it
     // already had the new content in view; a second line about it is chatter.
@@ -618,13 +629,16 @@ export async function startCapture(
     }
     // 261204: the player is talking; react once they are done, if the new
     // content is still there (any further change cancels this like the gap).
+    // 261213: a hard cut is an event, and main lets events through on the
+    // base gap (eventGate.ts), so only an ordinary switch waits out the
+    // quiet backoff.
     const gapLeft = floor.holding()
       ? PLAYER_HOLD_RECHECK_MS
-      : MIN_SPEAK_GAP_MS + quietExtra - (Date.now() - lastSpokeLocalAt);
+      : MIN_SPEAK_GAP_MS + (fast ? 0 : quietExtra) - (Date.now() - lastSpokeLocalAt);
     if (gapLeft > 0) {
       window.clearTimeout(switchDeferTimer);
       switchDeferTimer = window.setTimeout(() => {
-        void fireSwitch(sinceChangeMs + gapLeft);
+        void fireSwitch(sinceChangeMs + gapLeft, fast);
       }, gapLeft + 250);
       return;
     }
@@ -637,6 +651,7 @@ export async function startCapture(
     await sendTick('jolt', grid, {
       joltReason: 'switch',
       sinceSwitchS: Math.round(sinceChangeMs / 100) / 10,
+      ...(fast ? { fastSwitch: true } : {}),
       transcript,
     });
   }
@@ -799,11 +814,11 @@ export async function startCapture(
   // downstream reads it.
   let seq = 0;
   const pendingGrids = new Map<string, (g: Grid | null) => void>();
-  const composite = (): Promise<Grid | null> => {
+  const composite = (anchorAt: number | null = null): Promise<Grid | null> => {
     const requestId = `g${++seq}`;
     return new Promise((resolve) => {
       pendingGrids.set(requestId, resolve);
-      worker.postMessage({ type: 'composite', requestId });
+      worker.postMessage({ type: 'composite', requestId, anchorAt });
       // The worker decodes six JPEGs per grid; if it ever wedges, the session
       // must not wedge with it.
       window.setTimeout(() => {
@@ -821,7 +836,7 @@ export async function startCapture(
    * Every second of that is a second later the line lands after what it is
    * about. The transcript now ends where the flush began, a second or so
    * before the newest frame, and the next look picks up what it missed. The
-   * player's own tick keeps its latched grid (the moment they began talking).
+   * player's own tick composites at send, reaching back to when they began.
    */
   const look = async (): Promise<{ grid: Grid | null; transcript: string | undefined }> => {
     const transcript = await tickTranscript();
@@ -830,19 +845,24 @@ export async function startCapture(
 
   let paused = false;
   let stopped = false;
-  /** Grid latched when the player began speaking or typing. */
-  let held: Grid | null = null;
-  /** Single-flight guard so a burst of keystrokes composites once, not once
-   *  per character — the "avoid overloading" case. */
-  let arming = false;
+  /**
+   * 261213 (QA R1): when the player began their current line. This replaced
+   * a GRID latched at that moment and reused for up to 30 s: a mic blip
+   * armed it, nothing cleared it when the blip was thrown away as junk, and
+   * the next real question was answered from a picture 20 s old (a trench
+   * the player had left, a map they had closed). Now only the moment is
+   * kept; the grid is composited when the line is sent.
+   */
+  let userAnchorAt: number | null = null;
 
   const sendTick = async (
     kind: BackseatTickKind,
     grid: Grid,
     extra: {
       text?: string;
-      joltReason?: 'gain' | 'color' | 'switch';
+      joltReason?: 'gain' | 'color' | 'switch' | 'hud';
       sinceSwitchS?: number;
+      fastSwitch?: boolean;
       transcript?: string;
       mic?: { ttsGapMs: number | null; shareVoice?: boolean | null };
       lineId?: string;
@@ -925,7 +945,10 @@ export async function startCapture(
       | { type: 'grid'; requestId: string; grid: Grid | null }
       | {
           type: 'jolt';
-          reason: 'gain' | 'color';
+          reason: 'gain' | 'color' | 'hud';
+          hudScore?: number | null;
+          hudBar?: number | null;
+          hudBlock?: number;
           at: number;
           gainDb: number;
           baseDb: number;
@@ -972,36 +995,51 @@ export async function startCapture(
     if (msg.type === 'jolt') {
       console.log(
         `[backseat] JOLT ${msg.reason}: gain ${msg.gainDb}dB vs base ${msg.baseDb}dB, ` +
-          `colorDelta ${msg.colorDelta ?? 'n/a'}`,
+          (msg.reason === 'hud'
+            ? `hud ${msg.hudScore} vs ${msg.hudBar} at block ${msg.hudBlock}`
+            : `colorDelta ${msg.colorDelta ?? 'n/a'}`),
       );
       if (paused || stopped) return;
       // A colour discontinuity is a content switch, and reacting AT the switch
       // is reacting to the thing that just left the screen (the one-reel-behind
-      // failure). It arms the dwell instead; only GAIN stays immediate.
+      // failure). It arms the dwell instead (short for a hard cut, 261213).
       if (msg.reason === 'color') {
-        noteSwitchSignal();
+        noteSwitchSignal({ delta: msg.colorDelta, thr: msg.colorThr });
         return;
       }
       // 261204: a loud moment while the player is talking is theirs to
       // react to; her line would land on top of them or ahead of her answer.
+      // Their own line's grid is taken as they finish (261213), so what
+      // happened is in it.
       if (floor.holding()) {
-        console.log('[backseat] gain jolt dropped: the player is talking');
+        console.log(`[backseat] ${msg.reason} jolt dropped: the player is talking`);
         return;
       }
-      void (async () => {
-        // On a gain jolt the transcript is literally what the loud thing said.
-        const { grid, transcript } = await look();
-        if (!grid) {
-          console.warn('[backseat] jolt tick dropped: no grid from worker');
-          return;
-        }
-        await sendTick('jolt', grid, {
-          joltReason: msg.reason,
-          transcript,
-        });
-      })();
+      if (msg.reason === 'hud') eventLooks.hud();
+      else eventLooks.gain();
     }
   };
+
+  /** 261213: one event look (eventLooks.ts decides when). */
+  const eventLook = (reason: EventLookReason): boolean => {
+    if (paused || stopped) return false;
+    if (floor.holding()) {
+      console.log(`[backseat] ${reason} look dropped: the player is talking`);
+      return false;
+    }
+    void (async () => {
+      // On a gain jolt the transcript is literally what the loud thing said.
+      const { grid, transcript } = await look();
+      if (!grid) {
+        console.warn('[backseat] jolt tick dropped: no grid from worker');
+        return;
+      }
+      if (paused || stopped) return;
+      await sendTick('jolt', grid, { joltReason: reason, transcript });
+    })();
+    return true;
+  };
+  const eventLooks = createEventLooks({ onLook: eventLook });
 
   // ── The scheduled look ──────────────────────────────────────────────────
   // The steady-state wake, and the only one with no opinion about the screen:
@@ -1141,6 +1179,7 @@ export async function startCapture(
       window.clearTimeout(perfMinuteTimer);
       sendPerf('end');
       switchDwell.cancel();
+      eventLooks.cancel();
       window.clearTimeout(switchDeferTimer);
       window.clearTimeout(idleTimer);
       window.clearTimeout(startTimer);
@@ -1172,24 +1211,26 @@ export async function startCapture(
       // stepped away from; dropping it means unpausing starts clean. Same for a
       // pending switch: whatever changed is old news by the time they unpause.
       if (p) {
-        held = null;
+        userAnchorAt = null;
+        worker.postMessage({ type: 'unpin' });
+        eventLooks.cancel();
         switchDwell.cancel();
         window.clearTimeout(switchDeferTimer);
       }
     },
-    armUserGrid: () => {
-      if (paused || stopped || arming) return;
-      // Already holding something recent enough to still be about this moment.
-      if (held && Date.now() - held.capturedAt < USER_GRID_MAX_AGE_MS) return;
-      arming = true;
-      void (async () => {
-        try {
-          const grid = await composite();
-          if (grid) held = grid;
-        } finally {
-          arming = false;
-        }
-      })();
+    armUserGrid: (source: 'voice' | 'typed' = 'typed') => {
+      if (paused || stopped) return;
+      const t = Date.now();
+      // Typing arms on every keystroke; the first one is the start. A new
+      // utterance always restarts it (the previous one was sent or dropped).
+      if (source === 'typed' && userAnchorAt !== null && t - userAnchorAt < USER_ANCHOR_MAX_AGE_MS) return;
+      userAnchorAt = t;
+      worker.postMessage({ type: 'pin' });
+    },
+    disarmUserGrid: () => {
+      if (userAnchorAt === null) return;
+      userAnchorAt = null;
+      worker.postMessage({ type: 'unpin' });
     },
     sendUserTick: async (
       text: string,
@@ -1200,18 +1241,30 @@ export async function startCapture(
       // 261204: from here every screen line written from an older frame is
       // dropped before it plays (staleGate), so this line is answered first.
       floor.noteUserLine();
-      // The latch is best-effort. If it never armed (the player pasted a whole
-      // message, or typed faster than one composite), or it armed so long ago
-      // that it no longer shows what they mean, compose one now.
-      let grid = held;
-      held = null;
-      if (!grid || Date.now() - grid.capturedAt > USER_GRID_MAX_AGE_MS) {
-        grid = await composite();
-      }
+      eventLooks.cancel();
+      // 261213 (QA R1): the grid is composited NOW, so its newest frame is
+      // the screen as they finish. Its oldest frame reaches back to when they
+      // started (the utterance's own start on voice, the first keystroke when
+      // typed), as history the prompt names as such.
+      const anchorAt = userGridAnchor(mic, userAnchorAt, Date.now());
+      userAnchorAt = null;
+      // What the game said around the moment they reacted to. 261213 (R7):
+      // not waited for when the screen transcript already covers the end of
+      // their utterance, and never longer than USER_STT_FLUSH_WAIT_MS; it runs
+      // alongside the composite rather than ahead of it.
+      const flushMs = mic && stt.judgedThrough() >= mic.t1 ? 0 : USER_STT_FLUSH_WAIT_MS;
+      const [grid, transcript] = await Promise.all([
+        composite(anchorAt),
+        (async (): Promise<string | undefined> => {
+          try {
+            return (await stt.tickTranscript(flushMs)) || undefined;
+          } catch {
+            return undefined;
+          }
+        })(),
+      ]);
+      worker.postMessage({ type: 'unpin' });
       if (!grid) return false;
-      // What the game said around the moment they reacted to — the flush
-      // window reaches back far enough to cover a held grid's span.
-      const transcript = await tickTranscript();
       // 260925 act: after the flush above, the screen transcript covers the
       // utterance, so main can tell a "yes" said over the shared window's own
       // speech from the player's.

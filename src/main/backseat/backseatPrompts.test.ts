@@ -118,6 +118,40 @@ describe('tickNote start branch', () => {
 });
 
 /**
+ * 261213 (QA R1/R2/R6, R3-R5): which frame is NOW. The player's note used to
+ * say the image was from when they started talking, and the model answered
+ * closed maps and places they had left as the present.
+ */
+describe('tickNote: the newest frame is the present (261213)', () => {
+  const base = { secondsSinceLastLine: 10, sourceName: 'Game' } as const;
+
+  it('tells the player turn the last frame is their screen right now, and older ones are gone', () => {
+    const n = tickNote({ ...base, kind: 'user', frameAges: [6, 3, 0] });
+    expect(n).toContain('the last frame is their screen right now, as they finished saying this');
+    expect(n).toContain('when the frames disagree, go by the last one');
+    expect(n).not.toContain('started saying this.');
+  });
+
+  it('marks the last frame as now on every look', () => {
+    expect(tickNote({ ...base, kind: 'idle', frameAges: [3, 0] })).toContain('The last one is the screen right now');
+    expect(tickNote({ ...base, kind: 'idle', frameAges: [0] })).toContain('It is the screen right now');
+  });
+
+  it('has a HUD note that points at what is new in the last frame', () => {
+    const n = tickNote({ ...base, kind: 'jolt', joltReason: 'hud' });
+    expect(n).toContain('something just appeared on part of their screen');
+    expect(n).toContain('Compare the last frame with the ones before it');
+    expect(n).toContain(LINE_LENGTH_REMINDER);
+  });
+
+  it('tells a fast switch that the older frames show what came before', () => {
+    const n = tickNote({ ...base, kind: 'jolt', joltReason: 'switch', sinceSwitchS: 1.6, fastSwitch: true });
+    expect(n).toContain('the earlier ones show what came just before, and that is gone now');
+    expect(n).toContain('do not remark on the switch itself');
+  });
+});
+
+/**
  * The switch wake (260806). Pinned because its whole reason to exist is the
  * one-reel-behind failure: the note must claim the content for NOW, name the
  * old thing as gone, and forbid remarking on the switch — lose any of those in

@@ -311,6 +311,11 @@ export const STT_MIN_FLUSH_MS = 400;
 /** Hard bound on how long a tick waits for the flush before shipping with
  *  whatever transcript exists (the spec's "wait a few milliseconds longer"). */
 export const STT_FLUSH_WAIT_MS = 1_200;
+/** 261213 (QA R7): the player's own tick waits at most this for the screen
+ *  audio flush, and not at all when the transcript already covers the end of
+ *  their utterance. Every millisecond here is a millisecond before the answer
+ *  starts, and the screen audio is context, not the question. */
+export const USER_STT_FLUSH_WAIT_MS = 400;
 /** Segment retention. Longer than any tick window so a slow user tick still
  *  finds the words that were said when they started typing. */
 export const TRANSCRIPT_KEEP_MS = 30_000;
@@ -445,6 +450,23 @@ export const QUIET_MAX_EXTRA_MS = 60_000;
  * Extra quiet, in ms, before her next line on her own, given how many lines in
  * a row she has said since the player last spoke. 0 while the run is short.
  */
+/**
+ * 261213 (QA R3-R5): event looks (a loud moment, a HUD event, a hard cut) are
+ * the companion noticing something happen, and the quiet backoff above used
+ * to drop them: three kills in a row went unremarked because nobody had
+ * answered her last two idle remarks. Event lines now wait only the base
+ * MIN_SPEAK_GAP_MS, and instead are capped at EVENT_LINES_MAX per
+ * EVENT_WINDOW_MS so a busy fight cannot turn into a running commentary.
+ * Idle looks and ordinary switches keep the backoff.
+ */
+export const EVENT_LINES_MAX = 2;
+export const EVENT_WINDOW_MS = 60_000;
+/** 261213: how long after a loudness spike the gain look is taken. The bang
+ *  is the shot; the banner saying what it did lands about a second later. */
+export const GAIN_LOOK_DELAY_MS = 1_200;
+/** 261213: an event trigger this soon after an event look is the same event. */
+export const EVENT_COALESCE_MS = 3_000;
+
 export function quietExtraMs(unansweredLines: number): number {
   const over = Math.max(0, Math.floor(unansweredLines) - QUIET_FREE_LINES);
   return Math.min(over * QUIET_STEP_MS, QUIET_MAX_EXTRA_MS);
@@ -652,8 +674,15 @@ export interface BackseatTick {
    * discontinuity or a new share label) and then STAYED for SWITCH_DWELL_MS.
    * 'color' is the pre-260806 immediate colour jolt; the renderer no longer
    * sends it, but the prompt still knows how to read one.
+   * 'hud' (261213) is something appearing in one part of the screen and
+   * staying (a kill banner, a toast, a level-up card): hudSignal.ts.
+   * Since 261213 the gain look is taken GAIN_LOOK_DELAY_MS after the spike,
+   * so a banner that follows the bang is in the frame.
    */
-  joltReason?: 'gain' | 'color' | 'switch';
+  joltReason?: 'gain' | 'color' | 'switch' | 'hud';
+  /** 261213: on a 'switch' jolt, the change was a hard cut after a calm
+   *  stretch and was looked at after the short dwell (switchDwellFor). */
+  fastSwitch?: boolean;
   /** On a 'switch' jolt: how many seconds ago the last change signal landed,
    *  so the note can say how long they have been on the new thing. */
   sinceSwitchS?: number;

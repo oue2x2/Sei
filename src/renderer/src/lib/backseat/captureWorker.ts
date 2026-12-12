@@ -46,12 +46,10 @@ import {
   CELL_H,
   GRID_W,
   GRID_H,
-  GRID_DUPLICATE_DELTA,
   GRID_OFFSETS_S,
   gridLayout,
   PREV_GRID_SCALE,
   SAMPLE_INTERVAL_MS,
-  SAMPLE_TOLERANCE_MS,
   JOLT_COLOR_FLOOR,
   JOLT_COLOR_MAD,
   JOLT_GAIN_DB,
@@ -60,7 +58,6 @@ import {
 } from '../../../../shared/backseatIpc';
 import {
   baselineGain,
-  blockMaxDelta,
   colorDelta,
   colorThreshold,
   createJoltState,
@@ -70,6 +67,8 @@ import {
   THUMB_H,
   THUMB_W,
 } from './signals';
+import { pickGridSamples } from './gridPick';
+import { createHudState, decideHud, HUD_THUMB_H, HUD_THUMB_W } from './hudSignal';
 
 /** How often a thumbnail is retained for the colour comparison. At capture
  *  rate that would be 60 a second to answer a question about one second ago. */
@@ -102,6 +101,9 @@ let encodeCanvas: OffscreenCanvas | null = null;
 let encodeCtx: OffscreenCanvasRenderingContext2D | null = null;
 let thumbCanvas: OffscreenCanvas | null = null;
 let thumbCtx: OffscreenCanvasRenderingContext2D | null = null;
+/** 261213: the HUD arm's own, finer thumbnail (hudSignal.ts). */
+let hudCanvas: OffscreenCanvas | null = null;
+let hudCtx: OffscreenCanvasRenderingContext2D | null = null;
 let gridCanvas: OffscreenCanvas | null = null;
 let gridCtx: OffscreenCanvasRenderingContext2D | null = null;
 /** Half-size copy of the finished grid, kept by main and sent back with the
@@ -125,6 +127,12 @@ let currentGain = -100;
 /** Rolling state for both local signals. The arithmetic lives in signals.ts so
  *  the offline sim can run exactly this code over recorded footage. */
 const jolt = createJoltState();
+/** 261213: the HUD arm (a banner, toast or alert appearing in one region). */
+const hud = createHudState();
+let lastHudAt = 0;
+/** 261213: the sample that was live when the player began talking or typing,
+ *  kept past the ring so a long sentence's grid can still open on it. */
+let pinned: Sample | null = null;
 
 let running = false;
 /** Frames analysed vs samples encoded, surfaced for diagnostics and the
@@ -175,6 +183,8 @@ function ensureCanvases(): void {
   encodeCtx = encodeCanvas.getContext('2d', { alpha: false });
   thumbCanvas = new OffscreenCanvas(THUMB_W, THUMB_H);
   thumbCtx = thumbCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  hudCanvas = new OffscreenCanvas(HUD_THUMB_W, HUD_THUMB_H);
+  hudCtx = hudCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
   // Allocated at the LARGEST layout and resized down per composite: the grid is
   // variable-size now (duplicates are dropped), and reallocating a canvas per
   // tick would churn GPU memory for nothing.
@@ -271,9 +281,12 @@ async function onFrame(frame: VideoFrame): Promise<void> {
     if (encoding) sampleBusy++;
   }
   const drawCell = sampleDue && !encoding;
+  let hudDue = false;
   try {
     if (drawCell) drawFitted(cellCtx!, frame, srcW, srcH, 0, 0, CELL_W, CELL_H);
     thumbCtx!.drawImage(frame, 0, 0, THUMB_W, THUMB_H);
+    hudDue = now - lastHudAt >= THUMB_INTERVAL_MS;
+    if (hudDue) hudCtx!.drawImage(frame, 0, 0, HUD_THUMB_W, HUD_THUMB_H);
   } finally {
     // A VideoFrame holds a hardware buffer; not closing it stalls the whole
     // pipeline within a few dozen frames.
@@ -287,6 +300,26 @@ async function onFrame(frame: VideoFrame): Promise<void> {
     ? jolt.thumbTrace[jolt.thumbTrace.length - 1][0]
     : 0;
   if (now - lastThumbAt >= THUMB_INTERVAL_MS) pushThumb(jolt, now, thumb);
+  if (hudDue) {
+    lastHudAt = now;
+    // Copied: getImageData's buffer is reused and the trace keeps ~2 s of these.
+    const hudThumb = new Uint8ClampedArray(hudCtx!.getImageData(0, 0, HUD_THUMB_W, HUD_THUMB_H).data);
+    const hit = decideHud(hud, now, hudThumb);
+    if (hit) {
+      self.postMessage({
+        type: 'jolt',
+        reason: 'hud',
+        at: now,
+        gainDb: round1(currentGain),
+        baseDb: round1(baselineGain(jolt)),
+        colorDelta: null,
+        colorThr: null,
+        hudScore: round3n(hit.score),
+        hudBar: round3n(hit.bar),
+        hudBlock: hit.block,
+      });
+    }
+  }
 
   // sample() returns immediately; the encode finishes on a microtask so the
   // frame loop is never stalled by it. One encode in flight at a time: a
@@ -349,44 +382,19 @@ function round3n(n: number | null): number | null {
 
 // ── Grid compositing ──────────────────────────────────────────────────────
 
-/** The sample closest in time to `target`, or null if the ring is empty. */
-function nearest(target: number): Sample | null {
-  let best: Sample | null = null;
-  let bestGap = Infinity;
-  for (const s of ring) {
-    const gap = Math.abs(s.at - target);
-    // The ring is ordered, so once the gap starts growing again the best is
-    // behind us.
-    if (gap > bestGap) break;
-    best = s;
-    bestGap = gap;
-  }
-  return best;
-}
-
 /**
- * Build the grid: one cell per entry in GRID_OFFSETS_S, oldest in the top-left,
- * filled row-first — the arrangement IG-VLM (arXiv 2403.18406) found best, and
- * the one the prompt describes to the model.
- *
- * Every cell is resolved independently against wall-clock time rather than by
- * position in the ring, so a capture hiccup shifts nothing: an offset with no
- * sample within SAMPLE_TOLERANCE_MS is simply not drawn. A missing cell is
- * honest; a shifted one silently lies about the timeline, which is the failure
- * this whole redesign exists to fix.
- *
- * 260804: consecutive cells showing the SAME PICTURE collapse to one, and the
- * canvas shrinks to whatever the survivors need (GRID_DUPLICATE_DELTA,
- * gridLayout). The oldest of each run is the one kept: within a run the frames
- * are by definition interchangeable, so nothing is lost visually, and keeping
- * the first preserves when the state began.
+ * Build the grid: the cells pickGridSamples chose (gridPick.ts: one per
+ * GRID_OFFSETS_S entry, near-duplicate runs collapsed to their NEWEST frame,
+ * the oldest cell pulled back to `anchorAt` for a player's long sentence),
+ * oldest in the top-left, filled row-first — the arrangement IG-VLM (arXiv
+ * 2403.18406) found best, and the one the prompt describes to the model.
  *
  * `ages` is what was ACTUALLY drawn, in seconds before capturedAt, oldest
- * first, one entry per cell. Unlike the old `offsets` this is load-bearing: it
- * goes to the model, because a variable-size grid cannot be described once in
- * the cached contract.
+ * first, one entry per cell. It goes to the model, because a variable-size
+ * grid cannot be described once in the cached contract. capturedAt is the
+ * newest drawn frame, which since 261213 is also the newest frame there is.
  */
-async function composite(): Promise<{
+async function composite(anchorAt: number | null): Promise<{
   dataUrl: string;
   smallUrl: string;
   capturedAt: number;
@@ -396,23 +404,7 @@ async function composite(): Promise<{
   if (!ring.length) return null;
   const now = Date.now();
 
-  const picked: Sample[] = [];
-  for (const offsetS of GRID_OFFSETS_S) {
-    const target = now - offsetS * 1000;
-    const hit = nearest(target);
-    if (!hit || Math.abs(hit.at - target) > SAMPLE_TOLERANCE_MS) continue;
-    // The same sample can win two adjacent offsets when the ring is thin; that
-    // is a duplicate by identity, before any pixel comparison.
-    if (picked.length && picked[picked.length - 1].at === hit.at) continue;
-    // A picture identical to the one already in the previous cell adds a cell
-    // and no information. Compared against the last KEPT frame rather than the
-    // last examined one, so a slow drift across three cells still collapses
-    // only while it stays under the bar.
-    if (picked.length && blockMaxDelta(picked[picked.length - 1].thumb, hit.thumb) <= GRID_DUPLICATE_DELTA) {
-      continue;
-    }
-    picked.push(hit);
-  }
+  const picked = pickGridSamples(ring, now, { anchorAt, pinned });
   // Every offset missed: the ring holds only samples older than the whole
   // table, so there is no honest grid to build.
   if (!picked.length) return null;
@@ -450,7 +442,7 @@ async function composite(): Promise<{
     smallUrl: `data:image/jpeg;base64,${await b64(small)}`,
     capturedAt: newestAt,
     ages: picked.map((s) => Math.round(newestAt - s.at) / 1000),
-    dropped: GRID_OFFSETS_S.length - picked.length,
+    dropped: Math.max(0, GRID_OFFSETS_S.length - picked.length),
   };
 }
 
@@ -493,7 +485,9 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
   const msg = e.data as
     | { type: 'start'; readable: ReadableStream<VideoFrame>; analysisFps?: number }
     | { type: 'gain'; db: number }
-    | { type: 'composite'; requestId: string }
+    | { type: 'composite'; requestId: string; anchorAt?: number | null }
+    | { type: 'pin' }
+    | { type: 'unpin' }
     | { type: 'stop' };
 
   if (msg.type === 'start') {
@@ -509,15 +503,27 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
   if (msg.type === 'composite') {
     let out: Awaited<ReturnType<typeof composite>> = null;
     try {
-      out = await composite();
+      out = await composite(msg.anchorAt ?? null);
     } catch {
       out = null;
     }
     self.postMessage({ type: 'grid', requestId: msg.requestId, grid: out, framesSeen });
     return;
   }
+  if (msg.type === 'pin') {
+    pinned = ring.length ? ring[ring.length - 1] : null;
+    return;
+  }
+  if (msg.type === 'unpin') {
+    pinned = null;
+    return;
+  }
   if (msg.type === 'stop') {
     running = false;
+    pinned = null;
+    hud.trace.length = 0;
+    hud.scoreTrace.length = 0;
+    hud.fires.length = 0;
     encodeCanvas = null;
     encodeCtx = null;
     smallCanvas = null;
