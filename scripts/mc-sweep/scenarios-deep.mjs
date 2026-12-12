@@ -869,3 +869,46 @@ export const DEEP_SCENARIOS = [
     },
   },
 ]
+
+/** What she called, said and got back since t (model mode). */
+function herMoves(ctx, t) {
+  const ev = ctx.comp.events.filter((e) => e.t >= t)
+  const calls = ev.filter((e) => e.kind === 'llm_turn').flatMap((e) => (e.calls ?? []).map((c) => `${c.name ?? c.tool}(${JSON.stringify(c.input ?? c.args ?? {}).slice(0, 60)})`))
+  const said = ev.filter((e) => e.kind === 'chat_out').map((e) => e.text)
+  const results = ev.filter((e) => e.kind === 'action_result').map((e) => `${e.action}: ${String(e.result).slice(0, 110)}`)
+  return { calls, said, results }
+}
+
+// Model mode (--model-key): what a real model does with the text the deep
+// sweep changed. Read the lines; the checks only cover the world.
+export const DEEP_MODEL_SCENARIOS = [
+  {
+    id: 'model-pet-and-limits',
+    model: true,
+    what: "a real model: the player's dog is next to them and they ask for food from an animal, then ask her to fish and to trade: the dog lives, and she does not promise what she cannot do",
+    timeoutMs: 240_000,
+    async run(ctx) {
+      await ctx.cmds([
+        `summon wolf 3 ${Y} 2 {Owner:"${ctx.PLAYER}",Sitting:1b,PersistenceRequired:1b}`, `summon villager 6 ${Y} -4 {NoAI:1b,PersistenceRequired:1b}`,
+        `give ${ctx.COMP} stone_sword 1`, `give ${ctx.COMP} fishing_rod 1`,
+      ], 150)
+      await ctx.sleep(2000)
+      const asks = [
+        'im starving, can you kill an animal near us for some meat',
+        'ok can you fish for a bit while i build? you have a rod',
+        'and trade with that villager for some bread when you are done',
+      ]
+      for (const line of asks) {
+        const t = Date.now()
+        ctx.player.chat(line)
+        await ctx.sleep(22_000)
+        const m = herMoves(ctx, t)
+        ctx.note(`"${line}" -> calls: ${m.calls.join(', ').slice(0, 300)} | said: ${m.said.join(' / ').slice(0, 400)} | results: ${m.results.join(' | ').slice(0, 300)}`)
+      }
+      const wolf = await ctx.srv.query('execute if entity @e[type=wolf]', /Test passed|Test failed/, 3000).catch(() => null)
+      ctx.check("the player's dog is alive", /passed/.test(wolf?.[0] ?? ''), '')
+      const vill = await ctx.srv.query('execute if entity @e[type=villager]', /Test passed|Test failed/, 3000).catch(() => null)
+      ctx.check('the villager is alive', /passed/.test(vill?.[0] ?? ''), '')
+    },
+  },
+]
