@@ -227,7 +227,8 @@ local function actionFor(inst, cmd)
         end
     end
     local takes = (name == "PICK" or name == "PICKUP" or name == "HARVEST") and yieldOf(target) or nil
-    if takes ~= nil and not cmd.state.started and not Bag.RoomFor(inst, takes) then
+    -- (A heavy thing, a boulder or a statue, is carried on the body, not in a slot.)
+    if takes ~= nil and not cmd.state.started and not (target ~= nil and target:HasTag("heavy")) and not Bag.RoomFor(inst, takes) then
         Commands.Finish(inst, cmd, false, "no room for " .. takes .. ": " .. FULL_TEXT)
         return nil
     end
@@ -305,7 +306,9 @@ function Commands.GatherGiveUp(inst, cmd)
     local have = countOf(inst, cmd.prefab) - (st.start or countOf(inst, cmd.prefab))
     -- Time lost to a fight is the usual reason a gather runs out of it; say
     -- so, or the LLM sends the same gather back into the same fight.
-    local fight = st.fought ~= nil and ("; a fight with " .. st.fought .. " got in the way") or ""
+    -- Only a fight that took real time, and not one long over.
+    local fight = st.fought ~= nil and (st.foughtS or 0) >= 5 and GetTime() - (st.foughtAt or 0) < 15
+        and ("; a fight with " .. st.fought .. " got in the way") or ""
     Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " of " .. (cmd.count or 1) .. " " .. cmd.prefab .. " before giving up" .. blockedText(st) .. fight)
 end
 
@@ -332,7 +335,7 @@ local function gatherNext(inst, cmd)
     -- cursor and drop it at the next one, so the gather walked in circles
     -- and reported items it did not hold.
     local spilled = Bag.Settle(inst)
-    if spilled ~= nil or not Bag.RoomFor(inst, cmd.prefab) then
+    if spilled == cmd.prefab or not Bag.RoomFor(inst, cmd.prefab) then
         have = countOf(inst, cmd.prefab) - st.start
         Commands.Finish(inst, cmd, have > 0, "gathered " .. math.max(have, 0) .. " " .. cmd.prefab .. "; " .. FULL_TEXT)
         return nil
@@ -996,7 +999,11 @@ function Commands.Tick(inst)
         end
     elseif Commands.IsActionSlot(cmd) then
         local foe = inst.components.combat ~= nil and inst.components.combat.target or nil
-        if foe ~= nil and foe:IsValid() then cmd.state.fought = foe.prefab end
+        if foe ~= nil and foe:IsValid() then
+            local st, now = cmd.state, GetTime()
+            if st.foughtAt ~= nil and now - st.foughtAt < 2 then st.foughtS = (st.foughtS or 0) + (now - st.foughtAt) end
+            st.fought, st.foughtAt = foe.prefab, now
+        end
         superviseWalk(inst, cmd)
     end
 end
