@@ -10,7 +10,8 @@
  * this catches the pause that is longer than that.
  *
  * A held filler waits FILLER_HOLD_MS, and keeps waiting while the player is
- * still talking (up to FILLER_HOLD_MAX_MS). If another utterance comes in, the
+ * still talking and for FILLER_HOLD_MS after they stop (their next sentence
+ * still has to be transcribed), up to FILLER_HOLD_MAX_MS in all. If another utterance comes in, the
  * two go out as one, spanning both. If nothing does, the filler is dropped:
  * on its own it is not a line anyone needs answered.
  *
@@ -19,7 +20,7 @@
  */
 
 export const FILLER_HOLD_MS = 1_500;
-export const FILLER_HOLD_MAX_MS = 6_000;
+export const FILLER_HOLD_MAX_MS = 10_000;
 const FILLER_RECHECK_MS = 250;
 /** Hesitation words only, lower case, no punctuation. */
 const FILLERS = new Set(['so', 'um', 'umm', 'uh', 'uhh', 'uhm', 'er', 'erm', 'ah', 'ahh', 'hmm', 'hm', 'mm', 'mmm', 'like', 'well', 'and', 'but']);
@@ -67,7 +68,7 @@ export function createFillerHold(opts: {
   const clearT: (id: unknown) => void = opts.clearTimer ?? ((id) => clearTimeout(id as ReturnType<typeof setTimeout>));
   const holdMs = opts.holdMs ?? FILLER_HOLD_MS;
   const maxMs = opts.maxMs ?? FILLER_HOLD_MAX_MS;
-  let held: { text: string; span?: Span; at: number } | null = null;
+  let held: { text: string; span?: Span; at: number; heardAt: number } | null = null;
   let timer: unknown = null;
 
   const clear = (): void => {
@@ -77,8 +78,10 @@ export function createFillerHold(opts: {
   const check = (): void => {
     timer = null;
     if (!held) return;
-    if (opts.speaking?.() && now() - held.at < maxMs) {
-      timer = setT(check, FILLER_RECHECK_MS);
+    const t = now();
+    if (opts.speaking?.()) held.heardAt = t;
+    if (t - held.at < maxMs && t - held.heardAt < holdMs) {
+      timer = setT(check, Math.min(FILLER_RECHECK_MS, holdMs - (t - held.heardAt)));
       return;
     }
     held = null;
@@ -95,7 +98,7 @@ export function createFillerHold(opts: {
         held = null;
         clear();
         if (isFillerOnly(merged) || merged.split(/\s+/).every((w) => isFillerOnly(w))) {
-          held = { text: merged, span: mergedSpan, at };
+          held = { text: merged, span: mergedSpan, at, heardAt: now() };
           timer = setT(check, holdMs);
           return;
         }
@@ -103,7 +106,7 @@ export function createFillerHold(opts: {
         return;
       }
       if ((opts.enabled?.() ?? true) && isFillerOnly(text)) {
-        held = { text, span, at: now() };
+        held = { text, span, at: now(), heardAt: now() };
         timer = setT(check, holdMs);
         return;
       }

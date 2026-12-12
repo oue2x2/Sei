@@ -57,11 +57,13 @@ describe('filler hold (261213, QA R8)', () => {
     expect(drops()).toBe(1);
   });
 
-  it('keeps holding while the player is still talking', () => {
+  it('keeps holding while the player is still talking, and while that line is transcribed', () => {
     const speaking = { v: true };
     const { h, out, advance } = harness(speaking);
     h.offer('so', { t0: 0, t1: 300 });
     advance(3_000);
+    speaking.v = false; // VAD closed; the transcript lands 1.2 s later
+    advance(1_200);
     h.offer('where is the boss', { t0: 1_800, t1: 3_200 });
     expect(out.map((o) => o[0])).toEqual(['so where is the boss']);
   });

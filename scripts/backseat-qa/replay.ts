@@ -43,8 +43,6 @@ const FPS = 30;
 const SR = 16_000;
 /** dictation.ts END_SILENCE_MS: silence that closes an utterance. */
 const END_SILENCE_MS = 600;
-/** captureController.ts USER_GRID_MAX_AGE_MS. */
-const USER_GRID_MAX_AGE_MS = 30_000;
 const TTS_FIRST_AUDIO_MS = 800;
 
 function mulberry32(seed: number): () => number {
@@ -155,7 +153,11 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
   const svc = await import('../../src/main/backseat/backseatService');
   const ipc = await import('../../src/shared/backseatIpc');
   const sig = await import('../../src/renderer/src/lib/backseat/signals');
-  const { createSwitchDwell } = await import('../../src/renderer/src/lib/backseat/switchDwell');
+  const { createSwitchDwell, switchDwellFor } = await import('../../src/renderer/src/lib/backseat/switchDwell');
+  const { pickGridSamples, userGridAnchor } = await import('../../src/renderer/src/lib/backseat/gridPick');
+  const { createEventLooks } = await import('../../src/renderer/src/lib/backseat/eventLooks');
+  const { createHudState, decideHud, HUD_THUMB_W, HUD_THUMB_H } = await import('../../src/renderer/src/lib/backseat/hudSignal');
+  const { createFillerHold } = await import('../../src/renderer/src/lib/voice/fillerHold');
   const { createPlayerFloor } = await import('../../src/renderer/src/lib/backseat/playerFloor');
   const { createStaleGate } = await import('../../src/renderer/src/lib/backseat/staleGate');
   const { rmsDb } = await import('../../src/renderer/src/lib/backseat/pcm');
@@ -194,6 +196,24 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
     const k = Math.floor((sec * SR) / GAIN_WIN) - 1;
     return k >= 0 && k < gains.length ? gains[k] : -100;
   };
+  // The HUD arm's 64x36 thumbnails, made once from the cells and cached.
+  const hudPath = path.join(prepDir, 'hud10.rgba');
+  const HB = HUD_THUMB_W * HUD_THUMB_H * 4;
+  if (!existsSync(hudPath)) {
+    const out = Buffer.alloc(meta.nCells * HB);
+    for (let k = 0; k < meta.nCells; k++) {
+      const th = await sharp(readFileSync(path.join(prepDir, 'cells', `${k}.jpg`))).resize(HUD_THUMB_W, HUD_THUMB_H, { fit: 'fill' }).ensureAlpha().raw().toBuffer();
+      th.copy(out, k * HB);
+    }
+    writeFileSync(hudPath, out);
+  }
+  const hudBuf = readFileSync(hudPath);
+  const hudAt = (i: number): Uint8ClampedArray => {
+    const k = Math.min(meta.nCells - 1, Math.max(0, Math.floor(i / 3)));
+    return new Uint8ClampedArray(hudBuf.buffer, hudBuf.byteOffset + k * HB, HB);
+  };
+  const hud = createHudState();
+  let lastHudAt = 0;
   const cellJpeg = (i: number): Buffer => readFileSync(path.join(prepDir, 'cells', `${Math.min(i, meta.nCells - 1)}.jpg`));
 
   interface Sample { at: number; cell: number; thumb: Uint8ClampedArray }
@@ -205,29 +225,13 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
   let stopped = false;
   const total = Math.floor(meta.duration * FPS);
 
-  async function composite(): Promise<any> {
+  // captureWorker.composite, 261213: gridPick (newest of each duplicate run,
+  // oldest cell stretched to the player's start moment, pinned onset frame).
+  let pinned: Sample | null = null;
+  async function composite(anchorAt: number | null = null): Promise<any> {
     if (!ring.length) return null;
     const now = Date.now();
-    const nearest = (target: number): Sample | null => {
-      let best: Sample | null = null;
-      let bestGap = Infinity;
-      for (const s of ring) {
-        const gap = Math.abs(s.at - target);
-        if (gap > bestGap) break;
-        best = s;
-        bestGap = gap;
-      }
-      return best;
-    };
-    const picked: Sample[] = [];
-    for (const off of ipc.GRID_OFFSETS_S) {
-      const target = now - off * 1000;
-      const hit = nearest(target);
-      if (!hit || Math.abs(hit.at - target) > ipc.SAMPLE_TOLERANCE_MS) continue;
-      if (picked.length && picked[picked.length - 1].at === hit.at) continue;
-      if (picked.length && sig.blockMaxDelta(picked[picked.length - 1].thumb, hit.thumb) <= ipc.GRID_DUPLICATE_DELTA) continue;
-      picked.push(hit);
-    }
+    const picked = pickGridSamples(ring, now, { anchorAt, pinned });
     if (!picked.length) return null;
     const { cols, w, h } = ipc.gridLayout(picked.length);
     const grid = await sharp({ create: { width: w, height: h, channels: 3, background: '#000' } })
@@ -298,21 +302,38 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
     }, delay);
   };
   // captureController.fireSwitch, 261204 version
-  async function fireSwitch(sinceChangeMs: number): Promise<void> {
+  async function fireSwitch(sinceChangeMs: number, fast = false): Promise<void> {
     if (stopped) return;
     const userAt = floor.lastUserLineAt();
     if (userAt !== null && userAt >= Date.now() - sinceChangeMs) return void ev({ type: 'skip', what: 'switch', why: 'player spoke since the switch' });
-    const gapLeft = floor.holding() ? 750 : ipc.MIN_SPEAK_GAP_MS + quietExtra - (Date.now() - lastSpokeLocalAt);
+    const gapLeft = floor.holding() ? 750 : ipc.MIN_SPEAK_GAP_MS + (fast ? 0 : quietExtra) - (Date.now() - lastSpokeLocalAt);
     if (gapLeft > 0) {
       clearTimeout(switchDeferTimer);
-      switchDeferTimer = setTimeout(() => void fireSwitch(sinceChangeMs + gapLeft), gapLeft + 250);
+      switchDeferTimer = setTimeout(() => void fireSwitch(sinceChangeMs + gapLeft, fast), gapLeft + 250);
       return;
     }
     const { grid } = await look();
     if (!grid) return;
-    await sendTick('jolt', grid, { joltReason: 'switch', sinceSwitchS: Math.round(sinceChangeMs / 100) / 10 });
+    await sendTick('jolt', grid, { joltReason: 'switch', sinceSwitchS: Math.round(sinceChangeMs / 100) / 10, ...(fast ? { fastSwitch: true } : {}) });
   }
-  const switchDwell = createSwitchDwell({ dwellMs: ipc.SWITCH_DWELL_MS, onFire: (ms) => void fireSwitch(ms) });
+  let pendingSwitchFast = false;
+  let lastSwitchSignalAt = -Infinity;
+  const switchDwell = createSwitchDwell({ dwellMs: ipc.SWITCH_DWELL_MS, onFire: (ms) => void fireSwitch(ms, pendingSwitchFast) });
+  // captureController event looks (261213): delayed gain, HUD at once, coalesced
+  const eventLooks = createEventLooks({
+    onLook: (reason) => {
+      if (stopped) return false;
+      if (floor.holding()) {
+        ev({ type: 'skip', what: `${reason} look`, why: 'player talking' });
+        return false;
+      }
+      void (async () => {
+        const { grid } = await look();
+        if (grid) await sendTick('jolt', grid, { joltReason: reason });
+      })();
+      return true;
+    },
+  });
   const noteSpoke = (quietExtraMs = 0): void => {
     lastSpokeLocalAt = Date.now();
     quietExtra = Math.max(0, quietExtraMs);
@@ -399,19 +420,31 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
         ring.push({ at: fwall, cell: Math.round((frame / FPS) * 10), thumb: new Uint8ClampedArray(thumb) });
         while (ring.length && fwall - ring[0].at > ipc.BUFFER_MS) ring.shift();
       }
+      if (fwall - lastHudAt >= 100) {
+        lastHudAt = fwall;
+        const hit = decideHud(hud, fwall, hudAt(frame));
+        if (hit) {
+          ev({ type: 'jolt', reason: 'hud', score: hit.score, bar: hit.bar, block: hit.block });
+          if (floor.holding()) ev({ type: 'skip', what: 'hud jolt', why: 'player talking' });
+          else eventLooks.hud();
+        }
+      }
       const fired = sig.decideJolt(jolt, fwall, thumb, TH);
       if (fired) {
         ev({ type: 'jolt', reason: fired });
         if (fired === 'color') {
           clearTimeout(switchDeferTimer);
-          switchDwell.change();
+          const cd = sig.colorDelta(jolt, fwall, thumb);
+          const thr = sig.colorThreshold(jolt, TH);
+          const d = switchDwellFor(cd, thr, fwall - lastSwitchSignalAt, ipc.SWITCH_DWELL_MS);
+          lastSwitchSignalAt = fwall;
+          pendingSwitchFast = d.fast;
+          if (d.fast) ev({ type: 'fastSwitch', colorDelta: cd, thr });
+          switchDwell.change(d.dwellMs);
         } else if (floor.holding()) {
           ev({ type: 'skip', what: 'gain jolt', why: 'player talking' });
         } else {
-          void (async () => {
-            const { grid } = await look();
-            if (grid) await sendTick('jolt', grid, { joltReason: fired });
-          })();
+          eventLooks.gain();
         }
       }
       frame++;
@@ -426,34 +459,54 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
     })();
   }, ipc.START_LOOK_MS);
 
-  // ── the player's voice ──
-  let held: any = null;
-  let arming = false;
+  // ── the player's voice (captureController + useVoiceStore, 261213) ──
+  let speakingNow = false;
+  const utterBySpanT1 = new Map<number, number>();
+  const sendUserTick = async (text: string, span: { t0: number; t1: number }): Promise<void> => {
+    floor.noteUserLine();
+    eventLooks.cancel();
+    const idx = utterBySpanT1.get(span.t1) ?? -1;
+    const anchorAt = userGrid === 'fresh' ? null : userGridAnchor(span, null, Date.now());
+    const grid = await composite(anchorAt);
+    pinned = null;
+    if (!grid) return;
+    const u = sc.utter![idx];
+    await sendTick('user', grid, { text }, { utter: idx, speechEndVt: u ? u.at + u.dur : null, gridAgeAtSendS: Math.round((Date.now() - grid.capturedAt) / 100) / 10 });
+  };
+  const fillerHold = createFillerHold({
+    deliver: (text, span) => void sendUserTick(text, span!),
+    onDrop: () => {
+      pinned = null;
+      ev({ type: 'fillerDropped' });
+    },
+    speaking: () => speakingNow,
+    enabled: () => flag('no-filler-hold') === undefined,
+  });
   (sc.utter ?? []).forEach((u, idx) => {
-    // onSpeechActive(true): armUserGrid + setPlayerSpeaking(true)
+    // onSpeechActive(true): armUserGrid('voice') + setPlayerSpeaking(true)
     setTimeout(() => {
       floor.setSpeaking(true);
+      speakingNow = true;
       ev({ type: 'speechStart', utter: idx, phantom: u.phantom === true });
-      if (arming) return;
-      if (held && Date.now() - held.capturedAt < USER_GRID_MAX_AGE_MS) return void ev({ type: 'armReused', utter: idx, heldVt: vt(held.capturedAt) });
-      arming = true;
-      void composite().then((g) => {
-        if (g) held = g;
-        arming = false;
-      });
+      pinned = ring.length ? ring[ring.length - 1] : null;
     }, u.at * 1000);
     // the VAD closes END_SILENCE_MS after the last word
-    setTimeout(() => floor.setSpeaking(false), (u.at + u.dur) * 1000 + END_SILENCE_MS);
-    if (u.phantom) return;
-    // captureController.sendUserTick, once the transcript exists
     setTimeout(() => {
-      void (async () => {
-        floor.noteUserLine();
-        let grid = held;
-        held = null;
-        if (userGrid === 'fresh' || !grid || Date.now() - grid.capturedAt > USER_GRID_MAX_AGE_MS) grid = await composite();
-        await sendTick('user', grid, { text: u.text }, { utter: idx, speechEndVt: u.at + u.dur, gridAgeAtSendS: Math.round((Date.now() - grid.capturedAt) / 100) / 10 });
-      })();
+      floor.setSpeaking(false);
+      speakingNow = false;
+    }, (u.at + u.dur) * 1000 + END_SILENCE_MS);
+    // a phantom (junk) utterance is discarded: disarmUserGrid
+    if (u.phantom) {
+      setTimeout(() => {
+        pinned = null;
+      }, (u.at + u.dur) * 1000 + END_SILENCE_MS + sttMs);
+      return;
+    }
+    // the transcript exists: dispatchUserTurn via the filler hold
+    setTimeout(() => {
+      const span = { t0: t0 + u.at * 1000, t1: t0 + (u.at + u.dur) * 1000 };
+      utterBySpanT1.set(span.t1, idx);
+      fillerHold.offer(u.text, span);
     }, (u.at + u.dur) * 1000 + END_SILENCE_MS + sttMs);
   });
 
@@ -462,6 +515,8 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
   clearInterval(frameLoop);
   clearTimeout(idleTimer);
   switchDwell.cancel();
+  eventLooks.cancel();
+  fillerHold.cancel();
   clearTimeout(switchDeferTimer);
   ev({ type: 'end' });
   await new Promise((r) => setTimeout(r, 7000));
