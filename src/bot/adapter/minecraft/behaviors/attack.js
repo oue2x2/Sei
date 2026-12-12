@@ -51,6 +51,20 @@ export const CRITICAL_HP = 6
 export const CORNERED_M = 4
 const LOW_HP_ON_OWNER_M = 5
 
+// 261212 (quality pass 81): a second, wider line for mobs that shoot. In the
+// 12-11 scorecard (combat_night-01) she went after a skeleton 11 blocks off
+// at 9 health, landed one hit, and was shot down to 2; the critical line (6)
+// let it through. An archer that is not on her or the player is not chased
+// at or below LOW_HP: it shoots her the whole way in and backs off as she
+// comes. One on her or on the player she still fights, as at critical.
+export const LOW_HP = 10
+
+/** At this health, is `name` one she does not go after unless it is on her or the player? */
+export function lowHpHoldsBack(hp, name) {
+  if (!Number.isFinite(hp) || hp <= 0) return false
+  return hp <= CRITICAL_HP || (hp <= LOW_HP && RANGED_HOSTILES.has(name))
+}
+
 /** Why she fights on at critical health: 'on you' (the mob is at her), 'on owner' (it is on the player), else null. */
 export function lowHpMustFight(bot, target) {
   const at = target?.position
@@ -284,7 +298,17 @@ export function goneResult(name, hits, died) {
 // attackEntity after a mob has already hit her, so a fight that cost nothing
 // can still start below 20; the note says so, or "nothing hurt you ... you
 // are at 16/20" would read as a contradiction of the hit she was told about.
+// 261212 (quality pass 81): at or under LOW_HP the note says the health is
+// low. In the 12-11 compare (combat_night-02-B) "You took 12 damage in this
+// fight and are at 6.8/20 health" with the zombie still alive read as a
+// number to report, and she went straight back in and died.
+export const LOW_HP_NOTE = 'That is low health: a few more hits can kill you.'
 export function fightHealthNote(taken, hp, startHp) {
+  const note = fightHealthBase(taken, hp, startHp)
+  return note && hp > 0 && hp <= LOW_HP ? `${note} ${LOW_HP_NOTE}` : note
+}
+
+function fightHealthBase(taken, hp, startHp) {
   if (!Number.isFinite(hp)) return ''
   const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
   const now = `${fmt(Math.max(0, hp))}/20`
@@ -429,12 +453,13 @@ export async function attackEntityAction(args, bot, config) {
     const pet = petInfo(bot, entity)
     if (pet) return `did not attack ${name}: it is tamed, ${pet.owner ? `${pet.owner}'s pet` : "someone's pet"}. Pets are never attacked. If you were after a wild ${name}, there is none closer than this one`
   }
-  const lowAtStart = mobTarget && Number.isFinite(startHp) && startHp > 0 && startHp <= CRITICAL_HP
+  const lowAtStart = mobTarget && lowHpHoldsBack(startHp, name)
   const lowWhy = lowAtStart ? lowHpMustFight(bot, entity) : null
   if (lowAtStart && !lowWhy) {
     const d = blocksFrom(bot, entity)
     const owner = ownerLabelOf(bot)
-    return `did not attack ${name}: you are at ${Math.round(startHp)} health, two hits from dying, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}, so you did not go after it. ${lowHpAdvice(bot)}`
+    const how = startHp <= CRITICAL_HP ? 'two hits from dying' : `low, and a ${name} shoots you the whole way while you close in on it`
+    return `did not attack ${name}: you are at ${Math.round(startHp)} health, ${how}, and the ${name} is ${d != null ? `${d} blocks from you` : 'away from you'}${owner ? ` and not on ${owner}` : ''}, so you did not go after it. ${lowHpAdvice(bot)}`
   }
   // 261204 (quality pass 74): no weapon on her and one lying close by: pick
   // it up before the first swing (mobs only).
@@ -522,7 +547,7 @@ export async function attackEntityAction(args, bot, config) {
       }) ?? nearestTagged(bot, ctx))
       if (!next || next.id === currentId) break
       // At critical health only a mob on her or on the player (pass 74 rework).
-      if (Number.isFinite(bot.health) && bot.health <= CRITICAL_HP && !lowHpMustFight(bot, next)) break
+      if (lowHpHoldsBack(bot.health, next.name) && !lowHpMustFight(bot, next)) break
       // Guarding the player: the chain only goes on to a mob by them.
       if (!switching && ctx.guard && !nearPlayer(bot, next)) break
       if (switching) ctx.switches = (ctx.switches ?? 0) + 1
@@ -1371,7 +1396,7 @@ async function fightOne(entity, ctx) {
       // that has moved off her and is not on the player (261011: at 4 hp she
       // chased a skeleton away from the player and died).
       const hpNow = bot.health
-      if (mobTarget && Number.isFinite(hpNow) && hpNow > 0 && hpNow <= CRITICAL_HP && !lowHpMustFight(bot, live)) {
+      if (mobTarget && lowHpHoldsBack(hpNow, name) && !lowHpMustFight(bot, live)) {
         return done(`${hits}/${of()} hits on ${name}, then stopped: you are down to ${Math.round(hpNow)} health and it moved off, so you did not chase it. ${lowHpAdvice(bot)}`)
       }
       // 261204 (pass 74): a mob on the player comes before this one.

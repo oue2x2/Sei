@@ -166,7 +166,30 @@ describe('snapshot low-health line (261019)', () => {
     expect(low).toContain('low health: two hits from dying. attackEntity still fights a mob that is on you or on the player')
     expect(low).toContain('Your food bar is full, so eating does nothing right now')
     expect(low.split('\n').find((l) => l.startsWith('low health:'))).not.toMatch(/—/)
-    expect(composeSnapshot(snapBot(7), {})).not.toContain('low health:')
+    expect(composeSnapshot(snapBot(7), {})).not.toContain('two hits from dying')
     expect(composeSnapshot(snapBot(0), {})).not.toContain('low health:')
+  })
+
+  // 261212 (quality pass 81): between critical and LOW_HP (10) a lighter
+  // line, which names the archer rule attackEntity now keeps at that health.
+  it('says low health from 7 to 10 hp, and nothing above', () => {
+    for (const hp of [7, 10]) {
+      const line = composeSnapshot(snapBot(hp), {}).split('\n').find((l) => l.startsWith('low health:'))
+      expect(line).toMatch(/^low health: a few more hits can kill you\. attackEntity still fights a mob that is on you or on the player, and does not go after a skeleton or other archer farther off/)
+      expect(line).toContain('Your food bar is full')
+      expect(line).not.toMatch(/\u2014/)
+    }
+    expect(composeSnapshot(snapBot(11), {})).not.toContain('low health:')
+  })
+
+  // 261212 (quality pass 81): what her last shelter() call left.
+  it('shows the shelter line after a shelter call that built nothing', () => {
+    const bot = snapBot(20)
+    bot._seiShelter = { status: 'none', reason: 'no shelter built yet: Alex is standing where a wall goes (1,64,0)', at: Date.now(), plan: { cx: 0, cz: 0, baseY: 64, size: 4 } }
+    const snap = composeSnapshot(bot, {})
+    expect(snap).toContain('shelter: none is built. Your last shelter() call (under a minute ago) left nothing standing at 0,64,0: no shelter built yet: Alex is standing where a wall goes (1,64,0).')
+    expect(composeSnapshot(bot, { inFlight: { name: 'shelter', startedAt: Date.now() } })).not.toContain('shelter: none is built')
+    delete bot._seiShelter
+    expect(composeSnapshot(bot, {})).not.toMatch(/^shelter:/m)
   })
 })
