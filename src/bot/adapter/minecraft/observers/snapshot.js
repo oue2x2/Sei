@@ -226,7 +226,10 @@ export function ownerInBedClause(bot) {
   } catch { bed = null }
   if (bot.isSleeping) return '. They are in bed, and so are you'
   const where = bed?.position ? ` (the nearest bed is a ${bed.name} @${bed.position.x},${bed.position.y},${bed.position.z}; sleep() walks there)` : ''
-  return `. They are in bed to skip the night. In most worlds the night only passes when every player is in bed, you included, so get in a bed too unless they asked you to do something else${where}`
+  // 261212: a good night said from an in-game bed is about the night in the
+  // game. One character in the sweep read it as logging off and called
+  // quit_game (2 of 2 runs), which ended the session.
+  return `. They are in bed to skip the night in the game and are still playing, so a good night from them is about this night, not leaving. In most worlds the night only passes when every player is in bed, you included, so get in a bed too unless they asked you to do something else${where}`
 }
 
 export function ownerStateClause(hp, death, ownerEnt, selfPos = null, nowMs = Date.now()) {

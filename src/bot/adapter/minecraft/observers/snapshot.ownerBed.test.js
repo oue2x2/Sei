@@ -28,6 +28,7 @@ describe('owner in bed', () => {
     }
     const t = ownerInBedClause(bot)
     expect(t).toContain('They are in bed to skip the night')
+    expect(t).toContain('still playing')
     expect(t).toContain('the nearest bed is a blue_bed @12,-60,3; sleep() walks there')
   })
   it('already asleep herself', () => {
