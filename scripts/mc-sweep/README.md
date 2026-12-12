@@ -85,7 +85,9 @@ brain sweep skips these scenarios.
 ## Scenarios
 
 `scenarios.mjs`, in order: follow-walk, tp-near, tp-far, tp-far-cheats,
-ride-away, player-death-far, nether-portal, stone-no-pickaxe,
+ride-away, player-death-far, nether-portal, follow-recall-portal,
+follow-hit-mid-catchup, player-death-nether, goto-portal,
+tp-cheats-airborne, stone-no-pickaxe,
 stone-can-craft, stone-messy-bag, stone-full-bag, stone-pickaxe-given,
 stone-pickaxe-in-chest, end-portal, dim-command, companion-death,
 companion-death-keepinv, sleep-skip-night, sleep-monsters, deep-water,

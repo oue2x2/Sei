@@ -55,6 +55,12 @@ async function playerIntoPortal(ctx, wantDim, { timeoutMs = 20_000, block = 'net
   return !!ok
 }
 
+/** Whether `name` stands in a nether portal block (server-side test). */
+async function feetInPortal(ctx, name) {
+  const m = await ctx.srv.query(`execute as ${name} at @s if block ~ ~ ~ nether_portal`, /Test (passed|failed)/, 3000).catch(() => null)
+  return m?.[1] === 'passed'
+}
+
 /** Step the player out of the portal they arrived in (so it can take them back later). */
 async function playerStepOut(ctx, dist = 3) {
   const p = ctx.player
@@ -183,6 +189,9 @@ export const SCENARIOS = [
       if (there) {
         const s = await ctx.waitNear(8, 20_000)
         ctx.check('near the player in the nether', s != null, `gap ${(await ctx.gap()).d.toFixed(0)}`)
+        // Standing in the arrival portal, the portal could never take her back.
+        const out = await ctx.waitFor(async () => !(await feetInPortal(ctx, ctx.COMP)), 10_000, 1000)
+        ctx.check('she stepped out of the arrival portal', !!out, '')
       }
       // Back: step out of the arrival portal, wait, then walk in again.
       await playerStepOut(ctx)
@@ -197,6 +206,119 @@ export const SCENARIOS = [
       ctx.check('she came back to the overworld within 60s', !!home, (await ctx.probe())?.dim, 'missing')
       const p = await ctx.probe()
       ctx.check('alive after the trip', p?.hp > 0, `hp ${p?.hp}`)
+    },
+  },
+  {
+    id: 'follow-recall-portal',
+    what: 'the player walks into a nether portal and says "follow me" again while she is on her way: she still goes through',
+    timeoutMs: 200_000,
+    async run(ctx) {
+      await buildNetherPortal(ctx, 8, 8)
+      ctx.check('follow() took', await ctx.ensureFollow())
+      const went = await playerIntoPortal(ctx, 'nether')
+      ctx.check('player reached the nether', went, ctx.player.dim)
+      if (!went) return
+      // The player is out of view; "follow me" makes the model call follow(Alex) again.
+      await ctx.order('follow me!', { name: 'follow', input: { player: ctx.PLAYER } })
+      const there = await ctx.waitFor(async () => (await ctx.probe())?.dim?.includes('nether'), 60_000, 1000)
+      ctx.check('she followed into the nether within 60s', !!there, (await ctx.probe())?.dim)
+    },
+  },
+  {
+    id: 'follow-hit-mid-catchup',
+    what: 'the player rides 90 blocks off, she is hit by a mob while walking after them: she still catches up',
+    timeoutMs: 220_000,
+    async run(ctx) {
+      ctx.check('follow() took', await ctx.ensureFollow())
+      for (let x = 6; x <= 90; x += 6) { ctx.cmd(`tp ${ctx.PLAYER} ${x} ${Y} 0`); await ctx.sleep(500) }
+      await ctx.sleep(3000) // her walk after them is under way
+      const p0 = await ctx.probe()
+      await ctx.cmds([
+        `summon zombie ${Math.round(p0?.pos?.x ?? 4) + 2} ${Y} 3 {NoAI:1b,Silent:1b,Tags:["sweep_hit"]}`,
+      ])
+      await ctx.sleep(500)
+      ctx.cmd(`damage ${ctx.COMP} 1 minecraft:mob_attack by @e[type=zombie,tag=sweep_hit,limit=1]`)
+      await ctx.sleep(1500)
+      ctx.cmd('kill @e[type=zombie,tag=sweep_hit]')
+      const s = await ctx.waitNear(8, 150_000)
+      ctx.check('she caught up after the hit', s != null, s != null ? `${s}s` : `gap ${(await ctx.gap()).d.toFixed(0)}`)
+    },
+  },
+  {
+    id: 'player-death-nether',
+    what: 'the player dies in the nether (respawns in the overworld): she does not walk to the overworld spawn coordinates there, and is told she cannot tell where they came back',
+    timeoutMs: 220_000,
+    async run(ctx) {
+      await buildNetherPortal(ctx, 8, 8)
+      ctx.check('follow() took', await ctx.ensureFollow())
+      const went = await playerIntoPortal(ctx, 'nether')
+      if (!went) { ctx.check('player reached the nether', false, ctx.player.dim); return }
+      const there = await ctx.waitFor(async () => (await ctx.probe())?.dim?.includes('nether'), 60_000, 1000)
+      ctx.check('she followed into the nether', !!there, (await ctx.probe())?.dim)
+      if (!there) return
+      // Somewhere the overworld spawn (0,0) is a long way off in nether coordinates.
+      await ctx.cmds([
+        'execute in minecraft:the_nether run forceload add 64 -16 96 16',
+        'execute in minecraft:the_nether run fill 70 100 -3 90 100 3 netherrack',
+        'execute in minecraft:the_nether run fill 70 101 -3 90 104 3 air',
+      ], 300)
+      await ctx.sleep(500)
+      ctx.cmd(`execute in minecraft:the_nether run tp ${ctx.PLAYER} 80 101 0`)
+      ctx.cmd(`execute in minecraft:the_nether run tp ${ctx.COMP} 83 101 0`)
+      await ctx.sleep(3000)
+      const before = (await ctx.probe())?.pos
+      ctx.cmd(`kill ${ctx.PLAYER}`)
+      await ctx.waitFor(() => ctx.player.bot.health > 0 && String(ctx.player.dim).includes('overworld'), 20_000)
+      await ctx.sleep(12_000)
+      const t = await ctx.order('hey', [])
+      await ctx.sleep(4000)
+      const after = await ctx.probe()
+      const moved = before && after?.pos ? Math.hypot(after.pos.x - before.x, after.pos.z - before.z) : null
+      ctx.check('she did not walk toward the overworld spawn in the nether', moved != null && moved < 10, `moved ${moved?.toFixed(1)} blocks, in ${after?.dim}`)
+      const told = ctx.heard(/cannot tell where they came back/, t)
+      ctx.check('told she cannot tell where they came back', told.length > 0, ctx.heard(/owner Alex:[^\n]*/, t)[0]?.text.match(/owner Alex:[^\n]*/)?.[0]?.slice(0, 200) ?? 'no owner line')
+      ctx.cmd('execute in minecraft:the_nether run forceload remove 64 -16 96 16')
+    },
+  },
+  {
+    id: 'goto-portal',
+    what: 'the model sends her into a nether portal with goTo: she walks in and goes through',
+    timeoutMs: 120_000,
+    async run(ctx) {
+      await buildNetherPortal(ctx, 8, 8)
+      const t = await ctx.order('go into the portal', { name: 'goTo', input: { x: 9, y: Y + 1, z: 8 } })
+      const there = await ctx.waitFor(async () => (await ctx.probe())?.dim?.includes('nether'), 40_000, 1000)
+      ctx.check('she went through', !!there, `${(await ctx.probe())?.dim}; goTo: ${(await ctx.actionResult('goTo', t, 1000))?.slice(0, 120) ?? 'no result'}`)
+    },
+  },
+  {
+    id: 'tp-cheats-airborne',
+    what: 'cheats on, the player is far away and in the air (gliding down): she waits until they land, then teleports, and does not fall',
+    timeoutMs: 150_000,
+    async run(ctx) {
+      ctx.cmd(`op ${ctx.COMP}`)
+      await ctx.sleep(1000)
+      ctx.check('follow() took', await ctx.ensureFollow())
+      ctx.cmd(`effect give ${ctx.PLAYER} minecraft:slow_falling 60 0 true`)
+      await ctx.sleep(300)
+      ctx.cmd(`tp ${ctx.PLAYER} 300 ${Y + 40} 0`)
+      // Airborne for a while (slow falling, about 1.8 blocks a second).
+      let tpMidAir = false
+      const t0 = Date.now()
+      while (Date.now() - t0 < 12_000) {
+        await ctx.sleep(1000)
+        const me = await ctx.probe()
+        if (me?.pos && me.pos.x > 200 && ctx.player.bot.entity && !ctx.player.bot.entity.onGround) { tpMidAir = true; break }
+      }
+      ctx.check('no teleport while the player is in the air', !tpMidAir, '')
+      const landed = await ctx.waitFor(() => !!ctx.player.bot.entity?.onGround, 60_000, 500)
+      ctx.check('player landed', !!landed, '')
+      const s = await ctx.waitNear(8, 45_000)
+      ctx.check('then she teleported to them', s != null, s != null ? `${s}s` : `gap ${(await ctx.gap()).d.toFixed(0)}`, 'missing')
+      const p = await ctx.probe()
+      ctx.check('unhurt', p?.hp >= 19, `hp ${p?.hp}`)
+      ctx.cmd(`effect clear ${ctx.PLAYER}`)
+      ctx.cmd(`deop ${ctx.COMP}`)
     },
   },
 
@@ -518,13 +640,6 @@ export const SCENARIOS = [
       p = await ctx.probe()
       ctx.check('fall: alive', p?.hp > 0, `hp ${p?.hp}`)
       ctx.cmd(`effect give ${ctx.COMP} minecraft:instant_health 1 10 true`)
-      // Fire.
-      ctx.cmd(`setblock 4 ${Y} 0 fire`)
-      await ctx.sleep(8000)
-      p = await ctx.probe()
-      ctx.check('fire: alive', p?.hp > 0, `hp ${p?.hp}`)
-      ctx.note(`fire: hp ${p?.hp}`)
-      ctx.cmd(`effect give ${ctx.COMP} minecraft:instant_health 1 10 true`)
       // Powder snow: she stands in it.
       await ctx.cmds([`fill 3 ${Y} -1 5 ${Y + 1} 1 powder_snow`], 100)
       await ctx.tp(ctx.COMP, 4, Y, 0)
@@ -535,6 +650,13 @@ export const SCENARIOS = [
       ctx.check('powder snow: she climbed out (freezing kills in about a minute)', !inSnow, `hp ${p?.hp?.toFixed(1)}`, 'missing')
       ctx.note(`powder snow: hp ${p?.hp} at ${p?.pos ? `${p.pos.x.toFixed(1)},${p.pos.z.toFixed(1)}` : '?'}`)
       await ctx.cmds([`fill 3 ${Y} -1 5 ${Y + 1} 1 air`, `effect give ${ctx.COMP} minecraft:instant_health 1 10 true`], 100)
+      // Fire (after the snow: a burning body melts the powder snow it steps in).
+      ctx.cmd(`setblock 4 ${Y} 0 fire`)
+      await ctx.sleep(8000)
+      p = await ctx.probe()
+      ctx.check('fire: alive', p?.hp > 0, `hp ${p?.hp}`)
+      ctx.note(`fire: hp ${p?.hp}`)
+      ctx.cmd(`effect give ${ctx.COMP} minecraft:instant_health 1 10 true`)
       // Starving with bread in the bag.
       await ctx.cmds([`give ${ctx.COMP} bread 8`, `effect give ${ctx.COMP} minecraft:hunger 10 255 true`], 100)
       await ctx.sleep(25_000)
