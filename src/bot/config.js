@@ -197,7 +197,7 @@ export const DontStarveAdapterSchema = z.object({
   /**
    * 261212: what happens when she dies. 'respawn' = Sei brings her back
    * beside the host (respawn.js); 'ghost' = she stays a ghost until revived
-   * in game (helper 0.3.5+, else respawn). UserConfig.dst_death_mode.
+   * in game (helper 0.3.6+, else respawn). UserConfig.dst_death_mode.
    */
   death_mode: z.enum(['respawn', 'ghost']).default('respawn'),
 })

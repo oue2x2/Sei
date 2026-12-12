@@ -44,6 +44,7 @@ import { pickBlock, isWetBlock } from './blockPick.js'
 import { inventoryCounts, gained, stepToDrop as realStepToDrop } from './pickup.js'
 import { droppedItemName } from '../observers/entities.js'
 import { givenDropFor } from '../observers/givenDrops.js'
+import { noHarvestToolText, noRoomText } from './toolSelect.js'
 
 const NEIGHBOR_OFFSETS = [
   [1, 0, 0], [-1, 0, 0],
@@ -528,6 +529,11 @@ export async function gatherAction(args, bot, config, _deps) {
   }
   const blockName = seedBlk.name
 
+  // 261212: nothing she carries can harvest it: say so before punching a
+  // block that drops nothing (stone bare-handed was 7.5 s of nothing).
+  const noTool = noHarvestToolText(bot, seedBlk)
+  if (noTool) return `cannot gather ${args.name ?? blockName}: ${noTool}`
+
   // 261012: count what reaches the INVENTORY, not blocks broken. The
   // mine_stone eval reported "gathered 10/10 stone" with 7 to 9 cobblestone
   // delivered: drops left in the trench, buried by the walk's dirt, or never
@@ -539,6 +545,8 @@ export async function gatherAction(args, bot, config, _deps) {
   const progress = { dug: 0, noHarvest: false, airBreaks: 0 }
   const invBefore = inventoryCounts(bot)
   dropItems = invBefore ? dropItemsFor(bot, blockName) : []
+  const noRoom = noRoomText(bot, dropItems)
+  if (noRoom) return `cannot gather ${args.name ?? blockName}: ${noRoom}`
   const countItems = dropItems.length > 0
   got = () => {
     if (!countItems) return progress.dug

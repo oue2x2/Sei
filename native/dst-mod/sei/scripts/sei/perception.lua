@@ -14,6 +14,7 @@
 local Net = require("sei/net")
 local Util = require("sei/util")
 local Survivors = require("sei/survivors")
+local Bag = require("sei/bag")
 
 local Perception = {}
 
@@ -79,7 +80,13 @@ local function flagsOf(inst, v)
         local ok, can = pcall(function() return inst.components.eater:CanEat(v) end)
         if ok and can and Survivors.DietAllows(inst.sei and inst.sei.prefab or nil, v) then f[#f + 1] = "eat" end
     end
-    if v.components.stewer ~= nil and v.components.stewer:IsDone() then f[#f + 1] = "harvest" end
+    -- Something ready to collect with HARVEST: a finished crock pot, a drying
+    -- rack with jerky, a bee box with honey.
+    local ready = (v.components.stewer ~= nil and v.components.stewer:IsDone())
+        or (v.components.dryer ~= nil and v.components.dryer:IsDone())
+        or (v.components.harvestable ~= nil and v.components.harvestable:CanBeHarvested())
+    if ready and not v:HasTag("readyforharvest") then f[#f + 1] = "harvest" end
+    if v.components.stewer ~= nil and v.components.stewer:IsCooking() then f[#f + 1] = "cooking" end
     return f
 end
 
@@ -128,8 +135,23 @@ local function encodeEntity(inst, v, sx, sz)
         e.h = Util.Round1(v.components.health:GetPercent())
     end
     if v.components.burnable ~= nil and v.components.burnable:IsBurning() then e.f[#e.f + 1] = "burning" end
-    -- mod 0.3.0: who a creature is fighting, and what a player is up to.
     local extra = ""
+    -- 0.3.5: how many ingredients a crock pot holds, and what a finished
+    -- pot, drying rack or bee box gives.
+    local stewer = v.components.stewer
+    if stewer ~= nil then
+        if stewer:IsDone() then
+            e.pr = stewer.product
+        elseif not stewer:IsCooking() and v.components.container ~= nil then
+            e.c = v.components.container:NumItems()
+        end
+    elseif v.components.dryer ~= nil and v.components.dryer:IsDone() then
+        e.pr = v.components.dryer.product
+    elseif v.components.harvestable ~= nil and v.components.harvestable:CanBeHarvested() then
+        e.pr = v.components.harvestable.product
+    end
+    if e.pr ~= nil or e.c ~= nil then extra = extra .. "s" .. tostring(e.pr) .. tostring(e.c) end
+    -- mod 0.3.0: who a creature is fighting, and what a player is up to.
     local c = v.components.combat
     if c ~= nil and c.target ~= nil and c.target:IsValid() and not v:HasTag("player") then
         e.t = c.target.GUID
@@ -148,8 +170,19 @@ local function encodeEntity(inst, v, sx, sz)
     return e, x, z, extra
 end
 
+--- The game's name for an item when it reads unlike its prefab id
+--- ("Telltale Heart" for reviver, "Thermal Stone" for heatrock), so a name
+--- the model knows from the game finds the item (0.3.5).
+local function displayName(item)
+    local name = STRINGS.NAMES[string.upper(item.prefab or "")]
+    if type(name) ~= "string" then return nil end
+    local bare = string.gsub(string.lower(name), "[^%w]", "")
+    if bare == string.gsub(item.prefab, "[^%w]", "") then return nil end
+    return name
+end
+
 local function encodeItem(inst, item)
-    local it = { g = item.GUID, p = item.prefab, f = {} }
+    local it = { g = item.GUID, p = item.prefab, f = {}, n = displayName(item) }
     if item.components.stackable ~= nil then it.q = item.components.stackable:StackSize() end
     if item:HasTag("_equippable") then it.f[#it.f + 1] = "equip" end
     if item.components.edible ~= nil and inst.components.eater ~= nil then
@@ -179,6 +212,8 @@ local function selfBlock(inst)
         inlight = inst.LightWatcher ~= nil and inst.LightWatcher:IsInLight() or false,
         busy = inst.sg ~= nil and inst.sg:HasStateTag("busy") or false,
         dead = h ~= nil and h:IsDead() or false,
+        -- 0.3.5: in a tent or bedroll (any action gets her up).
+        asleep = inst.sleepingbag ~= nil and true or nil,
         target = inst.components.combat ~= nil and inst.components.combat.target ~= nil and inst.components.combat.target.GUID or nil,
         follow = inst.sei ~= nil and inst.sei.follow ~= nil and inst.sei.follow:IsValid() and inst.sei.follow.GUID or nil,
         -- 0.3.2: how far the follow target is, also once it is out of the
@@ -192,14 +227,23 @@ local function selfBlock(inst)
     }
     local inv = inst.components.inventory
     if inv ~= nil then
-        for _, item in pairs(inv.itemslots) do
+        for _, item in ipairs(Bag.Slots(inst)) do
             s.inv[#s.inv + 1] = encodeItem(inst, item)
         end
+        -- 0.3.5: the worn backpack's contents (absent without one), and the
+        -- empty slots left in bag and backpack together.
+        if Bag.Pack(inst) ~= nil then
+            s.pack = {}
+            for _, item in ipairs(Bag.PackItems(inst)) do
+                s.pack[#s.pack + 1] = encodeItem(inst, item)
+            end
+        end
+        s.free = Bag.Free(inst)
         for slot, item in pairs(inv.equipslots) do
             s.equip[tostring(slot)] = encodeItem(inst, item)
         end
     end
-    -- 0.3.5 ghost mode: she is a ghost, and the ways back she knows
+    -- 0.3.6 ghost mode: she is a ghost, and the ways back she knows
     -- (sei/ghost.lua, refreshed by the brain tick).
     if inst:HasTag("playerghost") then
         s.ghost = true
@@ -211,7 +255,7 @@ local function selfBlock(inst)
         end
         if inst:HasTag("reviving") then s.reviving = true end
     end
-    -- 0.3.5 ghost mode: is she linked to a Meat Effigy (it brings her back)?
+    -- 0.3.6 ghost mode: is she linked to a Meat Effigy (it brings her back)?
     if inst.sei ~= nil and inst.sei.ghostMode and inst.components.attuner ~= nil then
         local e = inst.components.attuner:GetAttunedTarget("remoteresurrector")
         s.effigy = e ~= nil and e:IsValid()

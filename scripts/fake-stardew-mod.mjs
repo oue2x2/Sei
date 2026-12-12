@@ -105,6 +105,8 @@ export function createFakeMod(opts = {}) {
     dropAfterMs,
     commandDelayMs,
     bodies: new Map(), // name -> { sessionId }
+    obsPatch: null,    // fields laid over every observation (a scripted world state)
+    commandOverride: null,
     frames: [],        // every client frame received (for tests)
     said: [],
   }
@@ -158,7 +160,7 @@ export function createFakeMod(opts = {}) {
       try { socket.write(encodeTextFrame(JSON.stringify(frame) + '\n')) } catch {}
     }
     const result = (reqId, ok, detail, extra = {}) => send({ t: 'result', id: reqId, ok, detail, ...extra })
-    const obsFor = () => ({ ...obsBase, name: body?.name ?? obsBase.name })
+    const obsFor = () => ({ ...obsBase, ...(state.obsPatch ?? {}), name: body?.name ?? obsBase.name })
 
     send({ t: 'welcome', protocol: 1, session: id, hello: hello() })
 
@@ -253,7 +255,11 @@ export function createFakeMod(opts = {}) {
             result(running.id, false, 'aborted: superseded by a new command')
             running = null
           }
-          const detail = fakeDetail(name, args)
+          // A test scripts a sequence by answering verbs itself
+          // (state.commandOverride: (name, args) => detail, '!' = failure,
+          // null = the default answer below).
+          const scripted = typeof state.commandOverride === 'function' ? state.commandOverride(name, args) : null
+          const detail = scripted ?? fakeDetail(name, args)
           if (detail == null) { result(reqId, false, `unknown action ${name}`); return }
           const delay = name === 'gather' ? state.commandDelayMs * 4 : state.commandDelayMs
           running = { id: reqId, timer: setTimeout(() => { running = null; result(reqId, !detail.startsWith('!'), detail.replace(/^!/, '')) }, delay) }
@@ -290,6 +296,9 @@ export function createFakeMod(opts = {}) {
         if (body) { body.closed = true; state.bodies.delete(body.name); body = null }
       },
       pushEvent(frame) { send(frame) },
+      /** The mod removes the body itself (title screen); the socket stays open. */
+      despawn(reason) { removeBody(reason) },
+      get spawned() { return !!body },
       destroy() { try { socket.destroy() } catch {} },
     }
     return sessionRef
@@ -341,6 +350,23 @@ export function createFakeMod(opts = {}) {
     sessions,
     /** Kill every open socket (simulates the game crashing). */
     dropClients() { for (const s of [...sessions]) s.destroy() },
+    /**
+     * The player goes back to the title screen: every body is removed with
+     * `despawned {reason}`, the save unloads and a `save` frame says so, and
+     * the sockets stay open (ModEntry.OnReturnedToTitle).
+     */
+    returnToTitle() {
+      for (const s of sessions) s.despawn('returned to title')
+      state.saveLoaded = false
+      for (const s of sessions) s.pushEvent({ t: 'save', ...save() })
+    },
+    /** The player loads a farm again from the title screen. */
+    loadSave() {
+      state.saveLoaded = true
+      for (const s of sessions) s.pushEvent({ t: 'save', ...save() })
+    },
+    /** The mod removes every body while the farm stays loaded. */
+    despawnAll(reason = 'removed by the game') { for (const s of sessions) s.despawn(reason) },
     /** Push an event frame to every open session. */
     broadcast(frame) { for (const s of sessions) s.pushEvent(frame) },
     async close() {

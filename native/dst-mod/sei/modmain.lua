@@ -298,7 +298,7 @@ AddShardModRPCHandler("sei", "carried", function(_, key, okList)
     pcall(function() require("sei/carry").Confirm(key, okList) end)
 end)
 
--- ── ghost mode (0.3.5) ──────────────────────────────────────────────────────
+-- ── ghost mode (0.3.6) ──────────────────────────────────────────────────────
 -- Attunable:CanAttune wants a userid, which the ownerless body has empty, so
 -- she could never link to a Meat Effigy (sei/ghost.lua).
 AddComponentPostInit("attunable", function(self)

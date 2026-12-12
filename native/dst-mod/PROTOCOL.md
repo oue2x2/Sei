@@ -94,7 +94,7 @@ helper ignores them):
   item's own `GetSaveRecord()` (a backpack's record holds its contents),
   with inf/nan numbers replaced by 0 so the JSON stays valid.
 
-Ghost mode (helper 0.3.5+, 261212): `ghost: true` on a follow offer means
+Ghost mode (helper 0.3.6+, 261212): `ghost: true` on a follow offer means
 the body that left the other shard was a ghost, so the new one is made a
 ghost on arrival (the path the game takes for a player loaded as a ghost);
 taking the stairs never revives her.
@@ -132,6 +132,14 @@ body (`x`, `z` = dx, dz, one decimal); the bot stores them absolute.
 }
 ```
 
+- Helper 0.3.5 adds to `self`: `pack` (the worn backpack's items, same
+  shape as `inv`; absent without a backpack) and `free` (empty slots left,
+  bag and backpack together; 0 = full). An item carries `n`, the game's
+  display name, when it reads unlike the prefab id (`"Telltale Heart"` for
+  `reviver`). An entity carries `c` (how many ingredients an idle crock pot
+  holds) or `pr` (what a finished pot, drying rack or bee box gives); the
+  flags gain `cooking`, and `harvest` now also marks a done drying rack and
+  a bee box with honey.
 - `full: true` replaces the whole entity set. The mod sends a full frame
   first, every 12th tick, and whenever the bot answers `{"full": true}`
   (it does so until it has seen one).
@@ -186,11 +194,24 @@ Command kinds (`sei/commands.lua` dispatch):
 | `build` | `recipe`, `pos?` | slotted (learn at a prototyper if needed) | `built campfire` / `missing ingredients for ...` |
 | `container` | `op` (store/take), `container`, `item`, `count` | slotted | `stored 2 log` |
 | `lightfire` | `recipe?` | slotted (ADDFUEL, else build campfire) | `fed the campfire with log` |
+| `stew` (0.3.5) | `container` (crock pot), `item` (prefab) | slotted (walks over, adds one, starts the pot at 4) | `put meat in the cookpot (1 of 4). It starts cooking once it holds 4` / `... is cooking now: ready in about 40 seconds, then pick it to collect the dish` / `the cookpot does not take log: ...` |
 | `give` (0.3.0) | `item` (prefab), `count?`, `guid` or `userid` (player) | slotted (walks over, then gives) | `gave 2 berries to Steve` / `no berries in inventory` |
-| `revive` (0.3.5) | `source?` (`touchstone` / `effigy` / `amulet` / `portal`), `timeoutS?` (default 240) | slotted: only while a ghost; floats to the best way back she knows and haunts it (an effigy: the remote resurrect action), up to 3 tries | `coming back to life (touchstone)` / `nothing you know of can revive you here: ... A player can give you a telltale heart` / `you are not a ghost` |
-| `deathmode` (0.3.5) | `mode` (`ghost` / `respawn`) | immediate; the app sends it on every spawn when ghost mode is on | `ok` |
+| `revive` (0.3.6) | `source?` (`touchstone` / `effigy` / `amulet` / `portal`), `timeoutS?` (default 240) | slotted: only while a ghost; floats to the best way back she knows and haunts it (an effigy: the remote resurrect action), up to 3 tries | `coming back to life (touchstone)` / `nothing you know of can revive you here: ... A player can give you a telltale heart` / `you are not a ghost` |
+| `deathmode` (0.3.6) | `mode` (`ghost` / `respawn`) | immediate; the app sends it on every spawn when ghost mode is on | `ok` |
 | `resync` | | immediate | `ok` |
 | `despawn` | | immediate; body removed | `despawning`, then `despawned` event |
+
+Results that say why (0.3.5): a full bag ends `gather`, `PICK`, `PICKUP`,
+`HARVEST` and a `take` with `... your inventory is full: drop, store, eat or
+use something first` (nothing is left on the cursor, see `sei/bag.lua`);
+`store` says `the icebox does not take log` or `the treasurechest is full`;
+`SLEEPIN` is refused with the game's own reason (`it is day: ...`, `too
+hungry to sleep: eat first`, `this survivor never sleeps`, danger close) and
+succeeds with `asleep in the tent. ...`; `attack` on a target that leaves
+the world alive ends `rabbit got away (...); nothing killed`; `HARVEST`
+answers `collected meatballs from the cookpot`; a `build` by the name the
+game shows (`thermal stone`) resolves to its recipe id; a gather that ran
+out of time in a fight ends `...; a fight with hound got in the way`.
 
 Work actions (CHOP/MINE/DIG/HAMMER) are re-issued until the target's
 `*_workable` tag drops. A slotted command replaces the previous one (its
@@ -203,11 +224,11 @@ result is `replaced by <kind>`). Every slotted command has a deadline
 
 | kind | fields |
 |---|---|
-| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older), `caves` (0.3.4+: spawned on a cave shard), `carried` (0.3.4+: items restored from the offer's `carry`), `ghost` (0.3.5+: arrived as a ghost), `ghosts` (0.3.5+: the world makes player ghosts at all; false with ghosts off or a revivable-corpse game mode) |
-| `ghost` | 0.3.5+: `x`, `z`, `rez` (`[{k, d}]`, ways back best first, `k` = `touchstone` / `effigy` / `amulet` / `portal`), `spent` / `charging` (touch stones she knows but cannot use), `loading` (made a ghost on arrival, not by a death), `caves`. Posted when the body turns into a ghost (`ms_becameghost`) |
-| `revived` | 0.3.5+: `by` (`heart` / `touchstone` / `effigy` / `amulet` / `watch` / `portal` / `other`), `hp`, `hpmax` (with the revive penalty). Posted on `ms_respawnedfromghost` |
+| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older), `caves` (0.3.4+: spawned on a cave shard), `carried` (0.3.4+: items restored from the offer's `carry`), `ghost` (0.3.6+: arrived as a ghost), `ghosts` (0.3.6+: the world makes player ghosts at all; false with ghosts off or a revivable-corpse game mode) |
+| `ghost` | 0.3.6+: `x`, `z`, `rez` (`[{k, d}]`, ways back best first, `k` = `touchstone` / `effigy` / `amulet` / `portal`), `spent` / `charging` (touch stones she knows but cannot use), `loading` (made a ghost on arrival, not by a death), `caves`. Posted when the body turns into a ghost (`ms_becameghost`) |
+| `revived` | 0.3.6+: `by` (`heart` / `touchstone` / `effigy` / `amulet` / `watch` / `portal` / `other`), `hp`, `hpmax` (with the revive penalty). Posted on `ms_respawnedfromghost` |
 | `spawnfailed` | `reason` |
-| `despawned` | `reason`; 0.3.4+ on a follow: `migrate` = `{userid, name, worldid, from, ghost?}` (the host and the shard they left for; `ghost` 0.3.5+: she left as a ghost) and `carry` (records, see section 1) |
+| `despawned` | `reason`; 0.3.4+ on a follow: `migrate` = `{userid, name, worldid, from, ghost?}` (the host and the shard they left for; `ghost` 0.3.6+: she left as a ghost) and `carry` (records, see section 1) |
 | `caughtup` | 0.3.4+: `player`, `userid`, `dist`, `why` (`far` / `stuck`): the body was put back near the player it follows (sei/leader.lua). Never while an order, a fight, sleep, a flee or a survival reflex (running away, walking to a light, warming at a fire) holds her. The app starts a brain turn for the first catch-up in 3 minutes only |
 | `leaderghost` | 0.3.4+: `player`, `userid`, `ghost` (the player it follows turned into a ghost, or came back) |
 | `result` | `id`, `ok`, `text` (answers a command) |
@@ -284,7 +305,7 @@ through this.
   never migrated by the game: the mod swallows the world's player-despawn
   events for the companion (playerspawner's handler would call her
   missing playercontroller and stop the server).
-- Ghost mode (helper 0.3.5+, 261212, UserConfig.dst_death_mode `ghost`):
+- Ghost mode (helper 0.3.6+, 261212, UserConfig.dst_death_mode `ghost`):
   the runtime sends `deathmode {mode: "ghost"}` to every body. A death then
   keeps the body: the game turns it into a player ghost (SGwilson's death
   state pushes `makeplayerghost`), the mod posts `ghost`, and the runtime
@@ -308,7 +329,7 @@ through this.
   world reload ends the session as before (the body is never saved), and
   Play again gives a living body. `dst-lives` adds `ghostMode` (`respawn` /
   `ghost` / `ghost_unsupported` / `ghosts_disabled`), `ghostSeconds`, `revivals`, `revivedBy`.
-  A helper before 0.3.5, a world with ghosts off, or a death that makes no
+  A helper before 0.3.6, a world with ghosts off, or a death that makes no
   ghost within 10 s falls back to the respawn path (`ghostMode`
   `ghosts_disabled` for a world with ghosts off). Perception `self.effigy`
   (ghost mode only): linked to a Meat Effigy. A host who leaves the shard

@@ -124,12 +124,28 @@ export const ACTION_DESCRIPTIONS_CAPS = {
 export const GIVE_GHOST_NOTE = ' A player who is a ghost can only take a telltale heart, and it brings them back to life.'
 
 /**
+ * Helper 0.3.5+ (modVersion.js STATIONS_MIN_MOD): crock pot cooking,
+ * collecting from stations, the backpack, a sleep that holds and says why
+ * not. Only the verbs whose behavior changed.
+ */
+export const ACTION_DESCRIPTIONS_STATIONS = {
+  pick: 'Pick a plant (`target`: sapling, grass, berrybush, carrot, ...). Also collects what the snapshot marks "ready" on a crock pot, drying rack or bee box.',
+  cook: 'Cook an `item` from your inventory. On a fire (the nearest, or a `cooker` handle) it cooks at once. With a crock pot as `cooker`, each call puts one item in; the pot starts by itself when it holds 4, takes a while, then pick it to collect the dish.',
+  store: 'Put `count` of `item` from your inventory into a chest or ice box (`container` handle). The result says if it was full or does not take that item.',
+  take: 'Take `count` of `item` out of a chest or ice box (`container` handle). Needs room in your inventory.',
+  sleep: 'Sleep in a tent (`target`, or the nearest one), or in a straw roll or fur roll from your inventory. Only from dusk on, with no danger close and not starving; it restores sanity and health and costs hunger. You stay asleep until daybreak, until you are hurt, or until your next action, so call it last.',
+  equip: 'Equip an item from your inventory or backpack (`item`: axe, pickaxe, spear, torch, hat, armor, backpack).',
+}
+
+/**
  * @param {string} name
  * @param {boolean} [hasCaps]  does the connected helper run mod 0.3.0+?
  * @param {boolean} [ghostRevive]  does it run 0.3.4+ (a give revives a ghost)?
+ * @param {boolean} [stations]  does it run 0.3.5+ (see ACTION_DESCRIPTIONS_STATIONS)?
  */
-export function describeAction(name, hasCaps = false, ghostRevive = false) {
-  const text = (hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? ''
+export function describeAction(name, hasCaps = false, ghostRevive = false, stations = false) {
+  const text = (stations && ACTION_DESCRIPTIONS_STATIONS[name])
+    || ((hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? '')
   return name === 'give' && text && ghostRevive ? text + GIVE_GHOST_NOTE : text
 }
 
@@ -201,7 +217,7 @@ export const MOVED_DARK = ' It is dark down here, so stay close to a light.'
 // boat, a ride) and her body found its way back to the player.
 export const CAUGHT_UP_ADDENDUM = 'You fell far behind {player} and just caught up with them again; they are close by now. If it fits, say one short line to {player} about it in your own voice, then carry on with what you two were doing.'
 export const HOST_GHOST_ADDENDUM = '{player} just died and is a ghost now. A ghost comes back to life when someone gives it a telltale heart (you can craft one from grass and a spider gland, it costs you some health), or at a touch stone, a meat effigy or with a life giving amulet. Say one short line to {player} in your own voice, the way you would really react, and if you can help bring them back, offer to or just do it.'
-// 261212 ghost mode (helper 0.3.5): she is a ghost too, so she cannot give a heart.
+// 261212 ghost mode (helper 0.3.6): she is a ghost too, so she cannot give a heart.
 export const HOST_GHOST_BOTH_ADDENDUM = '{player} just died too, so you are both ghosts now. A ghost cannot give anyone a telltale heart, so a touch stone, a Meat Effigy, a Life Giving Amulet or another player is the way back for each of you. Say one short line to {player} in your own voice, the way you would really react.'
 export const HOST_REVIVED_ADDENDUM = '{player} is alive again. Say one short line to them about it in your own voice if it fits, then carry on.'
 
@@ -211,7 +227,7 @@ export const DEATH_ADDENDUM = 'You DIED{cause}. In Don\'t Starve Together an own
 export const DEATH_RESPAWNED_ADDENDUM = 'You DIED{cause} and you just came back in a fresh body next to {player}: health, hunger and sanity start fresh and your hands are empty, because everything you carried dropped where you fell (around {x},{z}).{left} Tell {player} about dying and coming back in ONE short say() line, in your own voice, the way you would really react, not a status report. Call remember() in the same turn with what killed you and what you will do differently so it does not happen again (for example staying in the light at night). If your dropped things are worth it and the spot is safe now, you can go get them.'
 export const DEATH_FINAL_ADDENDUM = 'You DIED{cause}, and this time you are not coming back this session: {why}. Everything you carried dropped where you fell (around {x},{z}). Say ONE short goodbye to {player} with say(), in your own voice (they can summon you again from Sei later). Call remember() in the same turn with what killed you, and anything else from this session worth keeping.'
 
-// 261212 ghost mode (helper 0.3.5, UserConfig.dst_death_mode 'ghost'): she
+// 261212 ghost mode (helper 0.3.6, UserConfig.dst_death_mode 'ghost'): she
 // stays a ghost until revived. Facts and the job, never a line to copy.
 export const DEATH_GHOST_ADDENDUM = 'You DIED{cause}. You are a ghost now, floating where you fell (around {x},{z}), and everything you carried dropped there. You stay a ghost until something revives you: a telltale heart a player gives you, haunting a touch stone (each works once for you), a Meat Effigy you linked yourself to, or a Life Giving Amulet. {plan} As a ghost you can move, follow, talk and haunt your way back (revive), nothing else. Tell {player} in ONE short say() line, in your own voice, the way you would really react, and what could bring you back if they can help. Say it this once: do not keep reminding them you are a ghost. Call remember() in the same turn with what killed you.'
 export const GHOST_PLAN_GOING = 'Your body is already floating to {first}.'

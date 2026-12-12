@@ -163,7 +163,7 @@ export function readProgressionState(state, latches) {
   let food = 0
   try {
     const self = state?.self
-    const all = [...(self?.inv ?? []), ...Object.values(self?.equip ?? {})]
+    const all = [...(self?.inv ?? []), ...(self?.pack ?? []), ...Object.values(self?.equip ?? {})]
     for (const it of all) {
       items[it.prefab] = (items[it.prefab] ?? 0) + (it.qty ?? 1)
       if (it.flags?.includes('eat')) food += it.qty ?? 1

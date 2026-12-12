@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { App, Session, waitUntil } from './app';
 import { CAVES_ID, Cluster, prepareCluster, snapshotSeed, type Shard } from './cluster';
+import { DEEP_SCENARIOS } from './deep';
 
 const argv = process.argv.slice(2);
 const opt = (n: string, d: string | null = null) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : d; };
@@ -56,6 +57,8 @@ interface Ctx {
   summon(o?: { near?: string; dst?: Record<string, unknown> }): Promise<Session>;
   endSession(): Promise<void>;
   session: Session | null;
+  /** The survivor the next summon spawns. */
+  setPrefab(prefab: string): void;
 }
 interface Scenario { id: string; title: string; run(x: Ctx): Promise<void | 'skip'> }
 
@@ -75,6 +78,7 @@ async function main() {
     app.start();
     const x: Ctx = {
       c: cluster, app, notes: [], session: null,
+      setPrefab(p) { app.prefab = p; },
       check(ok, what) { x.notes.push(`${ok ? 'ok' : 'FAIL'}: ${what}`); if (!ok) failed = true; return !!ok; },
       state: (s) => cluster.ask(s, 'state', `SW.state("${s}")`, 5000),
       async host(s = 'Master', mortal = false) {
@@ -105,7 +109,7 @@ async function main() {
       },
     };
     let failed = false;
-    for (const sc of SCENARIOS) {
+    for (const sc of [...SCENARIOS, ...DEEP_SCENARIOS]) {
       if ((ONLY && !ONLY.includes(sc.id)) || SKIP.has(sc.id)) continue;
       if (!cluster.alive.Master || !cluster.alive.Caves) {
         // An earlier scenario took a shard down (that scenario failed):
@@ -1088,7 +1092,7 @@ const SCENARIOS: Scenario[] = [
       await x.endSession();
     },
   },
-  // ── ghost mode (261212, helper 0.3.5) ────────────────────────────────────
+  // ── ghost mode (261212, helper 0.3.6) ────────────────────────────────────
   {
     id: 'ghost-default', title: 'ghost mode off (the default): a death still despawns the corpse and respawns her beside the host',
     async run(x) {

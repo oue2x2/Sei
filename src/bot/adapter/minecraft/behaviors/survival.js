@@ -41,6 +41,7 @@ import pkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 import { HOSTILE_MOBS } from './hostiles.js'
 import { airToLeave, findBreathPath, breathPathSideways, breathSteer } from './air.js'
+import { startPowderSnowEscape } from './powderSnow.js'
 const { goals } = pkg
 
 // Columns that drown you: open water/bubbles PLUS kelp and seagrass, which are
@@ -87,7 +88,7 @@ function headCell(pos) {
  *   - bot.emit('sei:survival', { kind, threatLabel, count }) — one per engagement,
  *     at most once per kind per survival_emit_cooldown_ms (default 30s)
  */
-export function startSurvival(bot, config) {
+export function startSurvival(bot, config, { logger = null } = {}) {
   const mc = config?.adapter?.minecraft ?? config ?? {}
   if (mc.survival_enabled === false) return () => {}
 
@@ -471,6 +472,7 @@ export function startSurvival(bot, config) {
   function dispose() {
     if (_disposed) return
     _disposed = true
+    try { stopSnow?.() } catch (_) {}
     releaseControls()
     // Restore the goal if we still own it, then clear every flag so no consumer
     // deadlocks waiting on a survival takeover that will never end.
@@ -486,6 +488,8 @@ export function startSurvival(bot, config) {
     if (bot._seiSurvivalDispose === dispose) bot._seiSurvivalDispose = null
   }
 
+  // 261212 (MC sweep): walk out of powder snow (powderSnow.js).
+  const stopSnow = startPowderSnowEscape(bot, { logger })
   bot.on('physicsTick', tick)
   // Dispose on BOTH death and end (kick/disconnect — no 'death' fires there).
   // dispose is _disposed-guarded, so firing on both is safe.

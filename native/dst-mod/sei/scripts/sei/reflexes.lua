@@ -21,6 +21,7 @@
 
 local Events = require("sei/events")
 local Survivors = require("sei/survivors")
+local Bag = require("sei/bag")
 local Util = require("sei/util")
 
 local Reflexes = {}
@@ -593,7 +594,7 @@ function Reflexes.GearUp(inst, target)
     local keepTorch = h ~= nil and isLightItem(h) and dark() and not Reflexes.LitByOthers(inst)
     if not keepTorch and Reflexes.CommandHeld(inst, EQUIPSLOTS.HANDS) == nil then
         local best, bestd = nil, damageOf(h, inst, target)
-        for _, it in pairs(i.itemslots) do
+        for _, it in ipairs(Bag.Items(inst)) do
             if it.components.weapon ~= nil and it.components.equippable ~= nil and not it:HasTag("projectile")
                 and not isLightItem(it) and it.components.equippable.equipslot == EQUIPSLOTS.HANDS then
                 local d = damageOf(it, inst, target)
@@ -608,7 +609,7 @@ function Reflexes.GearUp(inst, target)
         -- (warmth, light); only fill an empty slot or upgrade armor.
         if (worn == nil or worn.components.armor ~= nil) and Reflexes.CommandHeld(inst, slot) == nil then
             local best, bestv = nil, armorValue(worn)
-            for _, it in pairs(i.itemslots) do
+            for _, it in ipairs(Bag.Items(inst)) do
                 if it.components.armor ~= nil and it.components.equippable ~= nil and it.components.equippable.equipslot == slot then
                     local v = armorValue(it)
                     if v > bestv then best, bestv = it, v end
@@ -701,7 +702,7 @@ function Reflexes.ChooseFood(inst, starving)
     local prefab = inst.sei and inst.sei.prefab or nil
     local s = Survivors.Get(prefab)
     local best, bestScore = nil, -math.huge
-    for _, it in pairs(i.itemslots) do
+    for _, it in ipairs(Bag.Items(inst)) do
         if it.components.edible ~= nil and eater:CanEat(it) and Survivors.DietAllows(prefab, it) then
             local hunger = stat(it, "GetHunger", inst)
             local health = stat(it, "GetHealth", inst)
@@ -720,6 +721,44 @@ function Reflexes.ChooseFood(inst, starving)
         end
     end
     return best
+end
+
+-- ── sleeping ────────────────────────────────────────────────────────────────
+
+--- Why she cannot sleep in `bed` right now, as the result text the LLM
+--- reads; nil when she can. The game refuses inside the stategraph and only
+--- says why in a speech line no one hears from this body, and it leaves
+--- "never sleeps" (Wickerbottom) to the client's action picker, which this
+--- body does not have (0.3.5).
+function Reflexes.CannotSleep(inst, bed)
+    if inst:HasTag("insomniac") then return "this survivor never sleeps: a tent or bedroll does nothing for her" end
+    if bed == nil then return nil end
+    local name = bed.prefab or "bed"
+    if bed:HasTag("hassleeper") then return "someone is already sleeping in the " .. name end
+    if bed.components.burnable ~= nil and bed.components.burnable:IsBurning() then return "the " .. name .. " is on fire" end
+    local siesta = bed:HasTag("siestahut")
+    if siesta ~= (TheWorld.state.isday and true or false) then
+        if siesta then return "the " .. name .. " is for daytime naps only; at night use a tent or a bedroll" end
+        return "it is day: a " .. name .. " only works at dusk or night"
+    end
+    local ok, danger = pcall(function() return inst.IsNearDanger ~= nil and inst:IsNearDanger() end)
+    if ok and danger then return "cannot sleep with danger this close: deal with it or move away first" end
+    local hunger = inst.components.hunger
+    if hunger ~= nil and hunger.current < TUNING.CALORIES_MED then return "too hungry to sleep: eat first" end
+    return nil
+end
+
+--- Is she asleep in a tent or bedroll?
+function Reflexes.Asleep(inst)
+    return inst.sleepingbag ~= nil
+end
+
+--- Get her out of the tent or bedroll (a command she has to act on).
+function Reflexes.WakeUp(inst)
+    local bag = inst.sleepingbag
+    if bag ~= nil and bag.components.sleepingbag ~= nil then
+        pcall(function() bag.components.sleepingbag:DoWakeUp() end)
+    end
 end
 
 -- ── healing ─────────────────────────────────────────────────────────────────
@@ -753,7 +792,7 @@ function Reflexes.HealAction(inst)
     local prefab = inst.sei and inst.sei.prefab or nil
     if eater == nil then return nil end
     local best, bestv = nil, 7
-    for _, it in pairs(i.itemslots) do
+    for _, it in ipairs(Bag.Items(inst)) do
         if it.components.edible ~= nil and eater:CanEat(it) and Survivors.DietAllows(prefab, it) then
             local v = stat(it, "GetHealth", inst)
             if v > bestv and stat(it, "GetSanity", inst) >= -10 then best, bestv = it, v end

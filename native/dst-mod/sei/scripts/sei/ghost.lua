@@ -1,4 +1,4 @@
--- scripts/sei/ghost.lua: ghost mode (helper 0.3.5). When the app asks for it
+-- scripts/sei/ghost.lua: ghost mode (helper 0.3.6). When the app asks for it
 -- (`deathmode` command), a dead companion stays in the world as a player
 -- ghost the way a real player does, until something revives her.
 --

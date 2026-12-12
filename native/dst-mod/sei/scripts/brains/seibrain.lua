@@ -25,7 +25,7 @@
 --               walk to (wormhole, boat, a ride) from the tick
 --   8. stand    still. The brain decides; the body does not wander.
 --
--- A ghost (helper 0.3.5 ghost mode, sei/ghost.lua) runs its own short list
+-- A ghost (helper 0.3.6 ghost mode, sei/ghost.lua) runs its own short list
 -- instead: hold still while the game revives her, goto, the command slot
 -- (only revive reaches it, commands.lua refuses the rest), follow, stand.
 --
@@ -99,6 +99,12 @@ function SeiGoTo:Visit()
     elseif cmd.targetEnt ~= nil and cmd.targetEnt:IsValid() and self.inst.components.locomotor.dest == nil then
         -- The target walked; re-path.
         self.inst.components.locomotor:GoToEntity(cmd.targetEnt, nil, true)
+    elseif cmd.targetEnt == nil and self.inst.components.locomotor.dest == nil
+        and not (self.inst.sg ~= nil and self.inst.sg:HasStateTag("busy")) then
+        -- The walk was dropped (getting out of a tent, a hit, a stun: the
+        -- idle state clears the locomotor). Set off again; Commands.Tick
+        -- ends the command on arrival or at its deadline.
+        self.inst.components.locomotor:GoToPoint(Vector3(cmd.x or 0, 0, cmd.z or 0), nil, true)
     end
     self.status = RUNNING
     self:Sleep(0.25)
@@ -313,6 +319,26 @@ local function gotoSlot(inst)
     return inst.sei ~= nil and not inst.sei.paused and inst.sei.cmd ~= nil and inst.sei.cmd.kind == "goto"
 end
 
+-- How far the player she follows may walk before she gets up to go along.
+local SLEEP_LEASH = 20
+
+--- Asleep in a tent or bedroll with no reason to get up. Any move the tree
+--- makes (even StandStill's stop) is a "locomote" event, and the game wakes
+--- a sleeper on it: sleep() put her to bed and the next tick got her up
+--- again, in the dark (deep sweep 261212). While this holds, the tree does
+--- nothing. A new command, a fight, an explicit flee or the player leaving
+--- ends it; the game itself wakes her at daybreak, when hurt or starving.
+local function sleepingIn(inst)
+    if not Reflexes.Asleep(inst) then return false end
+    local sei = inst.sei
+    if sei == nil or sei.paused then return true end
+    if sei.cmd ~= nil or (sei.flee ~= nil and GetTime() < sei.flee) then return false end
+    if inst.components.combat ~= nil and inst.components.combat.target ~= nil then return false end
+    local f = sei.follow
+    if f ~= nil and f:IsValid() and inst:GetDistanceSqToInst(f) > SLEEP_LEASH * SLEEP_LEASH then return false end
+    return true
+end
+
 local function followTarget(inst)
     if inst.sei == nil or inst.sei.paused or inst.sei.cmd ~= nil then return nil end
     local f = inst.sei.follow
@@ -345,7 +371,7 @@ function SeiBrain:OnStart()
     self.tickTask = inst:DoPeriodicTask(TICK_S, function()
         Util.Guard("brain.tick", function()
             Commands.Tick(inst)
-            -- 0.3.5: remember touch stones and effigies she passes, and while
+            -- 0.3.6: remember touch stones and effigies she passes, and while
             -- a ghost keep her ways back current (every 2 s).
             self.ticks = self.ticks + 1
             if self.ticks % 4 == 0 then
@@ -372,7 +398,7 @@ function SeiBrain:OnStart()
             -- real player is near (see reflexes.lua); paused too, like a
             -- player away from the keyboard.
             Reflexes.KeepFiresAwake(inst)
-            if needsLight(inst) and now - self.lastDarkReport > 20 then
+            if needsLight(inst) and not Reflexes.Asleep(inst) and now - self.lastDarkReport > 20 then
                 self.lastDarkReport = now
                 Events.Post("survival", { what = "dark", phase = TheWorld.state.phase })
             end
@@ -405,12 +431,14 @@ function SeiBrain:OnStart()
     }, 0.25)
 
     local root = PriorityNode({
-        -- 0. a ghost (ghost mode, 0.3.5)
+        -- 0. a ghost (ghost mode, 0.3.6)
         WhileNode(function() return isGhost(inst) end, "Ghost", ghost),
         -- 1. safety
         WhileNode(function() return onFire(inst) end, "OnFire", Panic(inst)),
         WhileNode(function() return shouldRunAway(inst) end, "LowHealthRunAway",
             RunAway(inst, function(guy) return guy:HasTag("_combat") and guy:HasTag("hostile") and not guy:HasTag("player") end, RUN_AWAY_DIST, STOP_RUN_AWAY_DIST)),
+        -- asleep in a tent or bedroll: leave her be (see sleepingIn)
+        WhileNode(function() return sleepingIn(inst) end, "Asleep", ActionNode(function() end)),
         IfNode(function() return lightDue(inst) end, "MakeLight", DoAction(inst, function() return lightStep(inst) end, "Light", true)),
         WhileNode(function() return needsLight(inst) end, "FindLight", SeiSeekLight(inst, "SeekLight", seekLightTarget, litNow)),
         WhileNode(function() return freezingNearFire(inst) end, "WarmUp", SeiSeekLight(inst, "SeekWarmth", warmFireTarget, warmNow)),

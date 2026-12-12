@@ -1268,7 +1268,7 @@ export const UserConfigSchema = z.object({
    * (absent = this) = Sei brings them back beside the host a few seconds
    * later; 'ghost' = they stay a ghost in the world until revived in game
    * (telltale heart, touch stone, a Meat Effigy they linked to, Life Giving
-   * Amulet). Needs helper 0.3.5 and a world that makes ghosts; otherwise
+   * Amulet). Needs helper 0.3.6 and a world that makes ghosts; otherwise
    * 'respawn' runs. Read at Launch (join target `deathMode`). Set on the
    * DST game page (DstDeathModeControl), not in Settings.
    */

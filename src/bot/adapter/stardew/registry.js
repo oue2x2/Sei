@@ -7,7 +7,7 @@
 import { z } from 'zod'
 import { createRegistry } from '../../registry.js'
 import { ACTION_DESCRIPTIONS } from './prompts.js'
-import { modHasChores, CHORES_VERBS } from './modVersion.js'
+import { modHasChores, modReachesAnywhere, CHORES_VERBS } from './modVersion.js'
 
 const Handle = z.string().regex(/^#?\d+$/, 'a #N handle from the snapshot')
 const Tile = { x: z.number().int(), y: z.number().int() }
@@ -189,6 +189,25 @@ export async function tillPatch(args, send, { signal = null, onProgress = null }
 }
 
 /**
+ * Before mod 0.1.4 nothing walks in or out of a map without a warp (a mine
+ * level, the desert, the island): come / goTo answer "no known route" there
+ * while follow still reaches the player (it takes the ladder or the bus with
+ * them). Say so in the result, or the model reports "no way to you" from two
+ * floors down and stays there for the rest of the day.
+ *
+ * @param {string} name
+ * @param {string} result
+ * @param {string|null} modVersion
+ */
+export function withRouteHint(name, result, modVersion) {
+  const text = String(result ?? '')
+  if (modReachesAnywhere(modVersion)) return text
+  if (!/^failed: .*no known route/i.test(text)) return text
+  if (name === 'come') return `${text}. There is no walking route between these two maps; call follow instead, it reaches the player wherever they go`
+  return `${text}. There is no walking route from here; follow reaches the player wherever they are, and you wake up beside them in the morning`
+}
+
+/**
  * @param {{
  *   send: (name: string, args: any, opts: {signal?: AbortSignal}) => Promise<string>,
  *   getModVersion?: () => string|null,
@@ -217,7 +236,8 @@ export function createStardewRegistry({ send, getModVersion = () => null }) {
           return tillPatch(clean, send, { signal, onProgress: config?.onProgress })
         }
         if (name === 'till') { delete clean.width; delete clean.height }
-        return send(name, clean, { signal })
+        const result = await send(name, clean, { signal })
+        return withRouteHint(name, result, getModVersion())
       },
       ACTION_DESCRIPTIONS[name] ?? '',
     )

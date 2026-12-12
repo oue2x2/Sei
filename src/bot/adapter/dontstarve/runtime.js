@@ -29,7 +29,7 @@
 //     there, then the brain's `bodymoved` turn. Not a death: no respawn
 //     counted. Host never arrives: terminal GAME_WORLD_NOT_OPEN.
 //   death in ghost mode (261212, dontstarve.death_mode 'ghost' + helper
-//     0.3.5): the body stays in the world as a player ghost. No despawn, no
+//     0.3.6): the body stays in the world as a player ghost. No despawn, no
 //     respawn counted. The `ghost` event starts the brain's death turn
 //     (bodydied outcome 'ghost'); the body heads for a known way back (touch
 //     stone, Meat Effigy, Life Giving Amulet, portal) on its own, else follows
@@ -138,7 +138,7 @@ export function adapterConfigFrom({ joinTarget, botUsername, character }) {
     prefab,
     survivorBrief,
     announce: jt.announce !== false,
-    // 261212: 'ghost' = stay a ghost until revived (helper 0.3.5+).
+    // 261212: 'ghost' = stay a ghost until revived (helper 0.3.6+).
     death_mode: jt.deathMode === 'ghost' ? 'ghost' : 'respawn',
   }
 }
@@ -442,7 +442,7 @@ export async function createRuntime(config, hooks) {
   let _revivals = 0
   let _revivedBy = null
   /** Is ghost mode on for this body (the setting AND a helper that can)? */
-  // The world's own ghost setting (`spawned.ghosts`, helper 0.3.5): a world
+  // The world's own ghost setting (`spawned.ghosts`, helper 0.3.6): a world
   // with ghosts off (or a revivable-corpse game mode) never makes one.
   let _worldGhosts = true
   const ghostMode = () => _ghostWanted && _worldGhosts && modVersionAtLeast(link.modVersion, GHOST_MODE_MIN_MOD)
@@ -459,7 +459,7 @@ export async function createRuntime(config, hooks) {
   function postLives() {
     try {
       // ghostMode: 'respawn' (setting off), 'ghost', 'ghost_unsupported'
-      // (setting on, the world runs a helper older than 0.3.5) or
+      // (setting on, the world runs a helper older than 0.3.6) or
       // 'ghosts_disabled' (setting on, the world makes no ghosts).
       const mode = !_ghostWanted ? 'respawn'
         : (!_spawned || ghostMode()) ? 'ghost'
@@ -906,7 +906,7 @@ export async function createRuntime(config, hooks) {
         nearUserid: _awaitingSpawn.migrate.userid || dst.nearUserid || '',
         ...(_awaitingSpawn.migrate.from ? { fromShard: _awaitingSpawn.migrate.from.slice(0, 64) } : {}),
         ...(carry ? { carry } : {}),
-        // Ghost mode: a ghost arrives as a ghost (helper 0.3.5).
+        // Ghost mode: a ghost arrives as a ghost (helper 0.3.6).
         ...(move.ghost === true && _ghost ? { ghost: true } : {}),
       })
     } catch (err) {

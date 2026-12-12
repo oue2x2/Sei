@@ -983,14 +983,34 @@ revives them (the give description mentions it only for helper >= 0.3.4,
 `GHOST_REVIVE_MIN_MOD`); anything else is refused with the reason. `catchups` rides
 `dst-lives` to bot_session_ended.
 
-**Ghost mode (261212, helper 0.3.5).** On the DST game page (launch panel
+**Everyday sequences (261212, helper 0.3.5, `STATIONS_MIN_MOD`).** From
+the deep sweep (`scripts/dst-sweep/deep.ts`, her real verbs chained from
+day 1 to a base). `sei/bag.lua` reads the bag and the worn backpack as one:
+the observation carries `pack` + `free`, `protocol.js` `carried()` /
+`findInventory` cover both, the snapshot prints a `backpack (N):` line and
+`FULL` on the inventory line, and the food / gear / heal habits look in the
+pack. `Bag.Settle` (brain tick and after every pickup) empties the cursor,
+where a full bag parks what it cannot hold; gather / PICK / PICKUP / HARVEST
+/ take check room first and end with "your inventory is full". Crock pot:
+`cook(item, cooker: <pot>)` sends `stew` (one ingredient per call, starts at
+four); `pick` on a station flagged `harvest` sends HARVEST; the snapshot
+shows pots under stations with `holds N of 4` / `cooking` / `ready: <dish>`.
+`resolveEntity` also tries the recipe alias (`crock pot` -> cookpot) and an
+underscore-blind match (`ice box`), exact before partial. Sleep: the tree's
+`Asleep` node holds every lower node while `Reflexes.Asleep` (any locomote
+wakes a sleeper), `Reflexes.CannotSleep` returns the reason text. Tool
+descriptions for these live in `ACTION_DESCRIPTIONS_STATIONS` and show only
+for a 0.3.5 helper; an older helper answers a crock pot cook with "needs a
+newer Sei helper".
+
+**Ghost mode (261212, helper 0.3.6).** On the DST game page (launch panel
 survivor sheet, and the dashboard's portrait card during a session, where it
 says it applies from the next Launch; `DstDeathModeControl`, state in
 useDstStore), "When a companion dies": `UserConfig.dst_death_mode` `respawn`
 (absent = this, the respawn above) or `ghost`. Main puts it on the join
 target (`deathMode`), `adapterConfigFrom` maps it to
 `dontstarve.death_mode`, and the runtime uses it only when the helper is
-0.3.5+ (`GHOST_MODE_MIN_MOD`) and the world makes ghosts (`spawned.ghosts`);
+0.3.6+ (`GHOST_MODE_MIN_MOD`) and the world makes ghosts (`spawned.ghosts`);
 otherwise respawn, reported as `ghost_unsupported`. The runtime sends
 `deathmode` to every body. A death then becomes a ghost stretch
 (runtime.js `becomeGhost`): no despawn, no token rotation, no respawn

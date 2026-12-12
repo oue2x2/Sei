@@ -1,5 +1,5 @@
 // 261212 ghost mode: the DST runtime against the fake mod. With the setting
-// on and a 0.3.5 helper a death keeps the body as a ghost (no despawn, no
+// on and a 0.3.6 helper a death keeps the body as a ghost (no despawn, no
 // respawn), the brain gets one ghost death turn, the runtime heads for a
 // known way back, the ghost refuses living-body verbs, a `revived` event
 // gives a revival turn, and the lives counters reach bot_session_ended.
@@ -56,7 +56,7 @@ async function waitFor(pred, timeoutMs = 4_000, stepMs = 20) {
 }
 
 /** A live body on a helper of `modVersion`; revive commands are held open. */
-async function bringLive(h, modVersion = '0.3.5') {
+async function bringLive(h, modVersion = '0.3.6') {
   const { port, token } = h.postPortMessage.mock.calls[0][0]
   const mod = createFakeMod({ botPort: port, token, modVersion, onCommand: (c) => (c.kind === 'revive' ? false : null) })
   cleanup.push(() => mod.stop())
@@ -179,7 +179,7 @@ describe('createRuntime ghost mode + fake mod', () => {
     expect(offer).toMatchObject({ migrate: true, ghost: true })
     await mod.stop()
     rt.handlePortMessage({ type: 'dst-respawn-offer', ok: true, nearUserid: 'KU_fake', nearName: 'Steve' })
-    const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.5', spawnExtra: { caves: true, ghost: true } })
+    const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.6', spawnExtra: { caves: true, ghost: true } })
     cleanup.push(() => mod2.stop())
     await mod2.start()
     await mod2.event('ghost', { x: 0, z: 0, rez: [], loading: true, caves: true })
@@ -200,7 +200,7 @@ describe('createRuntime ghost mode + fake mod', () => {
       const rt = await createRuntime(dstConfig({ ghost_event_wait_ms: 150 }), h)
       cleanup.push(() => rt.stop())
       const { port, token } = h.postPortMessage.mock.calls[0][0]
-      const mod = createFakeMod({ botPort: port, token, modVersion: '0.3.5', spawnExtra: how === 'flag' ? { ghosts: false } : { ghosts: true } })
+      const mod = createFakeMod({ botPort: port, token, modVersion: '0.3.6', spawnExtra: how === 'flag' ? { ghosts: false } : { ghosts: true } })
       cleanup.push(() => mod.stop())
       await mod.start()
       await waitFor(() => h.onConnected.mock.calls.length === 1)
@@ -246,7 +246,7 @@ describe('createRuntime ghost mode + fake mod', () => {
     expect(rt.link.body.ghost).not.toBe(true)
     await mod.stop()
     rt.handlePortMessage({ type: 'dst-respawn-offer', ok: true, nearUserid: 'KU_fake', nearName: 'Steve' })
-    const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.5' })
+    const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.6' })
     cleanup.push(() => mod2.stop())
     await mod2.start()
     await waitFor(() => h.handlers.onDeath.mock.calls.length === 1)
@@ -279,7 +279,7 @@ describe('createRuntime ghost mode + fake mod', () => {
       await mod.stop()
       rt.handlePortMessage({ type: 'dst-respawn-offer', ok: true, nearUserid: 'KU_fake', nearName: 'Steve' })
       // The new shard's body knows no rez sources yet.
-      const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.5', spawnExtra: { ghost: arrives === 'ghost' } })
+      const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.6', spawnExtra: { ghost: arrives === 'ghost' } })
       cleanup.push(() => mod2.stop())
       await mod2.start()
       await waitFor(() => h.handlers.onAttacked.mock.calls.some((c) => c[0]?.survivalKind === 'moved'))
@@ -304,7 +304,7 @@ describe('createRuntime ghost mode + fake mod', () => {
     const { port, token } = h.postPortMessage.mock.calls[0][0]
     let n = 0
     const mod = createFakeMod({
-      botPort: port, token, modVersion: '0.3.5',
+      botPort: port, token, modVersion: '0.3.6',
       onCommand: (c) => {
         if (c.kind !== 'revive') return null
         n += 1

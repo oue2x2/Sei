@@ -3,7 +3,7 @@
  * game page (261212; moved here from Settings > Games & search on product
  * feedback). Two choices: come back on their own (the default, Sei respawns
  * them beside the host) or stay a ghost until revived in game
- * (UserConfig.dst_death_mode, helper 0.3.5+).
+ * (UserConfig.dst_death_mode, helper 0.3.6+).
  *
  * Main reads the pick when Launch starts a session and the bot builds its
  * tools and prompt from it, so a change made while a session is starting or

@@ -1,5 +1,5 @@
 // src/bot/adapter/dontstarve/ghost.js — plain words for ghost mode (261212,
-// helper 0.3.5). Shared by the snapshot and the event prompts so both say the
+// helper 0.3.6). Shared by the snapshot and the event prompts so both say the
 // same thing about what can bring her back.
 
 const REZ_LABEL = Object.freeze({

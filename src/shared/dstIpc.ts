@@ -126,7 +126,7 @@ export const DstSummonOfferSchema = z.object({
    */
   carry: z.array(z.unknown()).max(DST_CARRY_MAX_ITEMS).optional(),
   /**
-   * 261212 ghost mode (helper 0.3.5+): the body that left the other shard
+   * 261212 ghost mode (helper 0.3.6+): the body that left the other shard
    * was a ghost, so the new one arrives as a ghost (no revival by stairs).
    */
   ghost: z.boolean().optional(),
@@ -206,7 +206,7 @@ export const DstLivesMessageSchema = z.object({
   catchups: z.number().int().min(0).max(1000).optional(),
   /**
    * 261212: the death mode this session ran: 'respawn', 'ghost',
-   * 'ghost_unsupported' (ghost picked, the world runs a helper before 0.3.5)
+   * 'ghost_unsupported' (ghost picked, the world runs a helper before 0.3.6)
    * or 'ghosts_disabled' (ghost picked, the world makes no ghosts).
    */
   ghostMode: z.enum(DST_GHOST_MODES).optional(),
@@ -244,7 +244,7 @@ export interface DstJoinTarget {
   announce: boolean;
   /**
    * 261212: UserConfig.dst_death_mode. 'ghost' = she stays a ghost until
-   * revived in game (helper 0.3.5+; an older helper keeps 'respawn').
+   * revived in game (helper 0.3.6+; an older helper keeps 'respawn').
    */
   deathMode?: 'respawn' | 'ghost';
 }

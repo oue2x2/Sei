@@ -32,15 +32,21 @@ export function modVersionAtLeast(version, min) {
 /** Mod 0.3.4: shard follow, catch-up, and give revives a ghost (telltale heart). */
 export const GHOST_REVIVE_MIN_MOD = '0.3.4'
 
+/**
+ * Mod 0.3.5: backpack contents and free slots in the observation, crock pot
+ * cooking (`stew`), sleep and full-bag results that say why.
+ */
+export const STATIONS_MIN_MOD = '0.3.5'
+
 /** Does this mod run the 0.3.0 capability set (see CAPS_MIN_MOD)? */
 export function modHasCaps(version) {
   return modVersionAtLeast(version, CAPS_MIN_MOD)
 }
 
 /**
- * Mod 0.3.5: ghost mode. A dead body stays a player ghost (`deathmode`
+ * Mod 0.3.6: ghost mode. A dead body stays a player ghost (`deathmode`
  * command), can be revived (Meat Effigy attunement, touch stone memory,
  * `revive` command) and reports `ghost` / `revived`. An older helper keeps
  * the respawn path whatever the setting says.
  */
-export const GHOST_MODE_MIN_MOD = '0.3.5'
+export const GHOST_MODE_MIN_MOD = '0.3.6'

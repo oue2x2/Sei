@@ -73,7 +73,7 @@ function Companion.Summon(offer)
         -- 261212: Sei re-summons her beside the host on the other
         -- shard when the host she follows takes stairs or a sinkhole.
         shardFollow = offer.shardFollow == true,
-        -- 0.3.5: the app keeps her as a ghost when she dies (the
+        -- 0.3.6: the app keeps her as a ghost when she dies (the
         -- `deathmode` command; a ghost that followed the host is one).
         ghostMode = offer.ghost == true,
     }
@@ -112,7 +112,7 @@ function Companion.Summon(offer)
         Companion.Despawn("brain failed")
         return nil, "brain failed: " .. tostring(err)
     end
-    -- 0.3.5: a ghost that followed the host between shards stays a ghost
+    -- 0.3.6: a ghost that followed the host between shards stays a ghost
     -- (no free revival by taking the stairs).
     if offer.ghost == true then
         local gok, gerr = pcall(function() Ghost.Become(inst) end)
@@ -130,7 +130,7 @@ function Companion.Summon(offer)
         carried = carried,
         caves = TheWorld:HasTag("cave"),
         ghost = inst:HasTag("playerghost"),
-        -- 0.3.5: does this world make ghosts at all (world setting, game mode)?
+        -- 0.3.6: does this world make ghosts at all (world setting, game mode)?
         ghosts = inst.ghostenabled == true,
     })
     return inst
@@ -145,7 +145,7 @@ function Companion.OnPlayerMigrating(data)
     local who = data ~= nil and data.player or nil
     if who == nil or who == inst or who ~= inst.sei.follow then return end
     local dying = inst.components.health ~= nil and inst.components.health:IsDead()
-    -- 0.3.5 ghost mode: the host left during her death animation. She
+    -- 0.3.6 ghost mode: the host left during her death animation. She
     -- becomes a ghost in a moment; she follows then (sei/ghost.lua), or
     -- she would float alone on a shard nobody is on.
     if dying and inst.sei.ghostMode and not inst:HasTag("playerghost") then
@@ -162,7 +162,7 @@ function Companion.OnPlayerMigrating(data)
         return
     end
     if dying then return end
-    -- 0.3.5: a ghost (health above 0 again, so not IsDead) follows only in
+    -- 0.3.6: a ghost (health above 0 again, so not IsDead) follows only in
     -- ghost mode, and arrives as a ghost. In respawn mode the app is about
     -- to respawn her next to the host anyway; mid-revival she stays.
     local ghost = inst:HasTag("playerghost")
@@ -212,6 +212,14 @@ function Companion.Despawn(reason, opts)
     pcall(function() inst:ClearBufferedAction() end)
     if inst.components.locomotor ~= nil then pcall(function() inst.components.locomotor:Stop() end) end
     if inst.components.combat ~= nil then pcall(function() inst.components.combat:SetTarget(nil) end) end
+    -- Out of bed first, like a leaving player (player_common OnDespawn): a
+    -- body removed while asleep leaves the tent or bedroll "occupied" for
+    -- good, and its next hit or fire wakes a sleeper that no longer exists.
+    if inst.sleepingbag ~= nil then
+        local bed = inst.sleepingbag
+        pcall(function() bed.components.sleepingbag:DoWakeUp(true) end)
+        inst.sleepingbag = nil
+    end
     local gone = { reason = tostring(reason or "") }
     local dead = inst.components.health ~= nil and inst.components.health:IsDead()
     if opts ~= nil and opts.migrate ~= nil and not dead then
@@ -240,7 +248,24 @@ function Companion.Despawn(reason, opts)
     -- callback may never fire, which is fine. One event for a follow too
     -- (two POSTs can arrive in either order).
     step("Events.Post", function() Events.Post("despawned", gone) end)
-    local ok, err = pcall(function() inst:Remove() end)
+    -- Remove tells everything listening for her "onremove" before it takes
+    -- her apart, and one handler that throws stops it half way: the body is
+    -- out of the entity list but never retired, and the shard's Lua stopped
+    -- answering summons after it (deep sweep 261212: a boss that left the
+    -- world while it still had her as its target left a combat handler with
+    -- no replica behind). Run each handler guarded, so the removal finishes.
+    pcall(function()
+        local listeners = inst.event_listeners ~= nil and inst.event_listeners.onremove or nil
+        for who, fns in pairs(listeners or {}) do
+            for i, fn in ipairs(fns) do
+                fns[i] = function(...)
+                    local ok, err = pcall(fn, ...)
+                    if not ok then print("[sei] removal: skipped a handler of " .. tostring(who) .. " that threw (" .. tostring(err) .. ")") end
+                end
+            end
+        end
+    end)
+    local ok, err = xpcall(function() inst:Remove() end, debug.traceback)
     if ok then print("[sei] despawned (" .. tostring(reason or "") .. "): body removed") end
     if not ok then
         print("[sei] Remove() failed, parking the body: " .. tostring(err))

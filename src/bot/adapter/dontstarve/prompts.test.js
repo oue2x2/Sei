@@ -69,7 +69,7 @@ describe('DST prompts', () => {
     expect(DST_BASELINE).toMatch(/Don't Starve Together/)
     // With a 0.3.0 helper the registry is the full set (give included).
     const link = { events: new EventEmitter(), state: createObservationState(), handles: createHandleRegistry(), body: {}, playerName: () => null, send: async () => '', hasCaps: true }
-    // Ghost mode on (helper 0.3.5) registers revive as well.
+    // Ghost mode on (helper 0.3.6) registers revive as well.
     const reg = createDefaultRegistry({ link, ghostMode: true })
     for (const name of reg.list()) expect(ACTION_DESCRIPTIONS[name], name).toBeTruthy()
     for (const name of Object.keys(ACTION_DESCRIPTIONS)) expect(reg.list(), name).toContain(name)
@@ -215,5 +215,17 @@ describe('DST death turn after a respawn (261104)', () => {
       expect(t).not.toMatch(/\u2014/)
       expect(t).not.toMatch(/\{\w+\}/)
     }
+  })
+})
+
+describe('DST tool descriptions for a 0.3.5 helper', () => {
+  it('describes the crock pot, collecting and the sleep that holds only when the helper does them', async () => {
+    const { describeAction, ACTION_DESCRIPTIONS_STATIONS } = await import('./prompts.js')
+    expect(describeAction('cook', true, true, true)).toContain('crock pot')
+    expect(describeAction('cook', true, true, false)).not.toContain('crock pot')
+    expect(describeAction('pick', true, true, true)).toContain('ready')
+    expect(describeAction('sleep', true, true, true)).toContain('until your next action')
+    expect(describeAction('give', true, true, true)).toContain('telltale heart')
+    for (const text of Object.values(ACTION_DESCRIPTIONS_STATIONS)) expect(text).not.toMatch(/[—–]/)
   })
 })

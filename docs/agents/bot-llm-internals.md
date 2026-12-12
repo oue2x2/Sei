@@ -946,6 +946,47 @@ built for the loop itself.
   tool said "no open spot" for a table that was in fact down. craft() with a
   crafting_table in the bag puts it down instead of walking to a world table
   more than 8m off, or when that walk fails. Repro: `place-repro.mjs`.
+- **Follow keeps up when the player leaves view (261212).** The follow tick
+  only steers while the target's entity is loaded. When mineflayer drops it
+  (`entityGone`), `follow.js` records how (`behaviors/ownerTrail.js`
+  `classifyLoss`: a portal block at their feet, a death in the last minute,
+  gone past 40 blocks, or a vanish) and `nextStep` picks one catch-up: walk
+  into the same portal (once, same dimension only; after arriving she never
+  walks back into the arrival portal, and right after a dimension change she
+  steps out of the portal she arrived in, `scheduleArrivalStepOut`, on its
+  own controller so the player coming into view does not cut it: inside a
+  portal the cooldown restarts every tick, so it never moves her), walk to
+  where they were last seen, walk to the world spawn after a death (only in
+  the overworld, within 256 blocks, and only when /tp is not allowed; a bed
+  respawn is unknowable, the owner line says so), or `/tp` to them when the
+  world's command tree offers `tp` (`trackCommandAccess`: Allow Cheats / op),
+  sent as `safeTeleportCommand` so it only lands when the player is on the
+  ground and not a spectator. A step is marked tried only if it ran to its
+  end (a fight cutting it short retries it), and follow(same player) keeps
+  the loss and the catch-up. With no way to follow, the snapshot's owner
+  line says so (`lostOwnerText`) and tells her to ask. Every other walk
+  avoids portal blocks (`avoidPortals` in `pathfind.js`; the pathfinder
+  treats them as empty air), except a goTo whose target is a portal or next
+  to one (`portalNear`). Counters on
+  `mc_session_actions`: `owner_lost[_portal|_far|_died|_vanished]`,
+  `trail_portal|walk|teleport|no_way|found`.
+- **No punching for nothing (261212).** gather and a dig by name check first
+  that something in the bag (or the hand) harvests the block and that the bag
+  has room for the drop (`noHarvestToolText`, `noRoomText` in
+  `toolSelect.js`); the refusal names the cheapest tool, what she has toward a
+  wooden pickaxe, and a pickaxe she saw in a chest (openContainer now lists the
+  contents and they are kept 15 min by position, `container.js`; it walks
+  to a chest out of reach first). It stands aside when she carries an item
+  the registry does not know whose name has the tool kind in it (a modded
+  pickaxe, `mayBeModdedTool`). A dig at
+  coordinates or a #handle still breaks the block (it may be clearing a way).
+- **Powder snow (261212).** `behaviors/powderSnow.js`, started by
+  survival.js: once a second, feet or head in powder snow and no leather
+  boots, she walks to the nearest open cell with a floor within 4 blocks.
+- **Mechanics sweep.** `scripts/mc-sweep/` runs the real bot against a local
+  vanilla server with a scripted player and a fake Ollama brain: portals, the
+  End, teleports, deaths, beds, hazards, relogs, a second player, chests,
+  stone without a pickaxe. No model, one command, see its README.
 
 ---
 

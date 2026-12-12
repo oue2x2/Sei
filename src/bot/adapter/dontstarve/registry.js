@@ -8,6 +8,7 @@
 import { z } from 'zod'
 import { createRegistry } from '../../registry.js'
 import { normalizeName } from './protocol.js'
+import { STATIONS_MIN_MOD, modVersionAtLeast } from './modVersion.js'
 
 /** Loose item names -> DST prefab ids. */
 const ITEM_ALIASES = {
@@ -47,6 +48,15 @@ export function recipeId(name) {
   return RECIPE_ALIASES[n] ?? n
 }
 
+/**
+ * What the player calls a thing -> the ids to look for among nearby
+ * entities: the item alias, the recipe alias ("crock pot" is a cookpot,
+ * "science machine" a researchlab) and the name as typed.
+ */
+export function entityNames(name) {
+  return [...new Set([itemPrefab(name), recipeId(name), normalizeName(name)])].filter(Boolean)
+}
+
 export function gatherSource(prefab) {
   return GATHER_SOURCE[prefab] ?? null
 }
@@ -56,7 +66,7 @@ const Target = z.string().min(1).describe('an entity handle like "#4" from the s
 /**
  * @param {object} args
  * @param {import('./runtime.js').Link} args.link
- * @param {boolean} [args.ghostMode]  ghost mode is on (261212, helper 0.3.5+): registers revive
+ * @param {boolean} [args.ghostMode]  ghost mode is on (261212, helper 0.3.6+): registers revive
  */
 export function createDefaultRegistry({ link, ghostMode = false }) {
   const registry = createRegistry()
@@ -71,16 +81,26 @@ export function createDefaultRegistry({ link, ghostMode = false }) {
       const guid = handles.guidFor(s)
       return guid != null && state.ents.has(guid) ? guid : null
     }
-    const raw = normalizeName(s)
-    const wants = [...new Set([itemPrefab(s), raw])].filter(Boolean)
-    const cands = state.nearby((e) => {
+    const wants = entityNames(s)
+    // "ice box" / "ice_box" / "icebox", and the game's own display name
+    // (helper 0.3.5 sends it for stations: "Crock Pot" for cookpot).
+    const bare = normalizeName(s).replace(/_/g, '')
+    const match = (e, loose) => {
       if (requireFlag && !e.flags.includes(requireFlag)) return false
       const p = e.prefab.toLowerCase()
       const n = (e.name ?? '').toLowerCase()
-      if (n === s.toLowerCase()) return true
-      return wants.some((w) => p === w || n === w || p.startsWith(w) || (w.length >= 4 && p.includes(w)))
-    })
-    return cands[0]?.guid ?? null
+      if (n !== '' && n === s.toLowerCase()) return true
+      // A name with nothing left after normalizing (non-Latin text, only
+      // punctuation) matches no id: it once matched every unnamed thing.
+      if (bare === '') return false
+      if (!loose) return wants.some((w) => p === w || n === w) || p.replace(/_/g, '') === bare || (n !== '' && normalizeName(n).replace(/_/g, '') === bare)
+      return wants.some((w) => p.startsWith(w) || (w.length >= 4 && p.includes(w)))
+    }
+    // An exact name beats a partial one, however far: "rabbit" is the
+    // rabbit, not the nearer rabbithole.
+    const exact = state.nearby((e) => match(e, false))
+    if (exact.length) return exact[0].guid
+    return state.nearby((e) => match(e, true))[0]?.guid ?? null
   }
 
   function resolveInventory(name) {
@@ -194,7 +214,25 @@ export function createDefaultRegistry({ link, ghostMode = false }) {
   }
   work('chop', 'CHOP', 'chop', 'tree')
   work('mine', 'MINE', 'mine', 'boulder')
-  work('pick', 'PICK', 'pick', 'plant')
+  // pick also collects what is ready on a station: a finished crock pot, a
+  // drying rack, a bee box (the snapshot lists them as "ready").
+  registry.register('pick', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {
+    const spec = args.target ?? 'plant'
+    let guid = resolveEntity(spec, 'pick')
+    let action = 'PICK'
+    if (guid == null && args.target != null) {
+      guid = resolveEntity(spec, 'harvest')
+      if (guid != null) action = 'HARVEST'
+    }
+    if (guid == null && args.target == null) guid = state.nearby((e) => e.flags.includes('pick'))[0]?.guid ?? null
+    if (guid == null) {
+      const there = args.target != null ? resolveEntity(spec) : null
+      const e = there != null ? state.ents.get(there) : null
+      if (e?.flags.includes('stewer')) return `the ${e.prefab} has nothing ready to collect yet`
+      return notFound(spec, 'plant')
+    }
+    return link.send({ kind: 'action', name: action, target: guid }, execOpts(cfg))
+  })
   work('pickup', 'PICKUP', 'pickup', 'item on the ground')
 
   registry.register('craft', z.object({ recipe: z.string().min(1) }), async (args, _bot, cfg) =>
@@ -240,7 +278,18 @@ export function createDefaultRegistry({ link, ghostMode = false }) {
     const it = resolveInventory(args.item)
     if (!it) return `no "${args.item}" in your inventory`
     const cooker = args.cooker != null ? resolveEntity(args.cooker) : (state.nearby((e) => e.flags.includes('cooker') || e.flags.includes('fire'))[0]?.guid ?? null)
-    if (cooker == null) return 'no fire or cooker nearby; lightFire() first'
+    if (cooker == null) {
+      if (args.cooker != null) return notFound(args.cooker, 'fire or crock pot')
+      const pot = modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD) ? state.nearby((e) => e.flags.includes('stewer'))[0] : null
+      if (pot) return `no fire nearby. There is a crock pot (${handles.handleFor(pot.guid)}): cook(item, cooker: "${handles.handleFor(pot.guid)}") puts the item in it, and it starts cooking once it holds 4`
+      return 'no fire or cooker nearby; lightFire() first'
+    }
+    // A crock pot takes four ingredients and cooks them together (helper
+    // 0.3.5): each cook() aimed at it adds one, the fourth starts it.
+    if (state.ents.get(cooker)?.flags.includes('stewer')) {
+      if (!modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD)) return 'the crock pot needs a newer Sei helper: restart the world to update it. Cook on a fire for now'
+      return link.send({ kind: 'stew', container: cooker, item: it.prefab }, execOpts(cfg))
+    }
     return link.send({ kind: 'action', name: 'COOK', target: cooker, invobject: it.guid }, execOpts(cfg))
   })
 
@@ -275,7 +324,7 @@ export function createDefaultRegistry({ link, ghostMode = false }) {
     })
   }
 
-  // revive (ghost mode, helper 0.3.5+): only a ghost can use it; the mod
+  // revive (ghost mode, helper 0.3.6+): only a ghost can use it; the mod
   // answers "you are not a ghost" otherwise.
   if (ghostMode) {
     registry.register('revive', z.object({
@@ -297,7 +346,15 @@ export function createDefaultRegistry({ link, ghostMode = false }) {
 
   registry.register('sleep', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {
     const guid = args.target != null ? resolveEntity(args.target) : (state.nearby((e) => e.flags.includes('sleep'))[0]?.guid ?? null)
-    if (guid == null) return 'no tent or bedroll nearby'
+    if (guid == null) {
+      // A straw roll or fur roll she carries is slept in from the bag. Only
+      // with a helper that lets her stay asleep (0.3.5): an older one woke
+      // her the next tick and the roll was used up for nothing.
+      if (!modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD)) return 'no tent or bedroll nearby'
+      const roll = args.target != null ? state.findInventory(args.target) : state.carried().find((i) => i.prefab.startsWith('bedroll'))
+      if (roll?.prefab.startsWith('bedroll')) return link.send({ kind: 'action', name: 'SLEEPIN', invobject: roll.guid }, execOpts(cfg))
+      return 'no tent or bedroll nearby, and none in your inventory'
+    }
     return link.send({ kind: 'action', name: 'SLEEPIN', target: guid }, execOpts(cfg))
   })
 

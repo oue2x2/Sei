@@ -166,6 +166,21 @@ export async function createRuntime(config, hooks) {
       onConnectionLost(info?.reason ? `connection closed: ${info.reason}` : 'connection closed')
     })
 
+    // The mod removed the body while the socket stayed up: the player went
+    // back to the title screen (the mod keeps listening there), or the mod
+    // dropped the body for its own reason. Nothing else tells us: every verb
+    // would answer "not spawned" and the observations stop, so the companion
+    // looked alive in the app and was gone from the game until a re-launch.
+    // Treat it as a lost connection: tear down, then either end the session
+    // (no farm loaded) or spawn again (the farm is still open).
+    client.on('despawned', (f) => {
+      if (_stopped || client !== _client) return
+      const reason = String(f?.reason ?? '').trim() || 'removed by the game'
+      if (reason === 'bot asked') return
+      _client = null
+      try { client.close('body removed') } catch {}
+      onConnectionLost(`the companion left the world: ${reason}`)
+    })
     try {
       await client.connect({ timeoutMs: Math.max(2000, Math.min(budget, 10_000)) })
     } catch (err) {

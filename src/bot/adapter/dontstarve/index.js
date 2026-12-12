@@ -14,7 +14,7 @@ import { classifyConnectError } from './errors.js'
 import { createAlertWatcher, lightMeans, nudgesAllowed } from './observers/alerts.js'
 import { createHabitLog } from './observers/habits.js'
 import { createProgressionLatches, getProgression } from './observers/progression.js'
-import { GHOST_MODE_MIN_MOD, GHOST_REVIVE_MIN_MOD, modVersionAtLeast } from './modVersion.js'
+import { GHOST_MODE_MIN_MOD, GHOST_REVIVE_MIN_MOD, STATIONS_MIN_MOD, modVersionAtLeast } from './modVersion.js'
 import { GHOST_ACTIONS, GHOST_REFUSAL } from './ghost.js'
 import {
   dstBaseline, worldPrimer, capabilityParagraph, actionRules, describeAction,
@@ -39,7 +39,7 @@ export function createDontStarveAdapter({ link, config, respawning }) {
   if (!link) throw new Error('createDontStarveAdapter: link required')
   if (!config) throw new Error('createDontStarveAdapter: config required')
   const dst = config.adapter?.dontstarve ?? {}
-  // 261212 ghost mode: the setting AND a helper that can (0.3.5). The
+  // 261212 ghost mode: the setting AND a helper that can (0.3.6). The
   // adapter is built after the spawn, so the version is known here.
   const ghostMode = dst.death_mode === 'ghost' && modVersionAtLeast(link.modVersion, GHOST_MODE_MIN_MOD)
   const isGhost = () => link.body?.ghost === true
@@ -67,7 +67,7 @@ export function createDontStarveAdapter({ link, config, respawning }) {
     // ─── Action surface ───────────────────────────────────────────────
     listActions: () => registry.list(),
     getActionSchema: (name) => registry.schema(name),
-    getActionDescription: (name) => describeAction(name, hasCaps(), modVersionAtLeast(link.modVersion, GHOST_REVIVE_MIN_MOD)) || registry.description(name),
+    getActionDescription: (name) => describeAction(name, hasCaps(), modVersionAtLeast(link.modVersion, GHOST_REVIVE_MIN_MOD), modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD)) || registry.description(name),
     executeAction: async (name, args, ctx = {}) => {
       // A ghost moves, follows, talks (say is the brain's own tool) and
       // haunts; every other verb gets the reason instead of a command.

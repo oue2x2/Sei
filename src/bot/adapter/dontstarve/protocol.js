@@ -25,7 +25,7 @@ export const EVENT_KINDS = Object.freeze([
   'survival', 'spawned', 'spawnfailed', 'despawned', 'result',
   // mod 0.3.4 (261212): sei/leader.lua
   'caughtup', 'leaderghost',
-  // mod 0.3.5 (261212): ghost mode, sei/ghost.lua
+  // mod 0.3.6 (261212): ghost mode, sei/ghost.lua
   'ghost', 'revived',
 ])
 
@@ -35,7 +35,9 @@ export const COMMAND_KINDS = Object.freeze([
   'attack', 'flee', 'action', 'gather', 'build', 'container', 'lightfire', 'resync',
   // mod 0.3.0
   'give',
-  // mod 0.3.5 (261212): ghost mode
+  // mod 0.3.5
+  'stew',
+  // mod 0.3.6 (261212): ghost mode
   'revive', 'deathmode',
 ])
 
@@ -68,12 +70,19 @@ export function createObservationState() {
       qty: Math.max(1, Math.round(num(raw.q, 1))),
       flags: flags(raw.f),
       spoil: typeof raw.s === 'number' ? raw.s : null,
+      // helper 0.3.5: the game's display name when it differs from the
+      // prefab id ("Telltale Heart" for reviver), so a name the model
+      // knows from the game still finds the item.
+      name: typeof raw.n === 'string' ? raw.n : null,
     }
   }
 
   function normalizeSelf(raw) {
     if (!raw || typeof raw !== 'object') return null
     const inv = Array.isArray(raw.inv) ? raw.inv.map(normalizeItem).filter(Boolean) : []
+    // helper 0.3.5: what is in the backpack she wears, and how many slots
+    // (bag + backpack) are still empty. Older helpers send neither.
+    const pack = Array.isArray(raw.pack) ? raw.pack.map(normalizeItem).filter(Boolean) : []
     const equip = {}
     if (raw.equip && typeof raw.equip === 'object') {
       for (const [slot, it] of Object.entries(raw.equip)) {
@@ -89,20 +98,24 @@ export function createObservationState() {
       temp: num(raw.temp), moist: num(raw.moist),
       freezing: raw.freezing === true, overheating: raw.overheating === true,
       inLight: raw.inlight === true, busy: raw.busy === true, dead: raw.dead === true,
+      asleep: raw.asleep === true,
       target: typeof raw.target === 'number' ? raw.target : null,
       follow: typeof raw.follow === 'number' ? raw.follow : null,
       // helper 0.3.2: distance to the follow target, also past the perception radius.
       followDist: typeof raw.followd === 'number' ? raw.followd : null,
       cmd: typeof raw.cmd === 'string' ? raw.cmd : null,
-      inv, equip,
-      // helper 0.3.5 ghost mode: she is a ghost, the ways back she knows
+      inv, equip, pack,
+      // An empty Lua table arrives as {} rather than [], so presence is the test.
+      hasPack: raw.pack != null,
+      freeSlots: typeof raw.free === 'number' ? raw.free : null,
+      // helper 0.3.6 ghost mode: she is a ghost, the ways back she knows
       // ([{k, d}] best first) and the touch stones she cannot use.
       ghost: raw.ghost === true,
       rez: Array.isArray(raw.rez) ? raw.rez.filter((o) => o && typeof o.k === 'string').slice(0, 6).map((o) => ({ k: o.k, d: typeof o.d === 'number' ? o.d : null })) : [],
       rezSpent: typeof raw.rezspent === 'number' ? raw.rezspent : 0,
       rezCharging: typeof raw.rezcharging === 'number' ? raw.rezcharging : 0,
       reviving: raw.reviving === true,
-      // helper 0.3.5 ghost mode: linked to a Meat Effigy (null = not reported).
+      // helper 0.3.6 ghost mode: linked to a Meat Effigy (null = not reported).
       effigy: typeof raw.effigy === 'boolean' ? raw.effigy : null,
     }
   }
@@ -146,6 +159,10 @@ export function createObservationState() {
           z: self.z + num(raw.z),
           flags: flags(raw.f),
           name: typeof raw.n === 'string' ? raw.n : (prev?.name ?? null),
+          // helper 0.3.5: how many things a crock pot holds, and what a
+          // finished pot, drying rack or bee box gives.
+          holds: typeof raw.c === 'number' ? raw.c : null,
+          product: typeof raw.pr === 'string' ? raw.pr : null,
           qty: typeof raw.q === 'number' ? raw.q : (prev?.qty ?? null),
           hp: typeof raw.h === 'number' ? raw.h : (prev?.hp ?? null),
           // mod 0.3.0. A delta re-sends the whole entity, so an absent field
@@ -191,12 +208,22 @@ export function createObservationState() {
   }
 
   /** Inventory items matching a loose name (prefab equality, then substring). */
+  /** Everything she carries in slots: the bag, then the backpack. */
+  function carried() {
+    return [...(state.self?.inv ?? []), ...(state.self?.pack ?? [])]
+  }
+
   function findInventory(name) {
-    const inv = state.self?.inv ?? []
-    const want = normalizeName(name)
+    const inv = carried()
+    // "my axe", "the torch": the leading word is not part of the item.
+    const want = normalizeName(name).replace(/^(?:my|the|a|an|your|her|his|some)_(?=.)/, '')
     if (!want) return null
+    const bare = want.replace(/_/g, '')
     return inv.find((i) => i.prefab === want)
-      ?? inv.find((i) => i.prefab.includes(want) || want.includes(i.prefab))
+      ?? inv.find((i) => i.prefab.replace(/_/g, '') === bare || (i.name != null && normalizeName(i.name).replace(/_/g, '') === bare))
+      // Loose last: a part of the id ("helmet"), or a longer phrase around it
+      // ("raw meat"). Not for ids as short as "log": "living log" is not a log.
+      ?? inv.find((i) => i.prefab.includes(want) || (i.prefab.length >= 4 && want.includes(i.prefab)))
       ?? null
   }
 
@@ -208,7 +235,7 @@ export function createObservationState() {
     get world() { return state.world },
     get ents() { return state.ents },
     get truncated() { return state.truncated },
-    apply, distTo, nearby, findInventory,
+    apply, distTo, nearby, findInventory, carried,
     reset() {
       state.ents.clear()
       state.self = null
