@@ -92,6 +92,13 @@ export type StartupPhase =
   | 'system_proxy'
   /** One-shot migrations and the other pre-window setup finished. */
   | 'migrations'
+  /**
+   * 261211 (T671): the bot supervisor and the game services are wired and
+   * registerIpcHandlers is about to run. From migrations is that wiring, with
+   * a yield to main's event loop between its steps (bootYield.ts); up to
+   * ipc_ready is the handler registration alone.
+   */
+  | 'services'
   /** Every IPC handler is registered (the renderer's calls are answered from here on). */
   | 'ipc_ready'
   /** Main's auth state is loaded (auth:snapshot answers loaded:true). */

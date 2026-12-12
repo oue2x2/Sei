@@ -35,6 +35,7 @@ import {
   markStartup,
   startupMarkProps,
 } from './startupMarks';
+import { yieldToMainLoop } from './bootYield';
 import { registerIpcHandlers, emitCreditsHardStop } from './ipc';
 import { installCapNotices } from './capNotices';
 import { registerFacepackIpc } from './facepack/facepackIpc';
@@ -1303,6 +1304,11 @@ async function bootstrap(): Promise<void> {
   // target so it can load the overlay-mode bundle.
   initCallOverlay({ preloadPath: preloadPath(), rendererUrlOrPath: rendererTarget() });
 
+  // 261211 (T671): hand main's thread back once the window is made (its
+  // commit and preload fetch go through it); bootYield.ts. The scope read
+  // below already awaits a file read, so nothing new can run in between.
+  await yieldToMainLoop();
+
   // 0a. Per-profile partitioning (260603) — determine the active scope from
   //     the persisted Supabase session BEFORE any per-account store is read or
   //     written. Signed in at boot → the account's UUID profile owns the
@@ -1516,6 +1522,15 @@ async function bootstrap(): Promise<void> {
   // session). Minecraft's is the LAN watcher behind its GameModule.
   for (const mod of listGameModules()) mod.watcher.start({ onUpdate: broadcastWorld });
   watchersRunning = true;
+  // 261211 (T671, launch speed): from here to registerIpcHandlers used to be
+  // one uninterrupted stretch (each `await import()` loads its chunk
+  // synchronously and resolves in microtasks), and a preload request from the
+  // main window waited for all of it. Yield between the steps so it is
+  // answered within one step (bootYield.ts). Every state in between is one
+  // the rest of main tolerates: the watchers' pushes only broadcast, the
+  // supervisor and services are null-safe until set, and the renderer's
+  // calls stay held until ipc_ready.
+  await yieldToMainLoop();
 
   // 261011: the player-end "next time" check's main-only bindings.
   try {
@@ -1703,6 +1718,7 @@ async function bootstrap(): Promise<void> {
   //     and tears down the bot when the auth-event subscription (step 5b)
   //     reports a sign-in / sign-out / account swap. Wired here so it has the
   //     supervisor + window before initAuthState can fire an auth event.
+  await yieldToMainLoop();
   {
     const { initProfileScope } = await import('./profile/profileScope');
     initProfileScope({
@@ -1723,6 +1739,7 @@ async function bootstrap(): Promise<void> {
   // Chess minigame (260710): module-state deps for src/main/chess/chessService.
   // Mutually exclusive with Minecraft (isSummoned gate); state + download
   // progress push straight to the main window.
+  await yieldToMainLoop();
   {
     const { initChessService } = await import('./chess/chessService');
     initChessService({
@@ -1747,6 +1764,7 @@ async function bootstrap(): Promise<void> {
   // Draw! minigame (260727): module-state deps for src/main/draw/drawService.
   // Mutually exclusive with Minecraft (isSummoned gate), same as chess. The
   // snapshot request is a push the renderer answers over draw:snapshot.
+  await yieldToMainLoop();
   {
     const { initDrawService } = await import('./draw/drawService');
     const send = (channel: string, payload: unknown): void => {
@@ -1768,6 +1786,7 @@ async function bootstrap(): Promise<void> {
   // Mutually exclusive with Minecraft, same as chess and Draw!. Everything the
   // renderer captures stays in the renderer; only finished image grids and the
   // harvested clip cross to main.
+  await yieldToMainLoop();
   {
     const { initBackseatService } = await import('./backseat/backseatService');
     // 260803: every push goes to the MAIN window, because there is no other
@@ -1796,6 +1815,7 @@ async function bootstrap(): Promise<void> {
   }
 
   // Minecraft dashboard (260721): push deps for src/main/mcDashboard.
+  await yieldToMainLoop();
   initMcDashboardService({
     pushSnapshot: (s) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1881,6 +1901,10 @@ async function bootstrap(): Promise<void> {
   }
 
   // 5. IPC handlers
+  // 261211 (T671): no yield from the dashboards to here: the seilink steps
+  // above start async work (host restore, desktop lines) whose continuations
+  // have always run after the handlers were registered.
+  markStartup('services');
   registerIpcHandlers({
     supervisor,
     // Voice streaming (260706): the streaming chat turn emits each sentence here
@@ -2072,6 +2096,12 @@ async function bootstrap(): Promise<void> {
     catch (err) { logger.warn(`auth state init failed: ${(err as Error).message}`); }
     markStartup('auth_ready');
   }
+  // 261211 (T671): the steps below load their chunks synchronously too
+  // (posthog-node among them); yield between them so the main window's
+  // preload request and first paint are not held behind them (bootYield.ts).
+  // Not before initAuthState: the renderer polls a not-yet-loaded auth
+  // snapshot every 300 ms, so auth_ready stays right after ipc_ready.
+  await yieldToMainLoop();
 
   // 5b-ii. Product analytics (260707). Init AFTER initAuthState so the backend
   //         kind is settled; the app_opened event is the session-start signal.
@@ -2124,6 +2154,7 @@ async function bootstrap(): Promise<void> {
   //          so updateJwt() has a target. Bind failure is non-fatal —
   //          summons still work, just without an initial JWT seeded in
   //          (Phase 13 will surface its own error if cloud-AI is selected).
+  await yieldToMainLoop();
   try {
     const { initJwtBridge } = await import('./auth/jwtBridge');
     await initJwtBridge(supervisor);
@@ -2144,6 +2175,7 @@ async function bootstrap(): Promise<void> {
   //     Bind failure is non-fatal: the user can still sign in (the session
   //     IPC handlers work), but verification emails will keep redirecting
   //     to whatever Site URL is configured in Supabase.
+  await yieldToMainLoop();
   try {
     const { startLoopbackCallback } = await import('./auth/loopbackCallback');
     loopbackAuthServer = await startLoopbackCallback({
