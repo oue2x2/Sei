@@ -818,7 +818,10 @@ The design and its measurements are committed at
     is gone: a junk blip used to arm it and the next real question was
     answered from a picture 20 s old. Junk and dropped fillers `disarmUserGrid`.
     The note now says the last frame is their screen right now, and older
-    frames (a closed map, a place they left) are gone.
+    frames (a closed map, a place they left) are gone. The note alone did not
+    stop the model describing a closed map from an older cell, so a user tick
+    also carries the newest cell on its own (`gridNow`), sent after the grid
+    under "Their screen right now:".
   - Grid: near-duplicate runs keep their NEWEST frame (`gridPick.ts`, shared
     by worker, replay and tests), so a still screen is no longer shipped as a
     single 6 s old cell and `capturedAt` is honest. Every look's note marks
