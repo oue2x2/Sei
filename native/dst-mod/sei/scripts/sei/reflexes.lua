@@ -21,6 +21,7 @@
 
 local Events = require("sei/events")
 local Survivors = require("sei/survivors")
+local Bag = require("sei/bag")
 local Util = require("sei/util")
 
 local Reflexes = {}
@@ -593,7 +594,7 @@ function Reflexes.GearUp(inst, target)
     local keepTorch = h ~= nil and isLightItem(h) and dark() and not Reflexes.LitByOthers(inst)
     if not keepTorch and Reflexes.CommandHeld(inst, EQUIPSLOTS.HANDS) == nil then
         local best, bestd = nil, damageOf(h, inst, target)
-        for _, it in pairs(i.itemslots) do
+        for _, it in ipairs(Bag.Items(inst)) do
             if it.components.weapon ~= nil and it.components.equippable ~= nil and not it:HasTag("projectile")
                 and not isLightItem(it) and it.components.equippable.equipslot == EQUIPSLOTS.HANDS then
                 local d = damageOf(it, inst, target)
@@ -608,7 +609,7 @@ function Reflexes.GearUp(inst, target)
         -- (warmth, light); only fill an empty slot or upgrade armor.
         if (worn == nil or worn.components.armor ~= nil) and Reflexes.CommandHeld(inst, slot) == nil then
             local best, bestv = nil, armorValue(worn)
-            for _, it in pairs(i.itemslots) do
+            for _, it in ipairs(Bag.Items(inst)) do
                 if it.components.armor ~= nil and it.components.equippable ~= nil and it.components.equippable.equipslot == slot then
                     local v = armorValue(it)
                     if v > bestv then best, bestv = it, v end
@@ -701,7 +702,7 @@ function Reflexes.ChooseFood(inst, starving)
     local prefab = inst.sei and inst.sei.prefab or nil
     local s = Survivors.Get(prefab)
     local best, bestScore = nil, -math.huge
-    for _, it in pairs(i.itemslots) do
+    for _, it in ipairs(Bag.Items(inst)) do
         if it.components.edible ~= nil and eater:CanEat(it) and Survivors.DietAllows(prefab, it) then
             local hunger = stat(it, "GetHunger", inst)
             local health = stat(it, "GetHealth", inst)
@@ -753,7 +754,7 @@ function Reflexes.HealAction(inst)
     local prefab = inst.sei and inst.sei.prefab or nil
     if eater == nil then return nil end
     local best, bestv = nil, 7
-    for _, it in pairs(i.itemslots) do
+    for _, it in ipairs(Bag.Items(inst)) do
         if it.components.edible ~= nil and eater:CanEat(it) and Survivors.DietAllows(prefab, it) then
             local v = stat(it, "GetHealth", inst)
             if v > bestv and stat(it, "GetSanity", inst) >= -10 then best, bestv = it, v end

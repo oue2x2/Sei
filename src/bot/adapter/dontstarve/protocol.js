@@ -70,6 +70,9 @@ export function createObservationState() {
   function normalizeSelf(raw) {
     if (!raw || typeof raw !== 'object') return null
     const inv = Array.isArray(raw.inv) ? raw.inv.map(normalizeItem).filter(Boolean) : []
+    // helper 0.3.5: what is in the backpack she wears, and how many slots
+    // (bag + backpack) are still empty. Older helpers send neither.
+    const pack = Array.isArray(raw.pack) ? raw.pack.map(normalizeItem).filter(Boolean) : []
     const equip = {}
     if (raw.equip && typeof raw.equip === 'object') {
       for (const [slot, it] of Object.entries(raw.equip)) {
@@ -90,7 +93,10 @@ export function createObservationState() {
       // helper 0.3.2: distance to the follow target, also past the perception radius.
       followDist: typeof raw.followd === 'number' ? raw.followd : null,
       cmd: typeof raw.cmd === 'string' ? raw.cmd : null,
-      inv, equip,
+      inv, equip, pack,
+      // An empty Lua table arrives as {} rather than [], so presence is the test.
+      hasPack: raw.pack != null,
+      freeSlots: typeof raw.free === 'number' ? raw.free : null,
     }
   }
 
@@ -178,12 +184,21 @@ export function createObservationState() {
   }
 
   /** Inventory items matching a loose name (prefab equality, then substring). */
+  /** Everything she carries in slots: the bag, then the backpack. */
+  function carried() {
+    return [...(state.self?.inv ?? []), ...(state.self?.pack ?? [])]
+  }
+
   function findInventory(name) {
-    const inv = state.self?.inv ?? []
+    const inv = carried()
     const want = normalizeName(name)
     if (!want) return null
+    const bare = want.replace(/_/g, '')
     return inv.find((i) => i.prefab === want)
-      ?? inv.find((i) => i.prefab.includes(want) || want.includes(i.prefab))
+      ?? inv.find((i) => i.prefab.replace(/_/g, '') === bare || (i.name != null && normalizeName(i.name).replace(/_/g, '') === bare))
+      // Loose last: a part of the id ("helmet"), or a longer phrase around it
+      // ("raw meat"). Not for ids as short as "log": "living log" is not a log.
+      ?? inv.find((i) => i.prefab.includes(want) || (i.prefab.length >= 4 && want.includes(i.prefab)))
       ?? null
   }
 
@@ -195,7 +210,7 @@ export function createObservationState() {
     get world() { return state.world },
     get ents() { return state.ents },
     get truncated() { return state.truncated },
-    apply, distTo, nearby, findInventory,
+    apply, distTo, nearby, findInventory, carried,
     reset() {
       state.ents.clear()
       state.self = null

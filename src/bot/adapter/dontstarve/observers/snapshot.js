@@ -103,8 +103,16 @@ export function createSnapshotComposer({
 
   function invDelta(curr) {
     if (!prevInv) return []
-    const before = new Map(prevInv.map((i) => [i.prefab, i.qty]))
-    const after = new Map(curr.map((i) => [i.prefab, i.qty]))
+    // Summed per kind: two stacks of logs are one number, and the bag and
+    // the backpack count together (an item that only moved between them is
+    // not a change).
+    const total = (list) => {
+      const m = new Map()
+      for (const i of list) m.set(i.prefab, (m.get(i.prefab) ?? 0) + i.qty)
+      return m
+    }
+    const before = total(prevInv)
+    const after = total(curr)
     const out = []
     for (const [p, q] of after) {
       const b = before.get(p) ?? 0
@@ -134,8 +142,14 @@ export function createSnapshotComposer({
       if (self.moist > 35) warn.push(`wet ${Math.round(self.moist)}%`)
       lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | health ${pct(self.hp, self.hpMax)} hunger ${pct(self.hunger, self.hungerMax)} sanity ${pct(self.sanity, self.sanityMax)} | body temp ${fmt1(self.temp)} | light: ${self.inLight ? 'yes' : 'no'}${warn.length ? ` | ${warn.join(', ')}` : ''}`)
       const inv = self.inv.slice(0, INV_CAP).map(itemLine)
-      lines.push(`inventory (${self.inv.length}): ${inv.length ? inv.join(', ') : 'empty'}`)
-      const changes = invDelta(self.inv)
+      // helper 0.3.5: no empty slot left in the bag or the backpack. Picking
+      // up more then fails, so the line says it where the model reads it.
+      const full = self.freeSlots === 0 ? ', FULL: no empty slot, so new kinds of items will not fit until you drop, store, eat or use something' : ''
+      lines.push(`inventory (${self.inv.length}${full}): ${inv.length ? inv.join(', ') : 'empty'}`)
+      const pack = self.pack ?? []
+      if (self.hasPack) lines.push(`backpack (${pack.length}): ${pack.length ? pack.slice(0, INV_CAP).map(itemLine).join(', ') : 'empty'}`)
+      const carried = [...self.inv, ...pack]
+      const changes = invDelta(carried)
       if (changes.length) lines.push(`*** INVENTORY JUST CHANGED ***: ${changes.join(', ')}`)
       const eq = Object.entries(self.equip).map(([slot, it]) => `${slot}=${it.prefab}`)
       lines.push(`equipped: ${eq.length ? eq.join(' ') : 'nothing'}`)
@@ -187,7 +201,7 @@ export function createSnapshotComposer({
       if (Array.isArray(opts.companions) && opts.companions.length) lines.push(`companions here: ${opts.companions.join(', ')}`)
 
       prevHp = self.hp
-      prevInv = self.inv.map((i) => ({ prefab: i.prefab, qty: i.qty }))
+      prevInv = carried.map((i) => ({ prefab: i.prefab, qty: i.qty }))
       return lines.join('\n')
     },
     reset() {

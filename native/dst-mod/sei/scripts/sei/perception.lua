@@ -14,6 +14,7 @@
 local Net = require("sei/net")
 local Util = require("sei/util")
 local Survivors = require("sei/survivors")
+local Bag = require("sei/bag")
 
 local Perception = {}
 
@@ -192,9 +193,18 @@ local function selfBlock(inst)
     }
     local inv = inst.components.inventory
     if inv ~= nil then
-        for _, item in pairs(inv.itemslots) do
+        for _, item in ipairs(Bag.Slots(inst)) do
             s.inv[#s.inv + 1] = encodeItem(inst, item)
         end
+        -- 0.3.5: the worn backpack's contents (absent without one), and the
+        -- empty slots left in bag and backpack together.
+        if Bag.Pack(inst) ~= nil then
+            s.pack = {}
+            for _, item in ipairs(Bag.PackItems(inst)) do
+                s.pack[#s.pack + 1] = encodeItem(inst, item)
+            end
+        end
+        s.free = Bag.Free(inst)
         for slot, item in pairs(inv.equipslots) do
             s.equip[tostring(slot)] = encodeItem(inst, item)
         end

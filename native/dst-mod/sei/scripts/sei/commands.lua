@@ -24,6 +24,7 @@ local Survivors = require("sei/survivors")
 local Reflexes = require("sei/reflexes")
 
 local Commands = {}
+local Bag = require("sei/bag")
 
 local POLL_RETRY_S = 1
 local CMD_TIMEOUT_S = 90
@@ -121,10 +122,36 @@ local function nearestWith(inst, radius, pred, canttags)
     return best
 end
 
+--- How many she carries in slots. Inventory:Has also counts the cursor
+--- item, where a full bag parks what it cannot hold until it drops: gather
+--- reported "gathered 3 twigs" with none in the bag (deep sweep 261212).
 local function countOf(inst, prefab)
-    if inst.components.inventory == nil then return 0 end
-    local _, n = inst.components.inventory:Has(prefab, 1)
-    return n or 0
+    return Bag.Count(inst, prefab)
+end
+
+local FULL_TEXT = "your inventory is full: drop, store, eat or use something first"
+
+--- What taking `target` puts in the bag (the item itself, a plant's
+--- product, a finished dish), or nil when unknown.
+local function yieldOf(target)
+    if target == nil then return nil end
+    if target.components.inventoryitem ~= nil then return target.prefab end
+    if target.components.pickable ~= nil then return target.components.pickable.product end
+    if target.components.stewer ~= nil then return target.components.stewer.product end
+    if target.components.dryer ~= nil then return target.components.dryer.product end
+    if target.components.harvestable ~= nil then return target.components.harvestable.product end
+    return nil
+end
+
+--- A tool for `act` lying near her feet (a wet tool slips out of the hand in
+--- the rain, and "cannot chop without an axe" with the axe on the ground a
+--- step away read as nonsense).
+local function looseTool(inst, act)
+    return nearestWith(inst, 10, function(v)
+        return v.components.tool ~= nil and v.components.tool:CanDoAction(act)
+            and v.components.inventoryitem ~= nil and v.components.inventoryitem.canbepickedup
+            and v.components.inventoryitem:GetGrandOwner() == nil and v.components.equippable ~= nil
+    end)
 end
 
 local function unreachable(inst, ent)
@@ -189,6 +216,11 @@ local function actionFor(inst, cmd)
             return nil
         end
     end
+    local takes = (name == "PICK" or name == "PICKUP" or name == "HARVEST") and yieldOf(target) or nil
+    if takes ~= nil and not cmd.state.started and not Bag.RoomFor(inst, takes) then
+        Commands.Finish(inst, cmd, false, "no room for " .. takes .. ": " .. FULL_TEXT)
+        return nil
+    end
     local pos = cmd.pos ~= nil and Vector3(cmd.pos.x or 0, 0, cmd.pos.z or 0) or nil
     if WORK_ACTIONS[name] and cmd.state.started and not keepWorking(name, target) then
         Commands.Finish(inst, cmd, true, string.lower(name) .. " done: " .. (target and target.prefab or "target"))
@@ -220,7 +252,14 @@ local function actionFor(inst, cmd)
             end
             return
         end
-        Commands.Finish(inst, cmd, true, string.lower(name) .. " done" .. (target and (": " .. target.prefab) or ""))
+        local label = target and target.prefab or nil
+        -- What did not fit went to the cursor: put it down and say so.
+        local spilled = Bag.Settle(inst)
+        if spilled ~= nil then
+            Commands.Finish(inst, cmd, false, string.lower(name) .. " done, but " .. spilled .. " did not fit and is on the ground: " .. FULL_TEXT)
+            return
+        end
+        Commands.Finish(inst, cmd, true, string.lower(name) .. " done" .. (label and (": " .. label) or ""))
     end)
     return b
 end
@@ -259,6 +298,15 @@ local function gatherNext(inst, cmd)
     end
     if (st.blockedTotal or 0) >= MAX_BLOCKED then
         Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " " .. cmd.prefab .. "; could not reach the rest" .. blockedText(st))
+        return nil
+    end
+    -- A full bag takes nothing more: the game would park each pickup on the
+    -- cursor and drop it at the next one, so the gather walked in circles
+    -- and reported items it did not hold.
+    local spilled = Bag.Settle(inst)
+    if spilled ~= nil or not Bag.RoomFor(inst, cmd.prefab) then
+        have = countOf(inst, cmd.prefab) - st.start
+        Commands.Finish(inst, cmd, have > 0, "gathered " .. math.max(have, 0) .. " " .. cmd.prefab .. "; " .. FULL_TEXT)
         return nil
     end
     -- Loose items on the ground first, then pickable plants, then work targets
@@ -369,6 +417,11 @@ local function buildNext(inst, cmd)
                 builder:UnlockRecipe(recipe.name)
             end)
         end
+        local spilled = Bag.Settle(inst)
+        if spilled ~= nil then
+            Commands.Finish(inst, cmd, true, "built " .. cmd.recipe .. ", but your inventory is full so it is on the ground at your feet")
+            return
+        end
         Commands.Finish(inst, cmd, true, "built " .. cmd.recipe)
     end)
     b:AddFailAction(function() Commands.Finish(inst, cmd, false, "could not build " .. cmd.recipe .. (cmd.state.failreason and (": " .. cmd.state.failreason) or "")) end)
@@ -386,6 +439,7 @@ local function containerNext(inst, cmd)
     local inv, cont = inst.components.inventory, box.components.container
     local moved = 0
     local want = cmd.count or 1
+    local refused, full = false, false
     if cmd.op == "store" then
         for _ = 1, want do
             local item = inv:FindItem(function(i) return i.prefab == cmd.item end)
@@ -394,21 +448,49 @@ local function containerNext(inst, cmd)
             if one == nil then break end
             if not cont:GiveItem(one) then
                 inv:GiveItem(one)
+                refused = true
                 break
             end
             moved = moved + 1
         end
-        Commands.Finish(inst, cmd, moved > 0, moved > 0 and ("stored " .. moved .. " " .. cmd.item) or ("nothing to store (no " .. cmd.item .. " in inventory or the container is full)"))
+        Bag.Settle(inst)
+        local short = ""
+        if moved < want and refused then
+            short = cont:IsFull() and "; the " .. box.prefab .. " is full" or "; the " .. box.prefab .. " does not take " .. cmd.item
+        elseif moved < want and moved > 0 then
+            short = "; that was all the " .. cmd.item .. " you had"
+        end
+        if moved > 0 then
+            Commands.Finish(inst, cmd, true, "stored " .. moved .. " " .. cmd.item .. short)
+        elseif refused then
+            Commands.Finish(inst, cmd, false, "stored nothing" .. short)
+        else
+            Commands.Finish(inst, cmd, false, "no " .. cmd.item .. " in your inventory to store")
+        end
     else
         for _ = 1, want do
             local item = cont:FindItem(function(i) return i.prefab == cmd.item end)
             if item == nil then break end
             local one = item.components.stackable ~= nil and item.components.stackable:StackSize() > 1 and item.components.stackable:Get(1) or cont:RemoveItem(item)
             if one == nil then break end
+            -- No room: the game would drop it at her feet and the result
+            -- said "took 1" (deep sweep 261212). Put it back instead.
+            if inv:CanAcceptCount(one, 1) < 1 then
+                cont:GiveItem(one)
+                full = true
+                break
+            end
             inv:GiveItem(one)
             moved = moved + 1
         end
-        Commands.Finish(inst, cmd, moved > 0, moved > 0 and ("took " .. moved .. " " .. cmd.item) or ("no " .. cmd.item .. " in that container"))
+        Bag.Settle(inst)
+        if full then
+            Commands.Finish(inst, cmd, moved > 0, (moved > 0 and ("took " .. moved .. " " .. cmd.item) or ("took nothing, the " .. cmd.item .. " is still in there")) .. "; " .. FULL_TEXT)
+        elseif moved > 0 then
+            Commands.Finish(inst, cmd, true, "took " .. moved .. " " .. cmd.item .. (moved < want and "; that was all of it in there" or ""))
+        else
+            Commands.Finish(inst, cmd, false, "no " .. cmd.item .. " in that container")
+        end
     end
     return nil
 end
@@ -730,6 +812,8 @@ function Commands.Tick(inst)
     local sei = inst.sei
     if sei == nil then return end
     if sei.flee ~= nil and GetTime() > sei.flee then sei.flee = nil end
+    -- Nothing may sit on the cursor of a body with no hands on a mouse.
+    Bag.Settle(inst)
     local cmd = sei.cmd
     if cmd == nil then return end
     if cmd.kind == "goto" then
