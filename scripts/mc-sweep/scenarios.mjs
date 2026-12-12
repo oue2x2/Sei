@@ -648,8 +648,15 @@ export const SCENARIOS = [
       let t = await ctx.order('give me 3 bread', { name: 'give', input: { item: 'bread', count: 3, player: 'Alex' } })
       let r = await ctx.actionResult('give', t, 30_000)
       // A tossed item can be picked up after 2 s (40 ticks).
-      await ctx.sleep(4500)
-      const pb = ctx.player.bot.inventory.items().filter((i) => i.name === 'bread').reduce((n, i) => n + i.count, 0)
+      const breadHeld = () => ctx.player.bot.inventory.items().filter((i) => i.name === 'bread').reduce((n, i) => n + i.count, 0)
+      await ctx.waitFor(() => breadHeld() >= 3, 10_000, 500)
+      const pb = breadHeld()
+      if (pb < 3) {
+        // Where did it land? (a toss that overshoots the player's pickup reach)
+        const me = ctx.player.pos
+        const drop = Object.values(ctx.player.bot.entities).find((e) => e.name === 'item' && e.position && me && e.position.distanceTo(me) < 12)
+        ctx.note(`bread on the ground: ${drop ? `${drop.position.distanceTo(me).toFixed(1)} blocks from the player` : 'none seen'}`)
+      }
       ctx.check('give: the player got 3 bread', pb === 3, `${r?.slice(0, 100)}; player has ${pb}`)
       t = await ctx.order('wear your armor', { name: 'equip', input: { item: 'iron_chestplate' } })
       r = await ctx.actionResult('equip', t, 20_000)
@@ -657,9 +664,14 @@ export const SCENARIOS = [
       const r2 = await ctx.actionResult('equip', t, 20_000)
       await ctx.sleep(1000)
       const eq = await ctx.srv.query(`data get entity ${ctx.COMP} equipment`, /has the following entity data: (.*)$/, 4000).catch(() => null)
+      // 1.21.5+ keeps worn items in `equipment`; older servers keep them in
+      // Inventory slots 100-103 (armor) and -106 (off hand).
+      const inv = eq ? null : await ctx.srv.query(`data get entity ${ctx.COMP} Inventory`, /has the following entity data: (.*)$/, 4000).catch(() => null)
       const eqText = eq?.[1] ?? ''
-      ctx.check('armor on', /iron_chestplate/.test(eqText), `${r?.slice(0, 80)}`)
-      ctx.check('shield in the off hand', /offhand[^}]*shield/.test(eqText), `${r2?.slice(0, 80)}`)
+      const invText = inv?.[1] ?? ''
+      const slotHas = (slot, item) => new RegExp(`\\{[^{}]*Slot: ${slot}b[^{}]*id: "minecraft:${item}"|\\{[^{}]*id: "minecraft:${item}"[^{}]*Slot: ${slot}b`).test(invText)
+      ctx.check('armor on', /iron_chestplate/.test(eqText) || slotHas(102, 'iron_chestplate'), `${r?.slice(0, 80)}`)
+      ctx.check('shield in the off hand', /offhand[^}]*shield/.test(eqText) || slotHas(-106, 'shield'), `${r2?.slice(0, 80)}`)
       // The chest session closes when her turn ends, so open + transfer go in one turn.
       t = await ctx.order('put the logs in the chest', [{ name: 'openContainer', input: { x: 5, y: Y, z: 2 } }, { name: 'depositItem', input: { item: 'oak_log', count: 20 } }])
       r = await ctx.actionResult('depositItem', t, 20_000)
