@@ -139,6 +139,10 @@ export function createObservationState() {
           z: self.z + num(raw.z),
           flags: flags(raw.f),
           name: typeof raw.n === 'string' ? raw.n : (prev?.name ?? null),
+          // helper 0.3.5: how many things a crock pot holds, and what a
+          // finished pot, drying rack or bee box gives.
+          holds: typeof raw.c === 'number' ? raw.c : null,
+          product: typeof raw.pr === 'string' ? raw.pr : null,
           qty: typeof raw.q === 'number' ? raw.q : (prev?.qty ?? null),
           hp: typeof raw.h === 'number' ? raw.h : (prev?.hp ?? null),
           // mod 0.3.0. A delta re-sends the whole entity, so an absent field

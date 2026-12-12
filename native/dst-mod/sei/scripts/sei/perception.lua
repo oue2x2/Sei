@@ -80,7 +80,13 @@ local function flagsOf(inst, v)
         local ok, can = pcall(function() return inst.components.eater:CanEat(v) end)
         if ok and can and Survivors.DietAllows(inst.sei and inst.sei.prefab or nil, v) then f[#f + 1] = "eat" end
     end
-    if v.components.stewer ~= nil and v.components.stewer:IsDone() then f[#f + 1] = "harvest" end
+    -- Something ready to collect with HARVEST: a finished crock pot, a drying
+    -- rack with jerky, a bee box with honey.
+    local ready = (v.components.stewer ~= nil and v.components.stewer:IsDone())
+        or (v.components.dryer ~= nil and v.components.dryer:IsDone())
+        or (v.components.harvestable ~= nil and v.components.harvestable:CanBeHarvested())
+    if ready and not v:HasTag("readyforharvest") then f[#f + 1] = "harvest" end
+    if v.components.stewer ~= nil and v.components.stewer:IsCooking() then f[#f + 1] = "cooking" end
     return f
 end
 
@@ -129,8 +135,23 @@ local function encodeEntity(inst, v, sx, sz)
         e.h = Util.Round1(v.components.health:GetPercent())
     end
     if v.components.burnable ~= nil and v.components.burnable:IsBurning() then e.f[#e.f + 1] = "burning" end
-    -- mod 0.3.0: who a creature is fighting, and what a player is up to.
     local extra = ""
+    -- 0.3.5: how many ingredients a crock pot holds, and what a finished
+    -- pot, drying rack or bee box gives.
+    local stewer = v.components.stewer
+    if stewer ~= nil then
+        if stewer:IsDone() then
+            e.pr = stewer.product
+        elseif not stewer:IsCooking() and v.components.container ~= nil then
+            e.c = v.components.container:NumItems()
+        end
+    elseif v.components.dryer ~= nil and v.components.dryer:IsDone() then
+        e.pr = v.components.dryer.product
+    elseif v.components.harvestable ~= nil and v.components.harvestable:CanBeHarvested() then
+        e.pr = v.components.harvestable.product
+    end
+    if e.pr ~= nil or e.c ~= nil then extra = extra .. "s" .. tostring(e.pr) .. tostring(e.c) end
+    -- mod 0.3.0: who a creature is fighting, and what a player is up to.
     local c = v.components.combat
     if c ~= nil and c.target ~= nil and c.target:IsValid() and not v:HasTag("player") then
         e.t = c.target.GUID

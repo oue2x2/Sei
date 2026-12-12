@@ -259,6 +259,10 @@ local function actionFor(inst, cmd)
             Commands.Finish(inst, cmd, false, string.lower(name) .. " done, but " .. spilled .. " did not fit and is on the ground: " .. FULL_TEXT)
             return
         end
+        if name == "HARVEST" and takes ~= nil then
+            Commands.Finish(inst, cmd, true, "collected " .. takes .. " from the " .. (label or "station"))
+            return
+        end
         Commands.Finish(inst, cmd, true, string.lower(name) .. " done" .. (label and (": " .. label) or ""))
     end)
     return b
@@ -513,6 +517,57 @@ local function lightFireNext(inst, cmd)
     return buildNext(inst, cmd)
 end
 
+--- Cook in a crock pot (0.3.5): each command adds one ingredient from the
+--- bag, and the pot starts once it holds four. The app's cook() sends this
+--- when its cooker is a pot; ACTIONS.COOK on a pot needs it full already.
+local function stewNext(inst, cmd)
+    local pot = Util.Ent(cmd.container)
+    local stewer = pot ~= nil and pot.components.stewer or nil
+    local cont = pot ~= nil and pot.components.container or nil
+    if stewer == nil or cont == nil or pot:HasTag("burnt") then
+        Commands.Finish(inst, cmd, false, "no usable crock pot there")
+        return nil
+    end
+    if stewer:IsDone() then
+        Commands.Finish(inst, cmd, false, "the " .. pot.prefab .. " holds a finished " .. tostring(stewer.product) .. ": pick it to collect the dish first")
+        return nil
+    end
+    if stewer:IsCooking() then
+        Commands.Finish(inst, cmd, false, "the " .. pot.prefab .. " is already cooking, ready in about " .. math.ceil(stewer:GetTimeToCook()) .. " seconds")
+        return nil
+    end
+    local walk, arrived = walkTo(inst, cmd, pot, 2.5, "the " .. pot.prefab)
+    if not arrived then return walk end
+    local inv = inst.components.inventory
+    local slots = cont.numslots or 4
+    local added = false
+    if cmd.item ~= nil and not cont:IsFull() then
+        local item = inv:FindItem(function(i) return i.prefab == cmd.item end)
+        if item == nil then
+            Commands.Finish(inst, cmd, false, "no " .. cmd.item .. " in your inventory")
+            return nil
+        end
+        local one = item.components.stackable ~= nil and item.components.stackable:StackSize() > 1 and item.components.stackable:Get(1) or inv:RemoveItem(item)
+        if one == nil or not cont:GiveItem(one) then
+            if one ~= nil then inv:GiveItem(one) end
+            Bag.Settle(inst)
+            Commands.Finish(inst, cmd, false, "the " .. pot.prefab .. " does not take " .. cmd.item .. ": it cooks food ingredients only (meat, vegetables, fruit, eggs, honey, twigs as filler)")
+            return nil
+        end
+        added = true
+    end
+    local n = cont:NumItems()
+    local put = added and ("put " .. cmd.item .. " in the " .. pot.prefab) or ("the " .. pot.prefab .. " was already full")
+    if stewer:CanCook() then
+        stewer:StartCooking(inst)
+        Commands.Finish(inst, cmd, true, put .. ". It holds " .. slots .. " and is cooking now: ready in about "
+            .. math.ceil(stewer:GetTimeToCook()) .. " seconds, then pick it to collect the dish")
+    else
+        Commands.Finish(inst, cmd, true, put .. " (" .. n .. " of " .. slots .. "). It starts cooking once it holds " .. slots)
+    end
+    return nil
+end
+
 --- Hand items to a player (mod 0.3.0). Walks over, then moves the items
 --- straight into their inventory: ACTIONS.GIVETOPLAYER needs the giver's
 --- inventory to be opened by the receiver, which an ownerless body never is.
@@ -618,8 +673,8 @@ end
 function Commands.NextAction(inst)
     local cmd = inst.sei and inst.sei.cmd or nil
     if cmd == nil then return nil end
-    if inst.sg ~= nil and inst.sg:HasStateTag("busy") and cmd.kind ~= "container" then return nil end
-    if cmd.state.deadline ~= nil and cmd.kind ~= "gather" and cmd.kind ~= "container" and cmd.kind ~= "give" and GetTime() > cmd.state.deadline then
+    if inst.sg ~= nil and inst.sg:HasStateTag("busy") and cmd.kind ~= "container" and cmd.kind ~= "stew" then return nil end
+    if cmd.state.deadline ~= nil and cmd.kind ~= "gather" and cmd.kind ~= "container" and cmd.kind ~= "stew" and cmd.kind ~= "give" and GetTime() > cmd.state.deadline then
         Commands.Finish(inst, cmd, false, "timeout: " .. cmd.kind .. " took too long")
         return nil
     end
@@ -630,6 +685,7 @@ function Commands.NextAction(inst)
         elseif cmd.kind == "build" then action = buildNext(inst, cmd)
         elseif cmd.kind == "container" then action = containerNext(inst, cmd)
         elseif cmd.kind == "lightfire" then action = lightFireNext(inst, cmd)
+        elseif cmd.kind == "stew" then action = stewNext(inst, cmd)
         elseif cmd.kind == "give" then action = giveNext(inst, cmd)
         end
     end, function(msg)
@@ -644,7 +700,7 @@ end
 --- which the brain runs with dedicated nodes)?
 function Commands.IsActionSlot(cmd)
     return cmd ~= nil and (cmd.kind == "action" or cmd.kind == "gather" or cmd.kind == "build" or cmd.kind == "container"
-        or cmd.kind == "lightfire" or cmd.kind == "give")
+        or cmd.kind == "lightfire" or cmd.kind == "give" or cmd.kind == "stew")
 end
 
 -- ── dispatch ────────────────────────────────────────────────────────────────

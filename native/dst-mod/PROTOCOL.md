@@ -181,6 +181,7 @@ Command kinds (`sei/commands.lua` dispatch):
 | `build` | `recipe`, `pos?` | slotted (learn at a prototyper if needed) | `built campfire` / `missing ingredients for ...` |
 | `container` | `op` (store/take), `container`, `item`, `count` | slotted | `stored 2 log` |
 | `lightfire` | `recipe?` | slotted (ADDFUEL, else build campfire) | `fed the campfire with log` |
+| `stew` (0.3.5) | `container` (crock pot), `item` (prefab) | slotted (walks over, adds one, starts the pot at 4) | `put meat in the cookpot (1 of 4). It starts cooking once it holds 4` / `... is cooking now: ready in about 40 seconds, then pick it to collect the dish` / `the cookpot does not take log: ...` |
 | `give` (0.3.0) | `item` (prefab), `count?`, `guid` or `userid` (player) | slotted (walks over, then gives) | `gave 2 berries to Steve` / `no berries in inventory` |
 | `resync` | | immediate | `ok` |
 | `despawn` | | immediate; body removed | `despawning`, then `despawned` event |

@@ -8,6 +8,7 @@
 import { z } from 'zod'
 import { createRegistry } from '../../registry.js'
 import { normalizeName } from './protocol.js'
+import { STATIONS_MIN_MOD, modVersionAtLeast } from './modVersion.js'
 
 /** Loose item names -> DST prefab ids. */
 const ITEM_ALIASES = {
@@ -193,7 +194,25 @@ export function createDefaultRegistry({ link }) {
   }
   work('chop', 'CHOP', 'chop', 'tree')
   work('mine', 'MINE', 'mine', 'boulder')
-  work('pick', 'PICK', 'pick', 'plant')
+  // pick also collects what is ready on a station: a finished crock pot, a
+  // drying rack, a bee box (the snapshot lists them as "ready").
+  registry.register('pick', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {
+    const spec = args.target ?? 'plant'
+    let guid = resolveEntity(spec, 'pick')
+    let action = 'PICK'
+    if (guid == null && args.target != null) {
+      guid = resolveEntity(spec, 'harvest')
+      if (guid != null) action = 'HARVEST'
+    }
+    if (guid == null && args.target == null) guid = state.nearby((e) => e.flags.includes('pick'))[0]?.guid ?? null
+    if (guid == null) {
+      const there = args.target != null ? resolveEntity(spec) : null
+      const e = there != null ? state.ents.get(there) : null
+      if (e?.flags.includes('stewer')) return `the ${e.prefab} has nothing ready to collect yet`
+      return notFound(spec, 'plant')
+    }
+    return link.send({ kind: 'action', name: action, target: guid }, execOpts(cfg))
+  })
   work('pickup', 'PICKUP', 'pickup', 'item on the ground')
 
   registry.register('craft', z.object({ recipe: z.string().min(1) }), async (args, _bot, cfg) =>
@@ -239,7 +258,18 @@ export function createDefaultRegistry({ link }) {
     const it = resolveInventory(args.item)
     if (!it) return `no "${args.item}" in your inventory`
     const cooker = args.cooker != null ? resolveEntity(args.cooker) : (state.nearby((e) => e.flags.includes('cooker') || e.flags.includes('fire'))[0]?.guid ?? null)
-    if (cooker == null) return 'no fire or cooker nearby; lightFire() first'
+    if (cooker == null) {
+      if (args.cooker != null) return notFound(args.cooker, 'fire or crock pot')
+      const pot = state.nearby((e) => e.flags.includes('stewer'))[0]
+      if (pot) return `no fire nearby. There is a crock pot (${handles.handleFor(pot.guid)}): cook(item, cooker: "${handles.handleFor(pot.guid)}") puts the item in it, and it starts cooking once it holds 4`
+      return 'no fire or cooker nearby; lightFire() first'
+    }
+    // A crock pot takes four ingredients and cooks them together (helper
+    // 0.3.5): each cook() aimed at it adds one, the fourth starts it.
+    if (state.ents.get(cooker)?.flags.includes('stewer')) {
+      if (!modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD)) return 'the crock pot needs a newer Sei helper: restart the world to update it. Cook on a fire for now'
+      return link.send({ kind: 'stew', container: cooker, item: it.prefab }, execOpts(cfg))
+    }
     return link.send({ kind: 'action', name: 'COOK', target: cooker, invobject: it.guid }, execOpts(cfg))
   })
 

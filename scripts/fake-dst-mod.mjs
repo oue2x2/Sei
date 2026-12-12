@@ -212,6 +212,7 @@ function defaultResult(c, mod) {
     case 'flee': return { ok: true, text: 'running from danger' }
     case 'lightfire': return { ok: true, text: 'fed the campfire with log' }
     case 'container': return { ok: true, text: `${c.op === 'store' ? 'stored' : 'took'} ${c.count ?? 1} ${c.item}` }
+    case 'stew': return { ok: true, text: `put ${c.item} in the cookpot (1 of 4). It starts cooking once it holds 4` }
     case 'resync': return { ok: true, text: 'ok' }
     default: return { ok: false, text: `unknown command ${c.kind}` }
   }

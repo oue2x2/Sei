@@ -22,10 +22,11 @@ const BUCKETS = [
   { key: 'fires', label: 'fires', test: (e) => e.flags.includes('fire') || e.flags.includes('burning') },
   { key: 'chop', label: 'choppable', test: (e) => e.flags.includes('chop') },
   { key: 'mine', label: 'mineable', test: (e) => e.flags.includes('mine') },
-  { key: 'pick', label: 'pickable', test: (e) => e.flags.includes('pick') || e.flags.includes('harvest') },
+  { key: 'pick', label: 'pickable', test: (e) => e.flags.includes('pick') || (e.flags.includes('harvest') && !e.flags.includes('stewer')) },
   { key: 'pickup', label: 'on the ground', test: (e) => e.flags.includes('pickup') },
   { key: 'food', label: 'food (eatable)', test: (e) => e.flags.includes('eat') && !e.flags.includes('pickup') },
-  { key: 'containers', label: 'chests', test: (e) => e.flags.includes('container') || e.flags.includes('chest') },
+  // A crock pot is a container too, but it reads as a station (it cooks).
+  { key: 'containers', label: 'chests', test: (e) => (e.flags.includes('container') || e.flags.includes('chest')) && !e.flags.includes('stewer') },
   { key: 'stations', label: 'stations', test: (e) => e.flags.includes('prototyper') || e.flags.includes('stewer') || e.flags.includes('cooker') || e.flags.includes('sleep') },
   { key: 'creatures', label: 'creatures', test: (e) => e.flags.includes('combat') && !e.flags.includes('player') },
   { key: 'structures', label: 'structures', test: (e) => e.flags.includes('structure') || e.flags.includes('wall') },
@@ -83,6 +84,10 @@ export function createSnapshotComposer({
     if (e.qty && e.qty > 1) parts.push(`x${e.qty}`)
     if (withHp && e.hp != null) parts.push(`${Math.round(e.hp * 100)}% hp`)
     if (e.flags.includes('burning')) parts.push('burning')
+    // helper 0.3.5: a crock pot's state, and anything ready to collect.
+    if (e.flags.includes('harvest') && !e.flags.includes('pick')) parts.push(e.product ? `ready: ${e.product}, pick it to collect` : 'ready, pick it to collect')
+    else if (e.flags.includes('cooking')) parts.push('cooking')
+    else if (e.flags.includes('stewer') && e.holds != null) parts.push(`holds ${e.holds} of 4`)
     // mod 0.3.0: who a creature is after, and what a player is up to.
     if (e.target != null && !e.flags.includes('player')) {
       const selfGuid = getSelfGuid()
