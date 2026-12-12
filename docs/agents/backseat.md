@@ -831,11 +831,11 @@ The design and its measurements are committed at
     boss entrance; misses a full-edge low-health vignette. Real footage
     (three 170 s clips): 0.7-1.8 fires/min, about half of them burned-in
     subtitles. `probe-hud.ts` measures both.
-  - Event looks (`eventLooks.ts`): gain waits `GAIN_LOOK_DELAY_MS` 1.2 s so
+  - Event looks (`eventLooks.ts`): gain waits `GAIN_LOOK_DELAY_MS` 2.5 s so
     the banner after the bang is in frame; a HUD fire takes over a waiting
     gain look; triggers within 3 s of an event look are dropped.
   - Event ticks (gain, hud, fast switch) skip the quiet backoff in main and
-    are capped at `EVENT_LINES_MAX` 2 per 60 s instead (`eventGate.ts`).
+    are capped at `EVENT_LINES_MAX` 3 per 60 s instead (`eventGate.ts`).
     Idle looks and ordinary switches keep the backoff.
   - A hard cut after 10 s of calm (colour delta >= 0.45 and >= 2.5x its bar)
     gets a 1.5 s dwell instead of 6 s (`switchDwellFor`, `fastSwitch` on the

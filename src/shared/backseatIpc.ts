@@ -459,11 +459,15 @@ export const QUIET_MAX_EXTRA_MS = 60_000;
  * EVENT_WINDOW_MS so a busy fight cannot turn into a running commentary.
  * Idle looks and ordinary switches keep the backoff.
  */
-export const EVENT_LINES_MAX = 2;
+export const EVENT_LINES_MAX = 3;
 export const EVENT_WINDOW_MS = 60_000;
-/** 261213: how long after a loudness spike the gain look is taken. The bang
- *  is the shot; the banner saying what it did lands about a second later. */
-export const GAIN_LOOK_DELAY_MS = 1_200;
+/** 261213: how long after a loudness spike the gain look is taken. The gain
+ *  arm fires on the FIRST loud moment (the first shot of a burst), and the
+ *  banner saying what the burst did lands later: 1.4 s later in the QA
+ *  shooter, where a 1.2 s delay still looked too early and the HUD fire that
+ *  followed was coalesced away. A HUD fire inside the delay takes the look at
+ *  once, so the wait only costs time when nothing visible happened. */
+export const GAIN_LOOK_DELAY_MS = 2_500;
 /** 261213: an event trigger this soon after an event look is the same event. */
 export const EVENT_COALESCE_MS = 3_000;
 
