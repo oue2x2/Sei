@@ -221,6 +221,32 @@ async function walkIntoPortal(bot, portalPos, signal) {
   return (await waitDimensionChange(bot, from, PORTAL_WAIT_MS, signal)) ? 'moved' : 'not_moved'
 }
 
+/**
+ * A long catch-up walk in legs. One walk that ends short (a path that kept
+ * failing at a chunk edge that had not loaded yet, a leg timeout) used to end
+ * the catch-up for good: on the sweep she stopped 128 blocks from a player who
+ * had respawned at spawn. Another leg goes while the last one gained ground
+ * (or once after the first), up to WALK_LEGS.
+ */
+export const WALK_LEGS = 5
+export const WALK_LEG_MIN_GAIN = 4
+export async function walkLegs(bot, target, signal, pauseMs = 1500) {
+  const dist = () => {
+    const p = bot.entity?.position
+    return p ? Math.hypot(p.x - target.x, p.z - target.z) : Infinity
+  }
+  let r = 'skipped'
+  for (let leg = 0; leg < WALK_LEGS && !signal.aborted; leg++) {
+    const before = dist()
+    r = await goTo(bot, target.x, target.y, target.z, 3, LAST_SEEN_WALK_MS, signal, { xz: true })
+    if (signal.aborted) return 'aborted'
+    if (dist() <= 4) return r
+    if (leg > 0 && before - dist() < WALK_LEG_MIN_GAIN) return r
+    await sleepMs(pauseMs, signal)
+  }
+  return r
+}
+
 /** /tp to the followed player (worlds that let her use commands). */
 async function teleportTo(bot, username, signal) {
   const from = bot.entity?.position?.clone?.()
@@ -277,13 +303,8 @@ function lostTick(bot, me, yielding) {
       }
       return r
     }
-    if (step === 'walk_last_seen' && lost.pos) {
-      return goTo(bot, lost.pos.x, lost.pos.y, lost.pos.z, 3, LAST_SEEN_WALK_MS, ctl.signal, { xz: true })
-    }
-    if (step === 'walk_spawn' && bot.spawnPoint) {
-      const sp = bot.spawnPoint
-      return goTo(bot, sp.x, sp.y, sp.z, 3, LAST_SEEN_WALK_MS, ctl.signal, { xz: true })
-    }
+    if (step === 'walk_last_seen' && lost.pos) return walkLegs(bot, lost.pos, ctl.signal)
+    if (step === 'walk_spawn' && bot.spawnPoint) return walkLegs(bot, bot.spawnPoint, ctl.signal)
     if (step === 'teleport') return teleportTo(bot, username, ctl.signal)
     return 'skipped'
   }
