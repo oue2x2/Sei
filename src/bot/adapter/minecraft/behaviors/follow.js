@@ -207,16 +207,25 @@ async function walkIntoPortal(bot, portalPos, signal) {
   if ((bot.game?.dimension ?? null) !== from) return 'moved'
   const center = new Vec3(portalPos.x + 0.5, portalPos.y + 0.5, portalPos.z + 0.5)
   if (!bot.entity?.position || bot.entity.position.distanceTo(center) > 3.5) return 'cant_reach'
-  // Step in: face the portal cell and walk until the feet are in it.
+  // Step in: face the portal cell and walk until the feet are in it. An
+  // abort (a pause, a fight) lets go of the key at once, not at the next
+  // loop turn: a held key keeps walking her for as long as it is held.
   try { bot.pathfinder?.setGoal?.(null) } catch {}
-  const stepEnd = Date.now() + 3000
-  while (Date.now() < stepEnd && !signal.aborted) {
-    if (feetInPortal(bot)) break
-    try { await bot.lookAt(center, true) } catch {}
-    bot.setControlState('forward', true)
-    await sleepMs(150, signal)
+  const release = () => { try { bot.setControlState('forward', false) } catch {} }
+  signal.addEventListener?.('abort', release, { once: true })
+  try {
+    const stepEnd = Date.now() + 3000
+    while (Date.now() < stepEnd && !signal.aborted) {
+      if (feetInPortal(bot)) break
+      try { await bot.lookAt(center, true) } catch {}
+      if (signal.aborted) break
+      bot.setControlState('forward', true)
+      await sleepMs(150, signal)
+    }
+  } finally {
+    release()
+    signal.removeEventListener?.('abort', release)
   }
-  bot.setControlState('forward', false)
   if (signal.aborted) return 'aborted'
   return (await waitDimensionChange(bot, from, PORTAL_WAIT_MS, signal)) ? 'moved' : 'not_moved'
 }
