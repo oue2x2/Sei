@@ -143,7 +143,10 @@ export function createSnapshotComposer({
       const warn = []
       if (self.freezing) warn.push('FREEZING')
       if (self.overheating) warn.push('OVERHEATING')
-      if (!self.inLight && (world.phase === 'night' || world.phase === 'dusk')) warn.push('IN THE DARK')
+      // helper 0.3.5: asleep in a tent or bedroll. The dark does not reach
+      // her there, and any action gets her up, so say both.
+      if (self.asleep) warn.push('ASLEEP in bed (safe from the dark; any action wakes you, so rest until day unless something matters)')
+      else if (!self.inLight && (world.phase === 'night' || world.phase === 'dusk')) warn.push('IN THE DARK')
       if (self.moist > 35) warn.push(`wet ${Math.round(self.moist)}%`)
       lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | health ${pct(self.hp, self.hpMax)} hunger ${pct(self.hunger, self.hungerMax)} sanity ${pct(self.sanity, self.sanityMax)} | body temp ${fmt1(self.temp)} | light: ${self.inLight ? 'yes' : 'no'}${warn.length ? ` | ${warn.join(', ')}` : ''}`)
       const inv = self.inv.slice(0, INV_CAP).map(itemLine)

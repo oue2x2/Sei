@@ -221,6 +221,13 @@ local function actionFor(inst, cmd)
         Commands.Finish(inst, cmd, false, "no room for " .. takes .. ": " .. FULL_TEXT)
         return nil
     end
+    if name == "SLEEPIN" and not cmd.state.started then
+        local why = Reflexes.CannotSleep(inst, target or invobject)
+        if why ~= nil then
+            Commands.Finish(inst, cmd, false, why)
+            return nil
+        end
+    end
     local pos = cmd.pos ~= nil and Vector3(cmd.pos.x or 0, 0, cmd.pos.z or 0) or nil
     if WORK_ACTIONS[name] and cmd.state.started and not keepWorking(name, target) then
         Commands.Finish(inst, cmd, true, string.lower(name) .. " done: " .. (target and target.prefab or "target"))
@@ -253,6 +260,10 @@ local function actionFor(inst, cmd)
             return
         end
         local label = target and target.prefab or nil
+        if name == "SLEEPIN" then
+            Commands.Finish(inst, cmd, true, "asleep in the " .. (label or (invobject and invobject.prefab) or "bed") .. ". You wake at daybreak, when hurt or starving, or when you do anything else")
+            return
+        end
         -- What did not fit went to the cursor: put it down and say so.
         local spilled = Bag.Settle(inst)
         if spilled ~= nil then
@@ -714,6 +725,8 @@ end
 
 local function slot(inst, cmd)
     cancelCurrent(inst, "replaced by " .. tostring(cmd.kind))
+    -- An order gets her out of bed first (0.3.5: the tree lets her sleep).
+    Reflexes.WakeUp(inst)
     cmd.state = {}
     cmd.startedAt = GetTime()
     cmd.state.deadline = GetTime() + (cmd.timeoutS or CMD_TIMEOUT_S)
@@ -813,7 +826,10 @@ local function dispatch(inst, cmd)
         cancelCurrent(inst, "fleeing")
         inst.sei.flee = GetTime() + (cmd.seconds or 6)
         result(cmd.id, true, "running from danger")
-    elseif kind == "action" or kind == "gather" or kind == "build" or kind == "container" or kind == "lightfire" or kind == "give" then
+    elseif kind == "action" and cmd.name == "SLEEPIN" and Reflexes.Asleep(inst) then
+        result(cmd.id, true, "already asleep")
+    elseif kind == "action" or kind == "gather" or kind == "build" or kind == "container" or kind == "lightfire" or kind == "give"
+        or kind == "stew" then
         slot(inst, cmd)
     elseif kind == "resync" then
         require("sei/perception").RequestFull()
@@ -900,7 +916,9 @@ function Commands.Tick(inst)
             return
         end
         local x, _, z = inst.Transform:GetWorldPosition()
-        if cmd.state.lastX ~= nil and math.abs(cmd.state.lastX - x) < 0.05 and math.abs(cmd.state.lastZ - z) < 0.05 then
+        if inst.sg ~= nil and inst.sg:HasStateTag("waking") then
+            cmd.state.still = 0
+        elseif cmd.state.lastX ~= nil and math.abs(cmd.state.lastX - x) < 0.05 and math.abs(cmd.state.lastZ - z) < 0.05 then
             cmd.state.still = (cmd.state.still or 0) + 1
             if cmd.state.still > 8 then
                 inst.components.locomotor:Stop()

@@ -151,7 +151,7 @@ describe('DST registry', () => {
     expect(await reg.execute('store', { container: 'chest', item: 'logs', count: 2 }, null, {})).toBe('ok:container')
     expect(sent.at(-1)).toMatchObject({ kind: 'container', op: 'store', container: 1010, item: 'log', count: 2 })
     expect(await reg.execute('take', { container: '#99', item: 'log' }, null, {})).toMatch(/no chest matching/)
-    expect(await reg.execute('sleep', {}, null, {})).toBe('no tent or bedroll nearby')
+    expect(await reg.execute('sleep', {}, null, {})).toBe('no tent or bedroll nearby, and none in your inventory')
     expect(await reg.execute('drop', { item: 'twigs' }, null, {})).toBe('ok:drop')
     expect(await reg.execute('unfollow', {}, null, {})).toBe('ok:unfollow')
     expect(link.body.followLabel).toBeNull()

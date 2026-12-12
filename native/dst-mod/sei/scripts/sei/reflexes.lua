@@ -723,6 +723,44 @@ function Reflexes.ChooseFood(inst, starving)
     return best
 end
 
+-- ── sleeping ────────────────────────────────────────────────────────────────
+
+--- Why she cannot sleep in `bed` right now, as the result text the LLM
+--- reads; nil when she can. The game refuses inside the stategraph and only
+--- says why in a speech line no one hears from this body, and it leaves
+--- "never sleeps" (Wickerbottom) to the client's action picker, which this
+--- body does not have (0.3.5).
+function Reflexes.CannotSleep(inst, bed)
+    if inst:HasTag("insomniac") then return "this survivor never sleeps: a tent or bedroll does nothing for her" end
+    if bed == nil then return nil end
+    local name = bed.prefab or "bed"
+    if bed:HasTag("hassleeper") then return "someone is already sleeping in the " .. name end
+    if bed.components.burnable ~= nil and bed.components.burnable:IsBurning() then return "the " .. name .. " is on fire" end
+    local siesta = bed:HasTag("siestahut")
+    if siesta ~= (TheWorld.state.isday and true or false) then
+        if siesta then return "the " .. name .. " is for daytime naps only; at night use a tent or a bedroll" end
+        return "it is day: a " .. name .. " only works at dusk or night"
+    end
+    local ok, danger = pcall(function() return inst.IsNearDanger ~= nil and inst:IsNearDanger() end)
+    if ok and danger then return "cannot sleep with danger this close: deal with it or move away first" end
+    local hunger = inst.components.hunger
+    if hunger ~= nil and hunger.current < TUNING.CALORIES_MED then return "too hungry to sleep: eat first" end
+    return nil
+end
+
+--- Is she asleep in a tent or bedroll?
+function Reflexes.Asleep(inst)
+    return inst.sleepingbag ~= nil
+end
+
+--- Get her out of the tent or bedroll (a command she has to act on).
+function Reflexes.WakeUp(inst)
+    local bag = inst.sleepingbag
+    if bag ~= nil and bag.components.sleepingbag ~= nil then
+        pcall(function() bag.components.sleepingbag:DoWakeUp() end)
+    end
+end
+
 -- ── healing ─────────────────────────────────────────────────────────────────
 
 --- Should the body patch itself up now? Hurt, and nothing hostile close.

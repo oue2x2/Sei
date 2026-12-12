@@ -212,6 +212,8 @@ local function selfBlock(inst)
         inlight = inst.LightWatcher ~= nil and inst.LightWatcher:IsInLight() or false,
         busy = inst.sg ~= nil and inst.sg:HasStateTag("busy") or false,
         dead = h ~= nil and h:IsDead() or false,
+        -- 0.3.5: in a tent or bedroll (any action gets her up).
+        asleep = inst.sleepingbag ~= nil and true or nil,
         target = inst.components.combat ~= nil and inst.components.combat.target ~= nil and inst.components.combat.target.GUID or nil,
         follow = inst.sei ~= nil and inst.sei.follow ~= nil and inst.sei.follow:IsValid() and inst.sei.follow.GUID or nil,
         -- 0.3.2: how far the follow target is, also once it is out of the

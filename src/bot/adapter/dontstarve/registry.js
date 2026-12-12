@@ -322,7 +322,12 @@ export function createDefaultRegistry({ link }) {
 
   registry.register('sleep', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {
     const guid = args.target != null ? resolveEntity(args.target) : (state.nearby((e) => e.flags.includes('sleep'))[0]?.guid ?? null)
-    if (guid == null) return 'no tent or bedroll nearby'
+    if (guid == null) {
+      // A straw roll or fur roll she carries is slept in from the bag.
+      const roll = args.target != null ? state.findInventory(args.target) : state.carried().find((i) => i.prefab.startsWith('bedroll'))
+      if (roll?.prefab.startsWith('bedroll')) return link.send({ kind: 'action', name: 'SLEEPIN', invobject: roll.guid }, execOpts(cfg))
+      return 'no tent or bedroll nearby, and none in your inventory'
+    }
     return link.send({ kind: 'action', name: 'SLEEPIN', target: guid }, execOpts(cfg))
   })
 

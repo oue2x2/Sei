@@ -92,6 +92,7 @@ export function createObservationState() {
       temp: num(raw.temp), moist: num(raw.moist),
       freezing: raw.freezing === true, overheating: raw.overheating === true,
       inLight: raw.inlight === true, busy: raw.busy === true, dead: raw.dead === true,
+      asleep: raw.asleep === true,
       target: typeof raw.target === 'number' ? raw.target : null,
       follow: typeof raw.follow === 'number' ? raw.follow : null,
       // helper 0.3.2: distance to the follow target, also past the perception radius.
