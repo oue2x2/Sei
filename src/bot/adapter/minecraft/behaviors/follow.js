@@ -342,9 +342,16 @@ export function setFollowTarget(t) {
   _lastPos = null
   _lastProgressAt = Date.now()
   cancelClimb()
-  cancelCatchup()
-  _lost = null
   _climbFailedAt = 0
+  // 261212 review: the same player again (they walked into a portal and
+  // said "follow me", the model called follow(them)) keeps what she knows
+  // about how they left and the catch-up already on its way. Rebuilding it
+  // as 'unknown' lost the portal and left her with no way to follow.
+  const samePlayer = t?.kind === 'player' && _target?.kind === 'player' && _target.username === t.username
+  if (!samePlayer) {
+    cancelCatchup()
+    _lost = null
+  }
   if (t == null) { _target = null; return }
   if (t.kind === 'player' && typeof t.username === 'string') {
     _target = { kind: 'player', username: t.username }
