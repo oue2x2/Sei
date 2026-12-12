@@ -274,11 +274,12 @@ function lostTick(bot, me, yielding) {
   if (!_lost) _lost = { kind: 'unknown', at: Date.now(), pos: null, dim: bot.game?.dimension ?? null, tried: {}, doing: 'wait' }
   if (_catchup) { if (yielding) cancelCatchup(); return }
   if (yielding) return
+  const sp = bot.spawnPoint
   const step = nextStep(_lost, {
     dim: bot.game?.dimension ?? null,
     now: Date.now(),
     canTeleport: bot._seiCanTeleport === true,
-    hasSpawn: !!bot.spawnPoint,
+    spawnDist: sp && me?.position ? Math.hypot(me.position.x - sp.x, me.position.z - sp.z) : null,
   })
   _lost.doing = step
   if (step === 'wait') return

@@ -18,8 +18,12 @@
 //     change (a nether portal needs about 4 s of standing in it);
 //   - out of range (fast travel): she walks to where they were last seen,
 //     which brings them back into view if they stopped nearby;
-//   - died: she walks to the world spawn (where a player without a bed
-//     comes back);
+//   - died: with /tp allowed she teleports to them (they may have come back
+//     at a bed she cannot know about); otherwise, in the overworld only and
+//     when the world spawn is within SPAWN_WALK_MAX, she walks there (where a
+//     player without a bed comes back). Spawn coordinates mean nothing in the
+//     nether or the End, and a walk of a thousand blocks to a spot they may
+//     not even be at is worse than asking;
 //   - anything else, or when the walk did not find them: when the world lets
 //     her use commands (an "Allow Cheats" LAN world, an op), she teleports to
 //     them with /tp, which also crosses dimensions. Otherwise she stays put
@@ -46,6 +50,11 @@ export const PORTAL_WAIT_MS = 9000
 /** Walk budgets. */
 export const PORTAL_WALK_MS = 45_000
 export const LAST_SEEN_WALK_MS = 60_000
+/** Past this (blocks, flat) the walk to the world spawn is not tried. */
+export const SPAWN_WALK_MAX = 256
+
+/** 'overworld' or 'minecraft:overworld' (mineflayer has used both). */
+export const isOverworld = (dim) => dim == null || /(^|:)overworld$/.test(String(dim))
 
 const finite = (p) => p != null && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
 
@@ -102,16 +111,20 @@ export function classifyLoss({ goneAt, selfAt, portal, diedRecently }) {
  * @param {string|null} o.dim        her dimension now
  * @param {number} o.now
  * @param {boolean} o.canTeleport    the world lets her run /tp
- * @param {boolean} o.hasSpawn       a world spawn point is known
+ * @param {number|null} [o.spawnDist] her flat distance to the world spawn, null when unknown
  * @returns {'portal'|'walk_last_seen'|'walk_spawn'|'teleport'|'wait'|'no_way'}
  */
-export function nextStep(lost, { dim, now, canTeleport, hasSpawn }) {
+export function nextStep(lost, { dim, now, canTeleport, spawnDist = null }) {
   if (!lost) return 'wait'
   const sameDim = lost.dim == null || dim == null || lost.dim === dim
   const tried = lost.tried ?? {}
   if (lost.kind === 'portal' && sameDim && !tried.portal) return 'portal'
   if (lost.kind === 'out_of_range' && sameDim && !tried.walk_last_seen && lost.pos) return 'walk_last_seen'
-  if (lost.kind === 'died' && sameDim && hasSpawn && !tried.walk_spawn) return 'walk_spawn'
+  // A death: /tp finds them wherever they came back (bed or spawn), so it
+  // goes first when allowed. Else the walk to the world spawn, only in the
+  // overworld and only when it is a walk, not a trek.
+  if (lost.kind === 'died' && !canTeleport && sameDim && isOverworld(dim) && Number.isFinite(spawnDist) &&
+      spawnDist <= SPAWN_WALK_MAX && !tried.walk_spawn) return 'walk_spawn'
   // A fresh vanish waits a moment: a respawn or a short hop often brings
   // them back into view on its own.
   if (now - lost.at < TP_GRACE_MS) return 'wait'
@@ -163,10 +176,13 @@ export function lostOwnerText(info) {
   const doing = {
     portal: 'you are walking into that portal after them',
     walk_last_seen: 'you are walking to where you last saw them',
-    walk_spawn: 'you are walking to the world spawn, where they most likely came back',
+    walk_spawn: 'you are walking to the world spawn, where they came back unless they slept in a bed',
     teleport: 'you are teleporting to them',
     wait: 'you are waiting a moment for them to come back into view',
     no_way: 'you have no way to follow them from here (this world does not let you teleport): ask where they are or to come back for you',
   }[info.doing] ?? 'you are waiting for them to come back into view'
+  if (info.doing === 'no_way' && info.kind === 'died') {
+    return `out of view for ${info.sinceSec}s${where}: ${how}. Follow mode is on, but you cannot tell where they came back (their bed, or a world spawn too far or in another dimension) and this world does not let you teleport: ask where they are or to come back for you.`
+  }
   return `out of view for ${info.sinceSec}s${where}: ${how}. Follow mode is on: ${doing}.`
 }

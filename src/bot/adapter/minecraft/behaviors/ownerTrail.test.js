@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest'
 import { Vec3 } from 'vec3'
 import {
   portalAt, classifyLoss, nextStep, treeHasTeleport, lostOwnerText,
-  OUT_OF_RANGE_DIST, TP_GRACE_MS, TP_RETRY_MS,
+  OUT_OF_RANGE_DIST, TP_GRACE_MS, TP_RETRY_MS, SPAWN_WALK_MAX,
 } from './ownerTrail.js'
 
 const botWith = (blocks) => ({
@@ -51,7 +51,7 @@ describe('classifyLoss', () => {
 
 describe('nextStep', () => {
   const base = { at: 1000, pos: { x: 50, y: 64, z: 0 }, dim: 'overworld', tried: {} }
-  const o = (over = {}) => ({ dim: 'overworld', now: 1000, canTeleport: false, hasSpawn: true, ...over })
+  const o = (over = {}) => ({ dim: 'overworld', now: 1000, canTeleport: false, spawnDist: 100, ...over })
   it('through the same portal, once', () => {
     expect(nextStep({ ...base, kind: 'portal' }, o())).toBe('portal')
     expect(nextStep({ ...base, kind: 'portal', tried: { portal: 1 } }, o({ now: 1000 + TP_GRACE_MS }))).toBe('no_way')
@@ -62,7 +62,21 @@ describe('nextStep', () => {
   it('walks to where they were last seen, then to spawn after a death', () => {
     expect(nextStep({ ...base, kind: 'out_of_range' }, o())).toBe('walk_last_seen')
     expect(nextStep({ ...base, kind: 'died' }, o())).toBe('walk_spawn')
-    expect(nextStep({ ...base, kind: 'died' }, o({ hasSpawn: false }))).toBe('wait')
+    expect(nextStep({ ...base, kind: 'died' }, o({ spawnDist: null }))).toBe('wait')
+  })
+  it('a death in the nether never walks to the overworld spawn coordinates', () => {
+    const d = { ...base, kind: 'died', dim: 'the_nether' }
+    expect(nextStep(d, o({ dim: 'the_nether' }))).toBe('wait')
+    expect(nextStep(d, o({ dim: 'the_nether', now: 1000 + TP_GRACE_MS }))).toBe('no_way')
+    expect(nextStep(d, o({ dim: 'the_nether', canTeleport: true, now: 1000 + TP_GRACE_MS }))).toBe('teleport')
+    expect(nextStep({ ...d, dim: 'minecraft:overworld' }, o({ dim: 'minecraft:overworld' }))).toBe('walk_spawn')
+  })
+  it('a death far from spawn: no trek, ask instead', () => {
+    expect(nextStep({ ...base, kind: 'died' }, o({ spawnDist: SPAWN_WALK_MAX + 1, now: 1000 + TP_GRACE_MS }))).toBe('no_way')
+  })
+  it('a death with /tp allowed teleports (they may be at a bed) instead of walking', () => {
+    expect(nextStep({ ...base, kind: 'died' }, o({ canTeleport: true }))).toBe('wait')
+    expect(nextStep({ ...base, kind: 'died' }, o({ canTeleport: true, now: 1000 + TP_GRACE_MS }))).toBe('teleport')
   })
   it('a vanish waits the grace, then teleports when allowed, else no way', () => {
     const v = { ...base, kind: 'vanished' }
@@ -101,6 +115,10 @@ describe('lostOwnerText', () => {
   })
   it('no way: tells her to ask', () => {
     expect(lostOwnerText({ kind: 'vanished', sinceSec: 9, pos: null, doing: 'no_way' })).toMatch(/no way to follow.*ask where they are/)
+  })
+  it('a death with no way: says she cannot tell where they came back', () => {
+    const t = lostOwnerText({ kind: 'died', sinceSec: 7, pos: null, doing: 'no_way' })
+    expect(t).toMatch(/cannot tell where they came back \(their bed, or a world spawn too far or in another dimension\).*ask where they are/)
   })
   it('null when nothing is lost', () => {
     expect(lostOwnerText(null)).toBeNull()
