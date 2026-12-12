@@ -170,8 +170,19 @@ local function encodeEntity(inst, v, sx, sz)
     return e, x, z, extra
 end
 
+--- The game's name for an item when it reads unlike its prefab id
+--- ("Telltale Heart" for reviver, "Thermal Stone" for heatrock), so a name
+--- the model knows from the game finds the item (0.3.5).
+local function displayName(item)
+    local name = STRINGS.NAMES[string.upper(item.prefab or "")]
+    if type(name) ~= "string" then return nil end
+    local bare = string.gsub(string.lower(name), "[^%w]", "")
+    if bare == string.gsub(item.prefab, "[^%w]", "") then return nil end
+    return name
+end
+
 local function encodeItem(inst, item)
-    local it = { g = item.GUID, p = item.prefab, f = {} }
+    local it = { g = item.GUID, p = item.prefab, f = {}, n = displayName(item) }
     if item.components.stackable ~= nil then it.q = item.components.stackable:StackSize() end
     if item:HasTag("_equippable") then it.f[#it.f + 1] = "equip" end
     if item.components.edible ~= nil and inst.components.eater ~= nil then

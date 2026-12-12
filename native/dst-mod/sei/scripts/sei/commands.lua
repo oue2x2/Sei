@@ -355,6 +355,13 @@ local function buildNext(inst, cmd)
     end
     local recipe = GetValidRecipe and GetValidRecipe(cmd.recipe) or nil
     if recipe == nil then
+        -- The name the game shows ("thermal stone", "healing salve",
+        -- "telltale heart") rather than the recipe id (0.3.5).
+        local id = Util.RecipeByName(cmd.recipe)
+        recipe = id ~= nil and GetValidRecipe(id) or nil
+        if recipe ~= nil then cmd.recipe = id end
+    end
+    if recipe == nil then
         Commands.Finish(inst, cmd, false, "no such recipe: " .. tostring(cmd.recipe))
         return nil
     end

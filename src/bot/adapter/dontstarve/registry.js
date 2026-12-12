@@ -48,6 +48,15 @@ export function recipeId(name) {
   return RECIPE_ALIASES[n] ?? n
 }
 
+/**
+ * What the player calls a thing -> the ids to look for among nearby
+ * entities: the item alias, the recipe alias ("crock pot" is a cookpot,
+ * "science machine" a researchlab) and the name as typed.
+ */
+export function entityNames(name) {
+  return [...new Set([itemPrefab(name), recipeId(name), normalizeName(name)])].filter(Boolean)
+}
+
 export function gatherSource(prefab) {
   return GATHER_SOURCE[prefab] ?? null
 }
@@ -71,16 +80,23 @@ export function createDefaultRegistry({ link }) {
       const guid = handles.guidFor(s)
       return guid != null && state.ents.has(guid) ? guid : null
     }
-    const raw = normalizeName(s)
-    const wants = [...new Set([itemPrefab(s), raw])].filter(Boolean)
-    const cands = state.nearby((e) => {
+    const wants = entityNames(s)
+    // "ice box" / "ice_box" / "icebox", and the game's own display name
+    // (helper 0.3.5 sends it for stations: "Crock Pot" for cookpot).
+    const bare = normalizeName(s).replace(/_/g, '')
+    const match = (e, loose) => {
       if (requireFlag && !e.flags.includes(requireFlag)) return false
       const p = e.prefab.toLowerCase()
       const n = (e.name ?? '').toLowerCase()
       if (n === s.toLowerCase()) return true
-      return wants.some((w) => p === w || n === w || p.startsWith(w) || (w.length >= 4 && p.includes(w)))
-    })
-    return cands[0]?.guid ?? null
+      if (!loose) return wants.some((w) => p === w || n === w) || p.replace(/_/g, '') === bare || normalizeName(n).replace(/_/g, '') === bare
+      return wants.some((w) => p.startsWith(w) || (w.length >= 4 && p.includes(w)))
+    }
+    // An exact name beats a partial one, however far: "rabbit" is the
+    // rabbit, not the nearer rabbithole.
+    const exact = state.nearby((e) => match(e, false))
+    if (exact.length) return exact[0].guid
+    return state.nearby((e) => match(e, true))[0]?.guid ?? null
   }
 
   function resolveInventory(name) {

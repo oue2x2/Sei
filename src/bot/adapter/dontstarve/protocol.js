@@ -64,6 +64,10 @@ export function createObservationState() {
       qty: Math.max(1, Math.round(num(raw.q, 1))),
       flags: flags(raw.f),
       spoil: typeof raw.s === 'number' ? raw.s : null,
+      // helper 0.3.5: the game's display name when it differs from the
+      // prefab id ("Telltale Heart" for reviver), so a name the model
+      // knows from the game still finds the item.
+      name: typeof raw.n === 'string' ? raw.n : null,
     }
   }
 
