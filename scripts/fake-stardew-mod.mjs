@@ -290,6 +290,9 @@ export function createFakeMod(opts = {}) {
         if (body) { body.closed = true; state.bodies.delete(body.name); body = null }
       },
       pushEvent(frame) { send(frame) },
+      /** The mod removes the body itself (title screen); the socket stays open. */
+      despawn(reason) { removeBody(reason) },
+      get spawned() { return !!body },
       destroy() { try { socket.destroy() } catch {} },
     }
     return sessionRef
@@ -341,6 +344,23 @@ export function createFakeMod(opts = {}) {
     sessions,
     /** Kill every open socket (simulates the game crashing). */
     dropClients() { for (const s of [...sessions]) s.destroy() },
+    /**
+     * The player goes back to the title screen: every body is removed with
+     * `despawned {reason}`, the save unloads and a `save` frame says so, and
+     * the sockets stay open (ModEntry.OnReturnedToTitle).
+     */
+    returnToTitle() {
+      for (const s of sessions) s.despawn('returned to title')
+      state.saveLoaded = false
+      for (const s of sessions) s.pushEvent({ t: 'save', ...save() })
+    },
+    /** The player loads a farm again from the title screen. */
+    loadSave() {
+      state.saveLoaded = true
+      for (const s of sessions) s.pushEvent({ t: 'save', ...save() })
+    },
+    /** The mod removes every body while the farm stays loaded. */
+    despawnAll(reason = 'removed by the game') { for (const s of sessions) s.despawn(reason) },
     /** Push an event frame to every open session. */
     broadcast(frame) { for (const s of sessions) s.pushEvent(frame) },
     async close() {

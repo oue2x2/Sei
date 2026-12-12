@@ -237,6 +237,37 @@ describe('stardew runtime against the fake mod', () => {
     await handle.stop()
   })
 
+  it('the player returning to the title screen ends the session (the socket stays open, the body is gone)', async () => {
+    mod = createFakeMod({ obsHz: 0 })
+    const port = await mod.ready
+    const { hooks, brain } = hooksWith()
+    const handle = await createRuntime(configFor(port), hooks)
+    expect(hooks.onConnected).toHaveBeenCalledTimes(1)
+    mod.returnToTitle()
+    await until(() => hooks.onError.mock.calls.length >= 1, 4000)
+    expect(brain.stop).toHaveBeenCalled()
+    expect(hooks.onBrainLost).toHaveBeenCalledTimes(1)
+    expect(hooks.onError.mock.calls[0][0].error).toBe('GAME_WORLD_NOT_OPEN')
+    expect(hooks.onError.mock.calls[0][0].endReason).toBe('world_closed')
+    expect(hooks.onError.mock.calls[0][0].message).toMatch(/returned to title/)
+    expect(hooks.onDisconnected).toHaveBeenLastCalledWith(expect.objectContaining({ willRetry: false }))
+    expect(handle.adapter).toBeNull()
+  })
+
+  it('a body the mod removed while the farm is still open is spawned again', async () => {
+    mod = createFakeMod({ obsHz: 0 })
+    const port = await mod.ready
+    const { hooks } = hooksWith()
+    const handle = await createRuntime(configFor(port), hooks)
+    mod.despawnAll('removed by the game')
+    await until(() => hooks.onBrainReady.mock.calls.length >= 2, 4000)
+    expect(hooks.onError).not.toHaveBeenCalled()
+    expect(hooks.onConnected).toHaveBeenCalledTimes(1)
+    expect(mod.state.frames.filter((f) => f.t === 'spawn')).toHaveLength(2)
+    expect([...mod.sessions].some((s) => s.spawned)).toBe(true)
+    await handle.stop()
+  })
+
   it('a drop with the mod gone is terminal GAME_WORLD_NOT_OPEN', async () => {
     mod = createFakeMod({ obsHz: 0 })
     const port = await mod.ready
