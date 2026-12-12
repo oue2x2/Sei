@@ -128,3 +128,63 @@ describe('DST snapshot composer', () => {
     expect(c3.next({})).not.toContain('out of sight')
   })
 })
+
+describe('DST snapshot: backpack, full bag, stations (helper 0.3.5)', () => {
+  function compose(mutate) {
+    const st = createObservationState()
+    const mod = createFakeMod({ botPort: 1, token: 'x' })
+    const frame = mod.frame(true)
+    mutate(frame)
+    st.apply(frame)
+    const composer = createSnapshotComposer({ state: st, handles: createHandleRegistry(), dst: { prefab: 'wilson' } })
+    return { st, composer, mod }
+  }
+
+  it('lists the backpack and says when no slot is left', () => {
+    const { composer } = compose((f) => {
+      f.self.pack = [{ g: 9001, p: 'meat', q: 2, f: ['eat'] }]
+      f.self.free = 0
+    })
+    const text = composer.next({})
+    expect(text).toMatch(/inventory \(4, FULL: no empty slot/)
+    expect(text).toContain('backpack (1): meat x2')
+  })
+
+  it('says nothing about a backpack or a full bag for an older helper', () => {
+    const { composer } = compose(() => {})
+    const text = composer.next({})
+    expect(text).toContain('inventory (4): axe')
+    expect(text).not.toContain('backpack')
+    expect(text).not.toContain('FULL')
+  })
+
+  it('sums stacks of one kind in the change line, across bag and backpack', () => {
+    const { st, composer, mod } = compose((f) => {
+      f.self.inv = [{ g: 1, p: 'log', q: 40, f: [] }, { g: 2, p: 'log', q: 3, f: [] }]
+      f.self.pack = []
+    })
+    composer.next({})
+    const next = mod.frame(true)
+    next.self.inv = [{ g: 1, p: 'log', q: 40, f: [] }, { g: 2, p: 'log', q: 5, f: [] }]
+    next.self.pack = [{ g: 3, p: 'flint', q: 1, f: [] }]
+    st.apply(next)
+    const text = composer.next({})
+    expect(text).toMatch(/\+2 log/)
+    expect(text).toMatch(/\+1 flint/)
+    expect(text).not.toMatch(/-\d+ log/)
+  })
+
+  it('shows a crock pot as a station with its state', () => {
+    const { composer } = compose((f) => {
+      f.ents.push({ g: 7001, p: 'cookpot', x: 2, z: 0, f: ['stewer', 'container', 'structure'], c: 3 })
+      f.ents.push({ g: 7002, p: 'cookpot', x: 3, z: 0, f: ['stewer', 'container', 'structure', 'harvest'], pr: 'meatballs' })
+      f.ents.push({ g: 7003, p: 'cookpot', x: 4, z: 0, f: ['stewer', 'container', 'structure', 'cooking'] })
+    })
+    const text = composer.next({})
+    const stations = text.split('\n').find((l) => l.includes('stations:'))
+    expect(stations).toMatch(/cookpot #\d+ \([\d.]+m, holds 3 of 4\)/)
+    expect(stations).toMatch(/cookpot #\d+ \([\d.]+m, ready: meatballs, pick it to collect\)/)
+    expect(stations).toMatch(/cookpot #\d+ \([\d.]+m, cooking\)/)
+    expect(text.split('\n').find((l) => l.includes('chests:')) ?? '').not.toContain('cookpot')
+  })
+})

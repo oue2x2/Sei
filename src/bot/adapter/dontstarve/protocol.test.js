@@ -40,3 +40,22 @@ describe('observation state', () => {
     expect(CMD_HOLD_MS).toBe(400)
   })
 })
+
+describe('findInventory (helper 0.3.5 names)', () => {
+  const frame = (inv, pack) => ({ seq: 1, full: true, self: { x: 0, z: 0, inv, pack, equip: {} }, ents: [], world: { day: 1, phase: 'day' } })
+
+  it('looks in the backpack after the bag, and matches the name the game shows', () => {
+    const st = createObservationState()
+    st.apply(frame([{ g: 1, p: 'log', q: 3, f: [] }], [{ g: 2, p: 'heatrock', f: [], n: 'Thermal Stone' }, { g: 3, p: 'goldnugget', q: 2, f: [] }]))
+    expect(st.findInventory('thermal stone')?.guid).toBe(2)
+    expect(st.findInventory('gold nugget')?.guid).toBe(3)
+    expect(st.carried().map((i) => i.prefab)).toEqual(['log', 'heatrock', 'goldnugget'])
+  })
+
+  it('does not hand over a log for a living log', () => {
+    const st = createObservationState()
+    st.apply(frame([{ g: 1, p: 'log', q: 3, f: [] }, { g: 4, p: 'meat', q: 1, f: [] }]))
+    expect(st.findInventory('living log')).toBeNull()
+    expect(st.findInventory('raw meat')?.guid).toBe(4)
+  })
+})

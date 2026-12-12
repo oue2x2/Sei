@@ -119,12 +119,28 @@ export const ACTION_DESCRIPTIONS_CAPS = {
 export const GIVE_GHOST_NOTE = ' A player who is a ghost can only take a telltale heart, and it brings them back to life.'
 
 /**
+ * Helper 0.3.5+ (modVersion.js STATIONS_MIN_MOD): crock pot cooking,
+ * collecting from stations, the backpack, a sleep that holds and says why
+ * not. Only the verbs whose behavior changed.
+ */
+export const ACTION_DESCRIPTIONS_STATIONS = {
+  pick: 'Pick a plant (`target`: sapling, grass, berrybush, carrot, ...). Also collects what the snapshot marks "ready" on a crock pot, drying rack or bee box.',
+  cook: 'Cook an `item` from your inventory. On a fire (the nearest, or a `cooker` handle) it cooks at once. With a crock pot as `cooker`, each call puts one item in; the pot starts by itself when it holds 4, takes a while, then pick it to collect the dish.',
+  store: 'Put `count` of `item` from your inventory into a chest or ice box (`container` handle). The result says if it was full or does not take that item.',
+  take: 'Take `count` of `item` out of a chest or ice box (`container` handle). Needs room in your inventory.',
+  sleep: 'Sleep in a tent (`target`, or the nearest one), or in a straw roll or fur roll from your inventory. Only from dusk on, with no danger close and not starving; it restores sanity and health and costs hunger. You stay asleep until daybreak, until you are hurt, or until your next action, so call it last.',
+  equip: 'Equip an item from your inventory or backpack (`item`: axe, pickaxe, spear, torch, hat, armor, backpack).',
+}
+
+/**
  * @param {string} name
  * @param {boolean} [hasCaps]  does the connected helper run mod 0.3.0+?
  * @param {boolean} [ghostRevive]  does it run 0.3.4+ (a give revives a ghost)?
+ * @param {boolean} [stations]  does it run 0.3.5+ (see ACTION_DESCRIPTIONS_STATIONS)?
  */
-export function describeAction(name, hasCaps = false, ghostRevive = false) {
-  const text = (hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? ''
+export function describeAction(name, hasCaps = false, ghostRevive = false, stations = false) {
+  const text = (stations && ACTION_DESCRIPTIONS_STATIONS[name])
+    || ((hasCaps ? ACTION_DESCRIPTIONS_CAPS : ACTION_DESCRIPTIONS)[name] ?? '')
   return name === 'give' && text && ghostRevive ? text + GIVE_GHOST_NOTE : text
 }
 
