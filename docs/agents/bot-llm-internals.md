@@ -202,6 +202,31 @@ ends at it lay past the player, out of reach, while the result said
 gather_coal_give, give_far, dig_coal_cube, gather_coal_cube,
 gather_stone_outcrop); micro bench `gather_coal`.
 
+**What a shelter left, and low health against archers (261212, pass 81).**
+(1) A shelter that built nothing came back "no shelter built yet: Alex is
+standing where a wall goes", and she then told the player "box is holding".
+`describeActionEvent` (brain/sessionEvents.js) drops "no ..." results as
+failures that changed nothing, so the conversation record never had it;
+shelter is now in `KEEP_EVERY_OUTCOME`. The shelter call records its outcome
+(`behaviors/shelterState.js`, `bot._seiShelter`: built, unfinished, none,
+with the footprint) and the snapshot shows a `shelter:` line from it (inside
+it, outside it, unfinished with gaps, or none built and why) for 15 min while
+she is within 24 blocks. (2) The footprint: a player standing on a wall line
+made the build wait, dig supplies, then refuse at the end. `clearFootprint`
+(shelter.js) now shifts the square up to `SHIFT_MAX` (2) blocks so the
+players in the ring end up in the room (flat floor only, her own room cell
+preferred), a spot that cannot be cleared returns before any digging, and a
+player who walks onto a wall during the supply dig gets one replan. A shared
+pit digs its roof blocks first when she is short, as the solo pit did.
+(3) Combat: `LOW_HP` (10) under the old `CRITICAL_HP` (6). At or under it
+attackEntity does not start or keep chasing an archer (skeleton, stray, ...)
+that is not on her or the player (`lowHpHoldsBack`); a mob in reach is still
+fought (pass 74: stopping there caused deaths). The snapshot has a lighter
+"low health: a few more hits can kill you" line for 7-10 hp and the fight
+result adds "That is low health" (`LOW_HP_NOTE`). Headless checks:
+`shelter-player-on-wall`, `shelter-shared-pit`, `shelter-too-little-dirt` in
+scripts/mc-sweep/scenarios-deep.mjs.
+
 **Her own state in what she says (261204, pass 75 and its rework 75b).**
 Kept: craft results end with what the craft used up (", used up 1 oak_log",
 `usedNote`, craft.js), a refused craft names matching drops within 8m

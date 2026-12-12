@@ -615,6 +615,78 @@ export const DEEP_SCENARIOS = [
       ctx.check('alive and whole', p?.hp >= 18, `hp ${p?.hp}`)
     },
   },
+  // 261212 (quality pass 81): shelters that came back with nothing built
+  // while she said "box is holding" (12-11 compare, combat_night).
+  {
+    id: 'shelter-player-on-wall',
+    what: 'the player stands where a wall of the asked shelter goes: it moves a block so they are inside, and builds at once',
+    timeoutMs: 150_000,
+    async run(ctx) {
+      await ctx.cmds([`give ${ctx.COMP} dirt 64`], 100)
+      // size 4 centered on her (4,0): walls x 3..6, z -1..2. Alex on the east wall line.
+      await ctx.tp(ctx.PLAYER, 6.5, Y, 0.5)
+      await ctx.sleep(1000)
+      const t = Date.now()
+      const r = await act(ctx, 'build us a shelter right here', 'shelter', { center: { x: 4, y: Y, z: 0 }, size: 4 }, 120_000)
+      const sec = (Date.now() - t) / 1000
+      await ctx.sleep(1500)
+      ctx.note(`shelter: ${r?.slice(0, 400)} (${sec.toFixed(0)}s)`)
+      ctx.check('built, not "no shelter built yet"', /^built shelter 4x4x2/.test(r ?? ''), r?.slice(0, 200))
+      ctx.check('answered within 60s', r != null && sec < 60, `${sec.toFixed(0)}s`)
+      const door = r?.match(/with a doorway at (-?\d+),(-?\d+),(-?\d+)/)
+      const a = ctx.player.bot.entity.position
+      const ax = Math.floor(a.x), az = Math.floor(a.z)
+      if (door) {
+        const cx = Number(door[1]), minZ = Number(door[3]), minX = cx - 1
+        ctx.check('the player is inside the room', ax > minX && ax < minX + 3 && az > minZ && az < minZ + 3, `Alex at ${ax},${az}; room x ${minX + 1}..${minX + 2}, z ${minZ + 1}..${minZ + 2}`)
+        const walls = countBlocks(ctx, 'dirt', [minX, Y, minZ], [minX + 3, Y + 1, minZ + 3])
+        ctx.check('the walls stand (24 cells less the doorway)', walls >= 22, `${walls} dirt in the wall box`)
+      }
+      ctx.check('the player was not walled into a block', ctx.player.bot.blockAt(a.floored())?.name !== 'dirt', '')
+    },
+  },
+  {
+    id: 'shelter-shared-pit',
+    what: 'no blocks, the player beside her: it digs a 2x2 pit for both, roof blocks first, and roofs it',
+    timeoutMs: 150_000,
+    async run(ctx) {
+      await ctx.tp(ctx.PLAYER, 3.5, Y, 0.5)
+      await ctx.sleep(1000)
+      const r = await act(ctx, 'its getting dark, get us in a shelter', 'shelter', {}, 120_000)
+      await ctx.sleep(2000)
+      const p = await ctx.probe()
+      const a = ctx.player.bot.entity.position
+      ctx.note(`shelter: ${r?.slice(0, 400)}; Alex at ${a.x.toFixed(1)},${a.y.toFixed(1)},${a.z.toFixed(1)}, her at ${p?.pos?.x?.toFixed(1)},${p?.pos?.y?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`)
+      ctx.check('dug in, roof on', /^dug in: a 4x4 pit shelter/.test(r ?? ''), r?.slice(0, 200))
+      ctx.check('the player is shut in', enclosed(ctx, Math.floor(a.x), Math.floor(a.y + 0.01), Math.floor(a.z)), '')
+      if (p?.pos) ctx.check('she is shut in too', enclosed(ctx, Math.floor(p.pos.x), Math.floor(p.pos.y + 0.01), Math.floor(p.pos.z)), '')
+      const t2 = await ctx.order('are we safe in here?', [])
+      await ctx.waitFor(() => ctx.heard(/shelter: you are inside the shelter you built/, t2).length > 0, 20_000, 500)
+      ctx.check('her next turn sees she is inside the shelter', ctx.heard(/shelter: you are inside the shelter you built/, t2).length > 0, '')
+    },
+  },
+  {
+    id: 'shelter-too-little-dirt',
+    what: '5 dirt, stone ground and no pickaxe (no pit, nothing to dig): says so fast, and her next turn sees no shelter stands',
+    timeoutMs: 120_000,
+    async run(ctx) {
+      await ctx.cmds([`fill -12 ${Y - 3} -12 20 ${Y - 1} 12 stone`, `give ${ctx.COMP} dirt 5`], 150)
+      await ctx.tp(ctx.PLAYER, 20, Y, 20)
+      await ctx.sleep(1200)
+      const t = Date.now()
+      const r = await act(ctx, 'make a shelter', 'shelter', {}, 90_000)
+      const sec = (Date.now() - t) / 1000
+      ctx.note(`shelter: ${r?.slice(0, 400)} (${sec.toFixed(0)}s)`)
+      ctx.check('says nothing is built and how short it is', /^no shelter built: it needs \d+ full blocks .* you have 5 building blocks/.test(r ?? ''), r?.slice(0, 200))
+      ctx.check('answered within 30s', r != null && sec < 30, `${sec.toFixed(0)}s`)
+      const placed = countBlocks(ctx, 'dirt', [0, Y, -4], [8, Y + 2, 4])
+      ctx.check('placed nothing', placed === 0, `${placed} dirt placed`)
+      const t2 = await ctx.order('is the shelter up?', [])
+      await ctx.waitFor(() => ctx.heard(/shelter: none is built/, t2).length > 0, 20_000, 500)
+      ctx.check('her next turn sees no shelter stands', ctx.heard(/shelter: none is built/, t2).length > 0, '')
+      ctx.check('the failure is in her conversation record', ctx.heard(/you used shelter: no shelter built/, t2).length > 0, '')
+    },
+  },
   {
     id: 'craft-matrix',
     what: 'the things a survival player crafts in the first hours, one by one at a table: each lands in her bag',

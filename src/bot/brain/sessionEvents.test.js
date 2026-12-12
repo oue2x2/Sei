@@ -61,6 +61,18 @@ describe('describeActionEvent', () => {
     expect(describeActionEvent('gather', 'aborted after 0/10 oak_log')).toBeNull()
     expect(describeActionEvent('attackEntity', 'aborted: attackEntity')).toBeNull()
   })
+  // 261212 (quality pass 81): she tells the player a shelter is coming before
+  // it ends, so a shelter that built nothing is an event, not a non-event.
+  it('keeps a shelter that built nothing (pass 81)', () => {
+    const r = 'no shelter built yet: Alex is standing where a wall goes (174,64,1), and a block cannot go where someone stands. Ask Alex to step into the middle with you or a few blocks away, then build it again.'
+    const line = describeActionEvent('shelter', r)
+    expect(line).toMatch(/^you used shelter: no shelter built yet: Alex is standing where a wall goes \(174,64,1\)/)
+    expect(line.length).toBeLessThanOrEqual('you used shelter: '.length + 140)
+    expect(describeActionEvent('shelter', 'no shelter built: walls: no dirt in inventory')).toBe('you used shelter: no shelter built: walls: no dirt in inventory')
+    expect(describeActionEvent('shelter', 'aborted')).toBeNull()
+    // Other actions still drop a "no ..." failure.
+    expect(describeActionEvent('build', 'no dirt in inventory')).toBeNull()
+  })
   it('reads the text of a structured result', () => {
     expect(describeActionEvent('build', { text: 'built 24 cells' })).toBe('you used build: built 24 cells')
     expect(describeActionEvent('build', null)).toBeNull()

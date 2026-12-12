@@ -110,7 +110,7 @@ bed-nether, protected-dig-place, tool-breaks, mine-lava, mine-gravel, dig-gravel
 build-player-in-spot, chest-edge, smelt-chain, first-night, craft-matrix,
 minecart-follow, village-pets, chat-limits, farm-crops, pen-gate,
 ladder-tower, bed-thunder, gather-near-house, creeper-build, dig-down-drop,
-loose-terms. They run with the rest (`--only <ids>` picks some) and cost
+loose-terms, shelter-player-on-wall, shelter-shared-pit, shelter-too-little-dirt. They run with the rest (`--only <ids>` picks some) and cost
 nothing. The house and pen builders at the top of the file are reusable.
 Model mode adds `model-pet-and-limits` (the player's dog, fishing, trading):
 it prints what she called and said, and the lines are read by hand.

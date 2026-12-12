@@ -15,7 +15,7 @@ import { givenDropFor } from './givenDrops.js'
 import { trackItemSources, pickupSourcesSince } from './itemSources.js'
 import { HOSTILE_MOBS } from '../behaviors/hostiles.js'
 import { petTag } from './pets.js'
-import { CRITICAL_HP, attackRunState, attackInFlightSuffix, lowHpFacts } from '../behaviors/attack.js'
+import { CRITICAL_HP, LOW_HP, attackRunState, attackInFlightSuffix, lowHpFacts } from '../behaviors/attack.js'
 import { setHandles, HANDLE_TTL_MS } from './targeting.js'
 import { getCraftableEntries } from './craftable.js'
 import { craftShortLine } from '../behaviors/craft.js'
@@ -31,6 +31,7 @@ import { liveInventoryItems } from './liveInventory.js'
 import { lostWeaponLine } from '../behaviors/weaponSelect.js'
 import { noteSeenStations, seenStationLine } from './seenStations.js'
 import { whereFromYou } from './whereFromYou.js'
+import { shelterStateLine } from '../behaviors/shelterState.js'
 
 const MAX_ENTITIES = 6
 
@@ -454,8 +455,21 @@ export function composeSnapshot(bot, opts = {}) {
     let food = ''
     try { food = lowHpFoodText(lowHpFacts(bot)) } catch { food = '' }
     lines.push(`low health: two hits from dying. attackEntity still fights a mob that is on you or on the player, since walking off gives it free hits, and does not go after one farther off; the player's side is the place to be.${food}`)
+  } else if (Number.isFinite(v.hp) && v.hp > 0 && v.hp <= LOW_HP) {
+    // 261212 (quality pass 81): the line between low and critical. At 7-10
+    // she had only the hp number, and chased a skeleton at 9 down to 2.
+    let food = ''
+    try { food = lowHpFoodText(lowHpFacts(bot)) } catch { food = '' }
+    lines.push(`low health: a few more hits can kill you. attackEntity still fights a mob that is on you or on the player, and does not go after a skeleton or other archer farther off, since it shoots you all the way in; the player's side is the place to be.${food}`)
   }
   if (v.sleeping) lines.push('status: sleeping')
+  // 261212 (quality pass 81): what her last shelter() call left standing
+  // (behaviors/shelterState.js), so a shelter that was promised but never
+  // built does not live on in her lines.
+  try {
+    const sh = shelterStateLine(bot, Date.now(), inFlight?.name === 'shelter')
+    if (sh) lines.push(sh)
+  } catch { /* best-effort */ }
 
   // Holding
   if (held) {
