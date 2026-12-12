@@ -4,19 +4,27 @@
 //
 // mineflayer-pathfinder decides whether a cell can be walked through from the
 // block TYPE's collision box, and every door and fence gate has one, open or
-// not. Its own door support is off (canOpenDoors) and only knows fence gates.
-// So for her every doorway was a wall: following the player into a house she
-// stopped on the doorstep with the door standing open, goTo to a spot inside
-// came back cant_reach, and a pen with an open gate could not be entered.
+// not. So for her every doorway was a wall: following the player into a house
+// she stopped on the doorstep with the door standing open, goTo to a spot
+// inside came back cant_reach, and a pen with an open gate could not be
+// entered.
 //
-// passDoors() teaches a Movements about them:
-//  - an OPEN wooden door or fence gate is a cell she can walk through;
-//  - a CLOSED one is opened on the way (the pathfinder's "use this block"
-//    step), never broken (doors are on the never-break list);
-//  - iron doors stay walls: they only move with redstone.
-// installDoorManners() closes what a walk of hers opened once she is through,
-// so mobs do not follow her into the house and animals stay in the pen. A
-// door the player opened is left as it is.
+// The pathfinder's own door support (canOpenDoors) stays OFF. Its "use the
+// door" step leaves its placing state set with nothing left to place, and
+// the next tick then reads a field of undefined whenever she carries a block
+// it could scaffold with (dirt, cobblestone: almost always). That is an
+// uncaught error in the physics tick.
+//
+// Instead:
+//  - passDoors() tells a Movements that a wooden door or fence gate is a cell
+//    she can walk through, open or closed. Iron doors stay walls (they only
+//    move with redstone), and so does a door that would not open for her (a
+//    land claim) for a minute.
+//  - installDoorManners() opens a closed door that the route in hand goes
+//    through as she gets to it, closes it once she is through, and steps her
+//    out of a doorway a walk ended in. A door the player opened is left as it
+//    is, and so is one the model opened with activateBlock.
+//  - Doors are never broken (they are on the walks' never-break list).
 
 import { Vec3 } from 'vec3'
 
@@ -37,36 +45,51 @@ export function isOpen(block) {
   return truthy(props(block)?.open)
 }
 
+const keyOf = (p) => `${p.x},${p.y},${p.z}`
+
+/** Block ids of hand doors and gates for this bot's version (cached). */
+function doorIds(bot) {
+  if (bot._seiDoorIds) return bot._seiDoorIds
+  const ids = new Set()
+  for (const b of bot?.registry?.blocksArray ?? []) if (isPassableDoor(b?.name)) ids.add(b.id)
+  if (bot && ids.size) bot._seiDoorIds = ids
+  return ids
+}
+
+/** A door that would not open for her, still inside its time out. */
+function refused(bot, pos) {
+  const until = bot?._seiDoorsRefused?.get(keyOf(pos))
+  return until != null && until > Date.now()
+}
+
 /**
- * Let a Movements walk through open doors and gates and open closed ones.
- * Returns the same Movements.
+ * Let a Movements walk through wooden doors and fence gates. Returns the same
+ * Movements.
+ *
+ * Only the cells a body really passes are opened up: the lower half at feet
+ * height and the upper half at head height. A door's upper half as the feet
+ * cell of a step one block higher stays what it is, so no route is planned
+ * through the top of a door.
  */
 export function passDoors(bot, m) {
   if (!m || typeof m.getBlock !== 'function' || m._seiDoors) return m
   m._seiDoors = true
-  m.canOpenDoors = true
-  const blocks = bot?.registry?.blocksArray
-  if (Array.isArray(blocks) && m.openable?.add) {
-    for (const b of blocks) if (isPassableDoor(b?.name)) m.openable.add(b.id)
-  }
+  const ids = doorIds(bot)
   const base = m.getBlock.bind(m)
   m.getBlock = (pos, dx, dy, dz) => {
     const b = base(pos, dx, dy, dz)
-    const name = b?.name
-    if (!isPassableDoor(name)) return b
+    if (!b || !ids.has(b.type)) return b
     const p = props(b)
-    const open = truthy(p?.open)
+    const gate = isGate(b.name)
     const upper = p?.half === 'upper'
-    if (open || upper) {
-      // Open: walk through. The upper half of a closed door is the head
-      // cell of the step that opens the lower half first.
-      b.safe = true
-      b.physical = false
-      b.openable = false
-    } else {
-      b.safe = false
-      b.openable = true
-    }
+    const fits = gate ? (dy === 0 || dy === 1) : (upper ? dy === 1 : dy === 0)
+    if (!fits) return b
+    // The lower half carries the refusal for both halves.
+    const low = b.position ? (upper ? b.position.offset(0, -1, 0) : b.position) : null
+    if (low && refused(bot, low)) return b
+    b.safe = true
+    b.physical = false
+    b.openable = false
     return b
   }
   return m
@@ -82,14 +105,18 @@ export function passDoors(bot, m) {
 export function fixDoorNodes(bot, path) {
   if (!Array.isArray(path)) return path
   for (const node of path) {
-    if (!node || !Number.isInteger(node.y) || Number.isInteger(node.x)) continue
-    const cx = Math.floor(node.x), cy = node.y - 1, cz = Math.floor(node.z)
-    let b = null
-    try { b = bot.blockAt(new Vec3(cx, cy, cz)) } catch { b = null }
-    if (!b || !isHandDoor(b.name) || props(b)?.half === 'upper') continue
-    node.x = cx + 0.5
-    node.y = cy
-    node.z = cz + 0.5
+    if (!node || !Number.isFinite(node.y) || !Number.isFinite(node.x)) continue
+    // A door panel tops out one block up (y + 1), a shut gate at y + 1.5.
+    const cx = Math.floor(node.x), cz = Math.floor(node.z)
+    for (const cy of [Math.floor(node.y), Math.floor(node.y) - 1]) {
+      let b = null
+      try { b = bot.blockAt(new Vec3(cx, cy, cz)) } catch { b = null }
+      if (!b || !isPassableDoor(b.name) || props(b)?.half === 'upper') continue
+      node.x = cx + 0.5
+      node.y = cy
+      node.z = cz + 0.5
+      break
+    }
   }
   return path
 }
@@ -98,62 +125,161 @@ export function fixDoorNodes(bot, path) {
 export const CLOSE_MIN_DIST = 1.6
 export const CLOSE_MAX_DIST = 4.5
 export const CLOSE_GIVE_UP_MS = 15_000
-const CHECK_EVERY_TICKS = 5
+const CHECK_EVERY_TICKS = 3
+// Opening: how near she must be, how long the server gets to answer a use
+// before another one (a second use too soon shuts the door again), how many
+// unanswered uses make a door "will not open", and for how long.
+export const OPEN_DIST = 2.2
+export const OPEN_RETRY_MS = 1200
+const USE_WAIT_MS = 800
+export const OPEN_MAX_TRIES = 3
+export const REFUSED_MS = 60_000
 // Standing still in a doorway this long: step on through (up to this long).
 export const DOORWAY_REST_MS = 600
 export const DOORWAY_STEP_MS = 1500
+// Someone this close to the doorway keeps the door open: a player walking in
+// behind her is a couple of blocks back.
+export const DOORWAY_CLEAR_DIST = 2.2
 
-/** Anyone (but her) standing in or right at the doorway. */
+/** Anyone (but her) standing in or coming up to the doorway. */
 function someoneInDoorway(bot, pos) {
   const cx = pos.x + 0.5, cz = pos.z + 0.5
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e?.position || e === bot.entity) continue
     if (e.type === 'object' || e.name === 'item') continue
     if (Math.abs(e.position.y - pos.y) > 2) continue
-    if (Math.hypot(e.position.x - cx, e.position.z - cz) < 1.3) return true
+    const near = e.type === 'player' ? DOORWAY_CLEAR_DIST : 1.3
+    if (Math.hypot(e.position.x - cx, e.position.z - cz) < near) return true
   }
   return false
 }
 
 /**
- * Remember the doors a walk opens and close them behind her. Wraps
- * bot.activateBlock (the pathfinder calls it for its "use" step); a door the
- * model opens with the activateBlock tool while standing still is not
- * tracked, that one is the model's call. Returns a dispose function.
+ * Open the doors her route goes through, close them behind her, and keep her
+ * from resting in a doorway. Returns a dispose function.
  */
 export function installDoorManners(bot) {
   if (!bot || bot._seiDoorManners) return () => {}
   bot._seiDoorManners = true
-  const opened = new Map() // "x,y,z" -> { pos, at }
-  const realActivate = bot.activateBlock.bind(bot)
-  let closing = false
+  if (!(bot._seiDoorsRefused instanceof Map)) bot._seiDoorsRefused = new Map()
+  const opened = new Map() // "x,y,z" -> { pos, at }: doors SHE opened
+  const tries = new Map() // "x,y,z" -> { n, at }: uses not answered yet
+  let planned = [] // door cells (lower half / gate) on the route in hand
+  let lastGoal = null
+  let busy = false // one use at a time
 
-  bot.activateBlock = async (block, ...rest) => {
-    let track = false
+  const live = (pos) => { try { return bot.blockAt(pos) } catch { return null } }
+  // A use turns her head to the door first. The walk turns it back every
+  // tick, and a turn that never settles would leave the use (and with it
+  // every later open and close) waiting for good: face it at once, and never
+  // wait on one use longer than USE_WAIT_MS.
+  const use = (block) => {
+    busy = true
+    let done = false
+    const finish = () => { if (!done) { done = true; busy = false } }
+    const timer = setTimeout(finish, USE_WAIT_MS)
+    return Promise.resolve()
+      .then(() => bot.lookAt?.(block.position.offset(0.5, 0.5, 0.5), true))
+      .catch(() => {})
+      .then(() => bot.activateBlock(block))
+      .catch(() => {})
+      .finally(() => { clearTimeout(timer); finish() })
+  }
+
+  const onPath = (r) => {
     try {
-      track = !closing && isPassableDoor(block?.name) && !isOpen(block) && bot.pathfinder?.isMoving?.() === true
-    } catch { track = false }
-    const r = await realActivate(block, ...rest)
-    if (track && block?.position) {
-      const p = block.position
-      opened.set(`${p.x},${p.y},${p.z}`, { pos: new Vec3(p.x, p.y, p.z), at: Date.now() })
+      fixDoorNodes(bot, r?.path)
+      lastGoal = bot.pathfinder?.goal ?? lastGoal
+      const cells = []
+      const seen = new Set()
+      for (const node of r?.path ?? []) {
+        const pos = new Vec3(Math.floor(node.x), Math.floor(node.y), Math.floor(node.z))
+        const k = keyOf(pos)
+        if (seen.has(k)) continue
+        seen.add(k)
+        const b = live(pos)
+        if (b && isPassableDoor(b.name) && props(b)?.half !== 'upper') cells.push(pos)
+      }
+      planned = cells
+    } catch {}
+  }
+
+  /** Open the next closed door on the route once she is at it. */
+  const openAhead = (me) => {
+    if (busy || !planned.length || bot.pathfinder?.isMoving?.() !== true) return
+    for (const pos of planned) {
+      if (Math.abs(me.y - pos.y) > 1.5) continue
+      if (Math.hypot(me.x - (pos.x + 0.5), me.z - (pos.z + 0.5)) > OPEN_DIST) continue
+      const k = keyOf(pos)
+      const b = live(pos)
+      if (!b || !isPassableDoor(b.name)) continue
+      if (isOpen(b)) { tries.delete(k); continue }
+      if (refused(bot, pos)) continue
+      const t = tries.get(k)
+      if (t && Date.now() - t.at < OPEN_RETRY_MS) return // the last use is still in flight
+      if (t && t.n >= OPEN_MAX_TRIES) {
+        // Used it and it stays shut: a claim or a lock. Treat it as a wall
+        // for a while so the next plan goes round or says it cannot get in.
+        tries.delete(k)
+        bot._seiDoorsRefused.set(k, Date.now() + REFUSED_MS)
+        try { bot.pathfinder?.setGoal?.(bot.pathfinder.goal ?? null) } catch {}
+        continue
+      }
+      tries.set(k, { n: (t?.n ?? 0) + 1, at: Date.now() })
+      opened.set(k, { pos, at: Date.now() })
+      use(b)
+      return
     }
-    return r
+  }
+
+  /** Close what she opened once she is through and the doorway is clear. */
+  const closeBehind = (me) => {
+    if (busy || !opened.size) return
+    for (const [k, rec] of opened) {
+      const b = live(rec.pos)
+      const t = tries.get(k)
+      const pending = t && Date.now() - t.at < OPEN_RETRY_MS
+      // Not open (yet, or someone shut it): nothing to close. Once it has had
+      // its time to open and is shut, it is no longer hers.
+      if (!b || !isPassableDoor(b.name)) { opened.delete(k); continue }
+      if (!isOpen(b)) { if (!pending) opened.delete(k); continue }
+      const d = Math.hypot(me.x - (rec.pos.x + 0.5), me.z - (rec.pos.z + 0.5))
+      // Only behind her: she has to have been in the doorway first, or the
+      // door she just opened on the way up to it would be shut in her face.
+      if (d < 0.9 && !rec.through) {
+        rec.through = true
+        // She is through it: it is no longer a door ahead on this route, or
+        // the next look would open it again right after she shuts it.
+        planned = planned.filter((p) => keyOf(p) !== k)
+      }
+      // Opened and never walked through (the route changed): forget it. One
+      // she did walk through stays hers while she is near, however long she
+      // rests beside it, and is shut when she moves on.
+      if (!rec.through && Date.now() - rec.at > CLOSE_GIVE_UP_MS) { opened.delete(k); continue }
+      if (!rec.through || d < CLOSE_MIN_DIST) continue
+      if (d > CLOSE_MAX_DIST) { opened.delete(k); continue }
+      if (someoneInDoorway(bot, rec.pos)) continue
+      opened.delete(k)
+      tries.delete(k)
+      use(b)
+      return
+    }
   }
 
   // A walk that ends in a doorway (follow stops a few blocks short of the
-  // player, and that can be the door cell) leaves her holding the door open
-  // and standing in everyone's way. After a moment there she takes one more
-  // step through.
+  // player, and that can be the door cell) leaves her standing in everyone's
+  // way. After a moment there she takes one more step through. Not when the
+  // doorway itself is where she was sent.
   let restingSince = 0
   let stepping = false
-  const stepOutOfDoorway = () => {
-    const me = bot.entity?.position
-    if (!me || stepping) return
+  const stepOutOfDoorway = (me) => {
+    if (stepping) return
     const cell = new Vec3(Math.floor(me.x), Math.floor(me.y), Math.floor(me.z))
-    const here = (() => { try { return bot.blockAt(cell) } catch { return null } })()
+    const here = live(cell)
     const still = bot.pathfinder?.isMoving?.() !== true && !bot.targetDigBlock
     if (!here || !isPassableDoor(here.name) || !still) { restingSince = 0; return }
+    const g = lastGoal
+    if (g && Number.isFinite(g.x) && Number.isFinite(g.z) && Math.floor(g.x) === cell.x && Math.floor(g.z) === cell.z && (g.rangeSq ?? 0) <= 1) return
     if (!restingSince) { restingSince = Date.now(); return }
     if (Date.now() - restingSince < DOORWAY_REST_MS) return
     restingSince = 0
@@ -161,8 +287,8 @@ export function installDoorManners(bot) {
     const yaw = bot.entity.yaw ?? 0
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw)
     const dir = Math.abs(fx) >= Math.abs(fz) ? [Math.sign(fx), 0] : [0, Math.sign(fz)]
-    const open = (dy) => { try { return bot.blockAt(cell.offset(dir[0], dy, dir[1]))?.boundingBox === 'empty' } catch { return false } }
-    const floor = (() => { try { return bot.blockAt(cell.offset(dir[0], -1, dir[1]))?.boundingBox === 'block' } catch { return false } })()
+    const open = (dy) => live(cell.offset(dir[0], dy, dir[1]))?.boundingBox === 'empty'
+    const floor = live(cell.offset(dir[0], -1, dir[1]))?.boundingBox === 'block'
     if (!open(0) || !open(1) || !floor) return
     stepping = true
     const tx = cell.x + dir[0] + 0.5, tz = cell.z + dir[1] + 0.5
@@ -187,35 +313,24 @@ export function installDoorManners(bot) {
   let n = 0
   const tick = () => {
     if (++n % CHECK_EVERY_TICKS) return
-    try { stepOutOfDoorway() } catch {}
-    if (!opened.size || closing) return
     const me = bot.entity?.position
     if (!me) return
-    for (const [key, rec] of opened) {
-      const live = (() => { try { return bot.blockAt(rec.pos) } catch { return null } })()
-      if (!live || !isPassableDoor(live.name) || !isOpen(live)) { opened.delete(key); continue }
-      if (Date.now() - rec.at > CLOSE_GIVE_UP_MS) { opened.delete(key); continue }
-      const d = Math.hypot(me.x - (rec.pos.x + 0.5), me.z - (rec.pos.z + 0.5))
-      if (d < CLOSE_MIN_DIST) continue
-      if (d > CLOSE_MAX_DIST) { opened.delete(key); continue }
-      if (someoneInDoorway(bot, rec.pos)) continue
-      opened.delete(key)
-      closing = true
-      Promise.resolve()
-        .then(() => realActivate(live))
-        .catch(() => {})
-        .finally(() => { closing = false })
-      return
+    try { openAhead(me) } catch {}
+    try { closeBehind(me) } catch {}
+    try { stepOutOfDoorway(me) } catch {}
+    if (bot._seiDoorsRefused.size > 32) {
+      const now = Date.now()
+      for (const [k, until] of bot._seiDoorsRefused) if (until <= now) bot._seiDoorsRefused.delete(k)
     }
   }
-  const onPath = (r) => { try { fixDoorNodes(bot, r?.path) } catch {} }
   bot.on('physicsTick', tick)
   bot.on('path_update', onPath)
   return () => {
     try { bot.off?.('physicsTick', tick) } catch {}
     try { bot.off?.('path_update', onPath) } catch {}
-    bot.activateBlock = realActivate
     bot._seiDoorManners = false
     opened.clear()
+    tries.clear()
+    planned = []
   }
 }

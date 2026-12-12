@@ -1,19 +1,23 @@
-// 261212 (deep sweep): doors and gates are walked through, and the ones a
-// walk opened are closed behind her.
+// 261212 (deep sweep): doors and gates are walked through, opened on the way
+// and closed behind her, without the pathfinder's own door step.
 import { describe, it, expect, vi } from 'vitest'
 import { Vec3 } from 'vec3'
-import { passDoors, installDoorManners, isPassableDoor, fixDoorNodes, CLOSE_GIVE_UP_MS } from './doors.js'
+import {
+  passDoors, installDoorManners, isPassableDoor, fixDoorNodes,
+  OPEN_RETRY_MS, OPEN_MAX_TRIES, DOORWAY_REST_MS,
+} from './doors.js'
 
 const blk = (name, p = {}) => ({ name, getProperties: () => p })
+const IDS = { oak_door: 1, iron_door: 2, oak_fence_gate: 3, stone: 4 }
+const registry = { blocksArray: Object.entries(IDS).map(([name, id]) => ({ id, name })) }
 
-function movements(block) {
+function movements(name, p) {
   return {
     openable: new Set(),
     canOpenDoors: false,
-    getBlock: () => ({ ...block, getProperties: block.getProperties, safe: false, physical: true, openable: false }),
+    getBlock: () => ({ name, type: IDS[name], position: new Vec3(5, 64, 0), getProperties: () => p, safe: false, physical: true, openable: false }),
   }
 }
-const bot = { registry: { blocksArray: [{ id: 1, name: 'oak_door' }, { id: 2, name: 'iron_door' }, { id: 3, name: 'oak_fence_gate' }, { id: 4, name: 'stone' }] } }
 
 describe('passDoors', () => {
   it('knows which doors a hand opens', () => {
@@ -22,87 +26,143 @@ describe('passDoors', () => {
     expect(isPassableDoor('iron_door')).toBe(false)
     expect(isPassableDoor('oak_trapdoor')).toBe(false)
   })
-  it('turns door opening on and lists wooden doors and gates, not iron', () => {
-    const m = passDoors(bot, movements(blk('stone')))
-    expect(m.canOpenDoors).toBe(true)
-    expect([...m.openable].sort()).toEqual([1, 3])
+  it("leaves the pathfinder's own door step off (it throws with a scaffold block in the bag)", () => {
+    const m = passDoors({ registry }, movements('stone', {}))
+    expect(m.canOpenDoors).toBe(false)
+    expect(m.openable.size).toBe(0)
   })
-  it('an open door or gate is a cell to walk through', () => {
-    for (const name of ['oak_door', 'oak_fence_gate']) {
-      const b = passDoors(bot, movements(blk(name, { open: true, half: 'lower' }))).getBlock()
-      expect(b.safe).toBe(true)
-      expect(b.physical).toBe(false)
-      expect(b.openable).toBe(false)
+  it('a door or gate, open or closed, is a cell to walk through', () => {
+    for (const open of [true, false]) {
+      const door = passDoors({ registry }, movements('oak_door', { open, half: 'lower' })).getBlock({}, 1, 0, 0)
+      expect(door.safe).toBe(true)
+      expect(door.physical).toBe(false)
+      expect(door.openable).toBe(false)
+      const gate = passDoors({ registry }, movements('oak_fence_gate', { open })).getBlock({}, 1, 0, 0)
+      expect(gate.safe).toBe(true)
     }
   })
-  it('a closed door is opened (lower half) with its upper half as head room', () => {
-    const lower = passDoors(bot, movements(blk('oak_door', { open: false, half: 'lower' }))).getBlock()
-    expect(lower.safe).toBe(false)
-    expect(lower.openable).toBe(true)
-    const upper = passDoors(bot, movements(blk('oak_door', { open: false, half: 'upper' }))).getBlock()
-    expect(upper.safe).toBe(true)
+  it('only where a body passes: lower half at the feet, upper half at the head', () => {
+    const upperAtHead = passDoors({ registry }, movements('oak_door', { open: false, half: 'upper' })).getBlock({}, 1, 1, 0)
+    expect(upperAtHead.safe).toBe(true)
+    const upperAtFeet = passDoors({ registry }, movements('oak_door', { open: false, half: 'upper' })).getBlock({}, 1, 0, 0)
+    expect(upperAtFeet.safe).toBe(false)
+    const lowerAsFloor = passDoors({ registry }, movements('oak_door', { open: true, half: 'lower' })).getBlock({}, 1, -1, 0)
+    expect(lowerAsFloor.physical).toBe(true)
   })
-  it('iron doors and other blocks are left as they were', () => {
-    const iron = passDoors(bot, movements(blk('iron_door', { open: true }))).getBlock()
+  it('iron doors stay walls, and so does a door that would not open', () => {
+    const iron = passDoors({ registry }, movements('iron_door', { open: true, half: 'lower' })).getBlock({}, 1, 0, 0)
     expect(iron.safe).toBe(false)
-    expect(iron.physical).toBe(true)
+    const bot = { registry, _seiDoorsRefused: new Map([['5,64,0', Date.now() + 60_000]]) }
+    const locked = passDoors(bot, movements('oak_door', { open: false, half: 'lower' })).getBlock({}, 1, 0, 0)
+    expect(locked.safe).toBe(false)
+    bot._seiDoorsRefused.set('5,64,0', Date.now() - 1)
+    expect(passDoors(bot, movements('oak_door', { open: false, half: 'lower' })).getBlock({}, 1, 0, 0).safe).toBe(true)
   })
 })
 
-describe('installDoorManners', () => {
-  function world() {
-    const handlers = {}
-    const door = { name: 'oak_door', position: new Vec3(5, 64, 0), open: false, getProperties() { return { open: this.open } } }
-    const b = {
-      entity: { position: new Vec3(4.5, 64, 0.5) },
-      entities: {},
-      pathfinder: { isMoving: () => true },
-      blockAt: () => door,
-      activateBlock: vi.fn(async () => { door.open = !door.open }),
-      on: (ev, fn) => { handlers[ev] = fn },
-      handlers,
-      off: () => {},
-    }
-    b.entities[1] = b.entity
-    const ticks = async (n) => { for (let i = 0; i < n; i++) handlers.physicsTick(); await new Promise((r) => setTimeout(r, 0)) }
-    return { b, door, ticks }
+function world({ opens = true } = {}) {
+  const handlers = {}
+  const door = { name: 'oak_door', boundingBox: 'block', position: new Vec3(5, 64, 0), open: false, getProperties() { return { open: this.open, half: 'lower' } } }
+  const air = (p) => ({ name: p.y < 64 ? 'stone' : 'air', boundingBox: p.y < 64 ? 'block' : 'empty', position: p, getProperties: () => ({}) })
+  const controls = []
+  const b = {
+    registry,
+    entity: { position: new Vec3(3.5, 64, 0.5), yaw: -Math.PI / 2 }, // facing +x
+    entities: {},
+    moving: true,
+    pathfinder: { isMoving: () => b.moving, goal: { x: 9, y: 64, z: 0, rangeSq: 1 }, setGoal: vi.fn() },
+    blockAt: (p) => (p.x === 5 && p.y === 64 && p.z === 0 ? door : air(p)),
+    activateBlock: vi.fn(async () => { if (opens) door.open = !door.open }),
+    on: (ev, fn) => { (handlers[ev] ??= []).push(fn) },
+    off: (ev, fn) => { handlers[ev] = (handlers[ev] ?? []).filter((f) => f !== fn) },
+    look: () => {},
+    setControlState: (k, v) => controls.push([k, v]),
   }
+  b.entities[1] = b.entity
+  const ticks = async (n) => {
+    for (let i = 0; i < n; i++) for (const f of [...(handlers.physicsTick ?? [])]) f()
+    await new Promise((r) => setTimeout(r, 0))
+  }
+  const plan = () => { for (const f of handlers.path_update ?? []) f({ path: [{ x: 4.5, y: 64, z: 0.5 }, { x: 5.5, y: 64, z: 0.5 }, { x: 6.5, y: 64, z: 0.5 }] }) }
+  return { b, door, ticks, plan, controls }
+}
 
-  it('closes a door the walk opened once she is past it', async () => {
-    const { b, door, ticks } = world()
+describe('installDoorManners', () => {
+  it('opens a closed door on her route as she reaches it, once', async () => {
+    const { b, door, ticks, plan } = world()
     installDoorManners(b)
-    await b.activateBlock(door)
+    plan()
+    await ticks(6) // 2 blocks away: not yet
+    expect(door.open).toBe(true) // 3.5 -> door centre 5.5 is 2.0, inside OPEN_DIST
+    await ticks(12) // a re-plan or more ticks never use it again (that would shut it)
+    plan()
+    await ticks(12)
+    expect(b.activateBlock).toHaveBeenCalledTimes(1)
     expect(door.open).toBe(true)
-    await ticks(10) // still in the doorway
-    expect(door.open).toBe(true)
-    b.entity.position = new Vec3(8, 64, 0.5)
-    await ticks(10)
+  })
+
+  it('leaves a door that is not on the route, and any door while standing still', async () => {
+    const { b, door, ticks, plan } = world()
+    installDoorManners(b)
+    await ticks(9)
+    expect(door.open).toBe(false)
+    b.moving = false
+    plan()
+    await ticks(9)
     expect(door.open).toBe(false)
   })
 
-  it('waits while someone stands in the doorway', async () => {
-    const { b, door, ticks } = world()
+  it('closes the door she opened once she is past it and nobody is coming through', async () => {
+    const { b, door, ticks, plan } = world()
     installDoorManners(b)
-    await b.activateBlock(door)
-    b.entity.position = new Vec3(8, 64, 0.5)
-    b.entities[2] = { position: new Vec3(5.5, 64, 0.5), type: 'player', username: 'Alex' }
-    await ticks(10)
+    plan()
+    await ticks(6)
     expect(door.open).toBe(true)
-    delete b.entities[2]
-    await ticks(10)
+    b.entity.position = new Vec3(5.5, 64, 0.5) // in the doorway
+    await ticks(3)
+    b.entity.position = new Vec3(8, 64, 0.5)
+    b.entities[2] = { position: new Vec3(3.8, 64, 0.5), type: 'player', username: 'Alex' } // walking in behind her
+    await ticks(12)
+    expect(door.open).toBe(true)
+    b.entities[2].position = new Vec3(8.5, 64, 1.5) // inside now
+    b.entity.position = new Vec3(7.2, 64, 0.5) // still walking, still near it
+    await ticks(12)
     expect(door.open).toBe(false)
+    await new Promise((r) => setTimeout(r, OPEN_RETRY_MS + 50))
+    await ticks(12) // and she does not open it again behind her
+    expect(door.open).toBe(false)
+    expect(b.activateBlock).toHaveBeenCalledTimes(2)
   })
 
-  it('leaves alone a door opened while standing still (the model used it)', async () => {
-    const { b, door, ticks } = world()
-    b.pathfinder.isMoving = () => false
+  it('does not shut a door the player opened again after someone closed it', async () => {
+    const { b, door, ticks, plan } = world()
     installDoorManners(b)
-    await b.activateBlock(door)
+    plan()
+    await ticks(6)
+    await new Promise((r) => setTimeout(r, OPEN_RETRY_MS + 50))
+    door.open = false // someone shut it
+    b.moving = false
     b.entity.position = new Vec3(8, 64, 0.5)
-    await ticks(10)
+    await ticks(6)
+    door.open = true // and the player opened it again
+    await ticks(12)
     expect(door.open).toBe(true)
-    expect(CLOSE_GIVE_UP_MS).toBeGreaterThan(0)
+    expect(b.activateBlock).toHaveBeenCalledTimes(1)
   })
+
+  it('a door that will not open is tried a few times, then treated as a wall', async () => {
+    const { b, door, ticks, plan } = world({ opens: false })
+    installDoorManners(b)
+    plan()
+    for (let i = 0; i < OPEN_MAX_TRIES + 2; i++) {
+      await ticks(6)
+      await new Promise((r) => setTimeout(r, OPEN_RETRY_MS + 30))
+    }
+    await ticks(6)
+    expect(b.activateBlock).toHaveBeenCalledTimes(OPEN_MAX_TRIES)
+    expect(door.open).toBe(false)
+    expect(b._seiDoorsRefused.get('5,64,0')).toBeGreaterThan(Date.now())
+  }, 15_000)
 })
 
 describe('fixDoorNodes', () => {
@@ -114,35 +174,42 @@ describe('fixDoorNodes', () => {
     expect(path[0]).toEqual({ x: 7.5, y: 64, z: 0.5 })
     expect(path[2]).toEqual({ x: 9.5, y: 64, z: 0.5 })
   })
+  it('and one lifted onto a shut gate (a block and a half up)', () => {
+    const b = { blockAt: (p) => (p.x === 8 && p.y === 64 && p.z === 0 ? blk('oak_fence_gate', { open: false }) : blk('air')) }
+    const path = [{ x: 7.5, y: 64, z: 0.5 }, { x: 8.5, y: 65.5, z: 0.5 }, { x: 9.5, y: 64, z: 0.5 }]
+    fixDoorNodes(b, path)
+    expect(path[1]).toEqual({ x: 8.5, y: 64, z: 0.5 })
+    expect(path[0]).toEqual({ x: 7.5, y: 64, z: 0.5 })
+  })
 })
 
 describe('resting in a doorway', () => {
+  const rest = async (goal) => {
+    const { b, door, ticks, controls, plan } = world()
+    door.open = true
+    b.moving = false
+    b.pathfinder.goal = goal
+    b.entity.position = new Vec3(5.3, 64, 0.5)
+    installDoorManners(b)
+    return { b, ticks, controls, plan }
+  }
   it('takes one more step through instead of holding the door', async () => {
-    const { installDoorManners: install, DOORWAY_REST_MS } = await import('./doors.js')
-    const { Vec3: V } = await import('vec3')
-    const handlers = {}
-    const controls = []
-    const door = { name: 'oak_door', boundingBox: 'block', getProperties: () => ({ open: true, half: 'lower' }) }
-    const bot = {
-      entity: { position: new V(8.3, -60, 0.5), yaw: -Math.PI / 2 }, // facing +x
-      entities: {},
-      pathfinder: { isMoving: () => false },
-      activateBlock: async () => {},
-      blockAt: (p) => (p.x === 8 && p.z === 0 && p.y === -60 ? door : { name: p.y < -60 ? 'stone' : 'air', boundingBox: p.y < -60 ? 'block' : 'empty' }),
-      on: (ev, fn) => { (handlers[ev] ??= []).push(fn) },
-      off: (ev, fn) => { handlers[ev] = (handlers[ev] ?? []).filter((f) => f !== fn) },
-      look: () => {},
-      setControlState: (k, v) => controls.push([k, v]),
-    }
-    install(bot)
-    const ticks = (n) => { for (let i = 0; i < n; i++) for (const f of [...(handlers.physicsTick ?? [])]) f() }
-    ticks(5)
+    const { b, ticks, controls } = await rest({ x: 9, y: 64, z: 0, rangeSq: 9 })
+    await ticks(6)
     expect(controls).toEqual([])
     await new Promise((r) => setTimeout(r, DOORWAY_REST_MS + 50))
-    ticks(6)
+    await ticks(6)
     expect(controls).toContainEqual(['forward', true])
-    bot.entity.position.set(9.5, -60, 0.5)
-    ticks(1)
+    b.entity.position.set(6.5, 64, 0.5)
+    await ticks(1)
     expect(controls.at(-1)).toEqual(['forward', false])
+  })
+  it('stays when the doorway itself is where she was sent', async () => {
+    const { ticks, controls, plan } = await rest({ x: 5, y: 64, z: 0, rangeSq: 0 })
+    plan()
+    await ticks(6)
+    await new Promise((r) => setTimeout(r, DOORWAY_REST_MS + 50))
+    await ticks(6)
+    expect(controls).toEqual([])
   })
 })
