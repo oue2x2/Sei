@@ -203,7 +203,24 @@ function Companion.Despawn(reason, opts)
     -- callback may never fire, which is fine. One event for a follow too
     -- (two POSTs can arrive in either order).
     step("Events.Post", function() Events.Post("despawned", gone) end)
-    local ok, err = pcall(function() inst:Remove() end)
+    -- Remove tells everything listening for her "onremove" before it takes
+    -- her apart, and one handler that throws stops it half way: the body is
+    -- out of the entity list but never retired, and the shard's Lua stopped
+    -- answering summons after it (deep sweep 261212: a boss that left the
+    -- world while it still had her as its target left a combat handler with
+    -- no replica behind). Run each handler guarded, so the removal finishes.
+    pcall(function()
+        local listeners = inst.event_listeners ~= nil and inst.event_listeners.onremove or nil
+        for who, fns in pairs(listeners or {}) do
+            for i, fn in ipairs(fns) do
+                fns[i] = function(...)
+                    local ok, err = pcall(fn, ...)
+                    if not ok then print("[sei] removal: skipped a handler of " .. tostring(who) .. " that threw (" .. tostring(err) .. ")") end
+                end
+            end
+        end
+    end)
+    local ok, err = xpcall(function() inst:Remove() end, debug.traceback)
     if ok then print("[sei] despawned (" .. tostring(reason or "") .. "): body removed") end
     if not ok then
         print("[sei] Remove() failed, parking the body: " .. tostring(err))
