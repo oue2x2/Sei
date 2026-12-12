@@ -69,8 +69,30 @@ export async function closeContainerSession() {
   }
 }
 
+// 261212 (review): mineflayer moves items in the OPEN WINDOW's copy of her
+// inventory and only writes them back to bot.inventory when the window
+// closes. With a container open, bot.inventory is the bag as it was before
+// the open, so a count before and after a transfer always came out equal.
+function bagItems(bot) {
+  try {
+    const w = SESSION.container
+    if (w && typeof w.items === 'function') return w.items() ?? []
+  } catch {}
+  try { return bot.inventory.items() ?? [] } catch { return [] }
+}
+
 function countInBag(bot, name) {
-  try { return bot.inventory.items().filter((i) => i.name === name).reduce((n, i) => n + (i.count ?? 0), 0) } catch { return 0 }
+  return bagItems(bot).filter((i) => i?.name === name).reduce((n, i) => n + (i.count ?? 0), 0)
+}
+
+// A deposit that stops part way (the chest filled up) leaves the rest of the
+// stack on the cursor, in no slot at all. It is still hers: it goes back into
+// her inventory when the window closes.
+function onCursor(name) {
+  try {
+    const held = SESSION.container?.selectedItem
+    return held?.name === name ? (held.count ?? 0) : 0
+  } catch { return 0 }
 }
 
 function itemIdByName(bot, name) {
@@ -215,7 +237,7 @@ export async function depositItemAction(args, bot, config) {
 
   const { item } = args
   const count = args.count ?? 1
-  const invItem = bot.inventory.items().find((i) => i.name === item)
+  const invItem = bagItems(bot).find((i) => i.name === item)
   if (!invItem) {
     // 261111: armor is put on automatically, so say where it is.
     if (wornArmor(bot).some((w) => w.item.name === item)) return `no ${item} to deposit: you are wearing it`
@@ -235,7 +257,7 @@ export async function depositItemAction(args, bot, config) {
     .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${actualCount} ${item}` })
     .catch((err) => {
       const r = reason(err)
-      const moved = carried - countInBag(bot, item)
+      const moved = carried - countInBag(bot, item) - onCursor(item)
       if (moved > 0) { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${moved} of ${actualCount} ${item}, then the ${SESSION.name ?? 'container'} was full. You still carry the rest` }
       if (/destination full/i.test(String(err?.message ?? err))) return `deposit ${item} failed: the ${SESSION.name ?? 'container'} is full, nothing went in. Use another chest`
       return r ? `deposit ${item} failed: ${r}` : `deposit ${item} failed`
