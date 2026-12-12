@@ -24,8 +24,17 @@ export async function sleepAction(args, bot, config, _deps) {
   const signal = config?.signal
   if (signal?.aborted) return 'aborted'
 
-  // Pitfall 4: refuse during day BEFORE calling bot.sleep.
-  if (bot.time?.isDay) return 'cannot sleep during day'
+  // 261212 (deep sweep): a bed used in the nether or the End EXPLODES (a
+  // blast bigger than TNT, with fire). The time check below passes there at
+  // night, so sleep() set the bed off next to the player.
+  const dim = String(bot.game?.dimension ?? '')
+  if (/nether|the_end/.test(dim)) {
+    return `cannot sleep here: a bed explodes when it is used in ${/nether/.test(dim) ? 'the nether' : 'the End'}, and the blast can kill you both. Beds only work in the overworld, so do not use this one and tell the player if they are about to`
+  }
+
+  // Pitfall 4: refuse during day BEFORE calling bot.sleep. A thunderstorm
+  // lets a player sleep at any hour (261212).
+  if (bot.time?.isDay && !(bot.isRaining && bot.thunderState > 0)) return 'cannot sleep during day'
 
   const block = await resolveBlock(args, bot)
   if (!block) return isStaleHandle(args) ? 'stale bed handle' : 'no bed found'
