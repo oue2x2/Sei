@@ -89,7 +89,7 @@ function blockIdsFor(bot, name) {
   const exact = mcData?.blocksByName?.[name]?.id
   if (typeof exact === 'number') return [exact]
   // A loose term ("log", "iron") the way gather reads it.
-  const ids = resolveTerm(name).map((n) => mcData?.blocksByName?.[n]?.id).filter((v) => typeof v === 'number')
+  const ids = resolveTerm(name, (n) => !!mcData?.blocksByName?.[n]).map((n) => mcData?.blocksByName?.[n]?.id).filter((v) => typeof v === 'number')
   return ids
 }
 

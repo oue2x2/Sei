@@ -419,6 +419,55 @@ describe('gatherAction — cobblestone comes from stone (261011)', () => {
   })
 })
 
+// 261212 (review): the names a model really sends next to a player's house.
+describe('gatherAction — a house is not a quarry (261212)', () => {
+  const mcData = createRequire(import.meta.url)('minecraft-data')('1.21.1')
+  function house(cells) {
+    const blocks = new Map(cells)
+    const bot = {
+      version: '1.21.1',
+      entity: { position: new Vec3(0, 64, 0) },
+      blockAt(p) { const name = blocks.get(`${p.x},${p.y},${p.z}`); return { name: name ?? 'air', position: p } },
+      findBlocks({ matching }) {
+        const hits = []
+        for (const [k, name] of blocks) {
+          const ok = Array.isArray(matching) ? matching.includes(mcData.blocksByName[name].id) : matching({ name })
+          if (!ok) continue
+          const [x, y, z] = k.split(',').map(Number)
+          hits.push(new Vec3(x, y, z))
+        }
+        return hits
+      },
+    }
+    const deps = {
+      goTo: vi.fn(async () => 'reached'),
+      digAction: vi.fn(async ({ x, y, z }) => { const k = `${x},${y},${z}`; const n = blocks.get(k); blocks.delete(k); return `dug ${n}` }),
+      sleep: async () => {},
+    }
+    return { blocks, bot, deps }
+  }
+  it.each(['oak_planks', 'stone_bricks', 'bricks', 'oak_stairs', 'Oak Planks', 'minecraft:oak_planks', 'glass', 'chests', 'oak_doors'])('gather(%s) leaves the wall alone', async (name) => {
+    const { blocks, bot, deps } = house([['1,64,0', 'oak_planks'], ['2,64,0', 'stone_bricks'], ['3,64,0', 'bricks'], ['4,64,0', 'oak_stairs'], ['5,64,0', 'glass'], ['6,64,0', 'chest'], ['7,64,0', 'oak_door']])
+    const r = await gatherAction({ name, count: 4 }, bot, {}, deps)
+    expect(r).toMatch(/^did not gather /)
+    expect(deps.digAction).not.toHaveBeenCalled()
+    expect(blocks.size).toBe(7)
+  })
+  it.each(['cobblestones', 'Cobblestone', 'cobbles', 'minecraft:cobblestone'])('gather(%s) mines stone, not the cobblestone wall', async (name) => {
+    const { blocks, bot, deps } = house([['1,64,0', 'cobblestone'], ['5,64,0', 'stone']])
+    const r = await gatherAction({ name, count: 1 }, bot, {}, deps)
+    expect(r).toMatch(/^gathered 1\/1 stone \(stone drops cobble(stone)?\)$/)
+    expect(blocks.has('1,64,0')).toBe(true)
+    expect(blocks.has('5,64,0')).toBe(false)
+  })
+  it('plain plurals of natural blocks still gather', async () => {
+    const { blocks, bot, deps } = house([['1,64,0', 'oak_log'], ['1,65,0', 'oak_leaves'], ['9,64,0', 'oak_planks']])
+    const r = await gatherAction({ name: 'oak_logs', count: 1 }, bot, {}, deps)
+    expect(r).toMatch(/^gathered 1\/1 oak_log/)
+    expect(blocks.has('9,64,0')).toBe(true)
+  })
+})
+
 // 261012 — quality eval mine_stone: "gathered 10/10 stone" with 7 to 9
 // cobblestone delivered. The count now comes from the inventory, the batch
 // mines on to make up lost drops, and the sweep tries a drop's own cell.

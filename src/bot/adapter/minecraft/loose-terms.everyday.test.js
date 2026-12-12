@@ -1,6 +1,6 @@
 // 261212 (deep sweep): the everyday words for blocks resolve to real IDs.
 import { describe, it, expect } from 'vitest'
-import { resolveTerm } from './loose-terms.js'
+import { singular, resolveTerm } from './loose-terms.js'
 
 describe('resolveTerm, everyday words', () => {
   it('an ore by the name of what it gives', () => {
@@ -35,5 +35,20 @@ describe('resolveTerm, everyday words', () => {
   })
   it('an unknown plural keeps both spellings for the caller to match', () => {
     expect(resolveTerm('cows')).toEqual(['cows', 'cow'])
+  })
+  it('an exact ID that ends in s never gets a made-up singular beside it', () => {
+    for (const id of ['oak_planks', 'stone_bricks', 'bricks', 'oak_stairs', 'iron_bars', 'oak_leaves', 'sweet_berries', 'cactus', 'deepslate_tiles']) expect(resolveTerm(id)).toEqual([id])
+    const known = (n) => ['cut_copper_stairs', 'cobblestone', 'chest', 'torch'].includes(n)
+    expect(resolveTerm('cut_copper_stairs', known)).toEqual(['cut_copper_stairs'])
+    expect(resolveTerm('cobblestones', known)).toEqual(['cobblestone'])
+    expect(resolveTerm('chests', known)).toEqual(['chest'])
+    expect(resolveTerm('Oak Planks')).toEqual(['oak_planks'])
+    expect(resolveTerm('minecraft:oak_log')).toEqual(['oak_log'])
+  })
+  it('singular() leaves real IDs alone', () => {
+    expect(singular('cobblestones')).toBe('cobblestone')
+    expect(singular('oak_planks')).toBe('oak_planks')
+    expect(singular('glass')).toBe('glass')
+    expect(singular('berries')).toBe('berries')
   })
 })

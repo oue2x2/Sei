@@ -79,20 +79,45 @@ const TABLE = {
  * @returns {string[]}   Array of MC block IDs. Always a fresh copy — safe
  *                       to mutate by the caller.
  */
-export function resolveTerm(name) {
-  // "Oak Logs" / "oak-log" / " coal ore " -> oak_logs / oak_log / coal_ore.
-  const lower = String(name ?? '').toLowerCase().trim().replace(/^minecraft:/, '').replace(/[\s-]+/g, '_')
+/** "Oak Logs" / "oak-log" / " minecraft:coal ore " -> oak_logs / oak_log / coal_ore. */
+export function normalizeTerm(name) {
+  return String(name ?? '').toLowerCase().trim().replace(/^minecraft:/, '').replace(/[\s-]+/g, '_')
+}
+
+// Block and item IDs that end in "s" as they are. A plural guess for one of
+// these invents a name ("oak_plank") that no list of real blocks knows, and
+// the checks that go over every resolved name then read it wrong.
+const ENDS_IN_S = /(planks|bricks|stairs|leaves|roots|bars|tiles|vines|sprouts|seeds|boots|leggings|shears|bookshelves|wart|berries|beans|scutes?|nylium|glass|grass|moss|cactus|fungus|lapis|quartz|froglight|candles?_cake|hanging_signs?)$/
+
+/**
+ * @param {string} name
+ * @param {(id: string) => boolean} [isKnown] is this a real block, item or
+ *   mob name in the running version? When given, a real name is returned as
+ *   it is and never gets a plural guess beside it.
+ */
+export function resolveTerm(name, isKnown) {
+  const lower = normalizeTerm(name)
   if (!lower) return []
   if (TABLE[lower]) return [...TABLE[lower]]
+  let known = false
+  try { known = typeof isKnown === 'function' && !!isKnown(lower) } catch { known = false }
+  if (known || ENDS_IN_S.test(lower)) return [lower]
   // A plural of a known word or of an exact ID ("diamonds", "oak_logs",
-  // "trees"). Words that end in s on their own ("planks", "leaves",
-  // "grass", "glass") are table keys or exact IDs and never get here cut.
+  // "trees", "cobblestones").
   if (lower.length > 3 && lower.endsWith('s') && !lower.endsWith('ss')) {
     const one = lower.replace(/ies$/, 'y').replace(/s$/, '')
     if (TABLE[one]) return [...TABLE[one]]
+    try { if (typeof isKnown === 'function' && isKnown(one)) return [one] } catch {}
     return [lower, one]
   }
   return [lower]
+}
+
+/** The word without a plural "s", when that is a different word. */
+export function singular(name) {
+  const lower = normalizeTerm(name)
+  if (lower.length > 3 && lower.endsWith('s') && !lower.endsWith('ss') && !ENDS_IN_S.test(lower)) return lower.replace(/ies$/, 'y').replace(/s$/, '')
+  return lower
 }
 
 /**

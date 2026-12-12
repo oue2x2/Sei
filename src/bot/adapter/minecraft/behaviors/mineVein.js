@@ -35,7 +35,7 @@
 
 import { Vec3 } from 'vec3'
 import mcDataLib from 'minecraft-data'
-import { resolveTerm } from '../loose-terms.js'
+import { resolveTerm, normalizeTerm, singular } from '../loose-terms.js'
 import { CROPS, isBuiltType, leaveAloneWhy } from './leaveAlone.js'
 import { goTo as realGoTo, waitForReflexClear, dropWalkOpts } from './pathfind.js'
 import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig, AIR_STOP_PREFIX, PROTECTED_PREFIX, LAVA_PREFIX } from './dig.js'
@@ -227,14 +227,18 @@ export async function gatherAction(args, bot, config, _deps) {
     if (typeof args?.name !== 'string') return 'must specify name or x,y,z'
     // 261011: cobblestone is the DROP of stone. gather("cobblestone") used to
     // look for placed cobblestone blocks, which is usually a player's build.
-    const sourceBlock = MINED_FROM[String(args.name).toLowerCase().trim()]
+    // 261212 (review): "cobblestones" and "Cobblestone " name the same drop.
+    const asked = normalizeTerm(args.name)
+    const dropName = MINED_FROM[asked] ? asked : singular(asked)
+    const sourceBlock = MINED_FROM[dropName]
     if (sourceBlock) {
-      dropNote = ` (${sourceBlock} drops ${String(args.name).toLowerCase().trim()})`
+      dropNote = ` (${sourceBlock} drops ${dropName})`
       args = { ...args, name: sourceBlock }
     }
-    const ids = resolveTerm(args.name)
     let mcData
     try { mcData = mcDataLib(bot.version) } catch { mcData = null }
+    const isKnown = (n) => !!(mcData?.blocksByName?.[n] || mcData?.itemsByName?.[n])
+    const ids = resolveTerm(args.name, isKnown)
     if (mcData?.blocksByName) {
       const idNums = ids.map(n => mcData.blocksByName[n]?.id).filter(v => typeof v === 'number')
       matching = idNums.length ? idNums : ((b) => ids.includes(b?.name))
@@ -247,7 +251,10 @@ export async function gatherAction(args, bot, config, _deps) {
     // 261212 (deep sweep): planks, glass, doors, chests and the like only
     // exist placed. The nearest one is somebody's build (gather("planks")
     // took the player's roof apart).
-    if (ids.length && ids.every(isBuiltType)) {
+    // Judged on the names that are real blocks here: a guessed spelling next
+    // to the real one ("oak_plank") must not switch the check off.
+    const realIds = mcData?.blocksByName ? ids.filter((n) => mcData.blocksByName[n]) : ids
+    if (realIds.length && realIds.every(isBuiltType)) {
       const craft = /planks$/.test(String(args.name)) ? ' Planks are crafted from logs: craft them.' : ''
       return `did not gather ${args.name}: every ${args.name} block out there was placed by someone or belongs to a structure, and the nearest is most likely part of the player's build.${craft} If the player asked you to take a specific one down, use dig with its coordinates`
     }
@@ -654,7 +661,7 @@ export async function gatherAction(args, bot, config, _deps) {
     // gather of 8 logs came back with 13). Only a sweep that leaves the batch
     // short opens the extra digs, up to digCap.
     const cycleCap = cycle === 0 ? Math.min(want, digCap) : digCap
-    while (got() < want && progress.dug < cycleCap && !progress.noHarvest && !(progress.refused >= 2) && progress.airBreaks < MAX_AIR_BREAKS) {
+    while (got() < want && progress.dug < cycleCap && !progress.noHarvest && !progress.fight && !(progress.refused >= 2) && progress.airBreaks < MAX_AIR_BREAKS) {
       let roundAnchor
       if (firstRound) {
         firstRound = false

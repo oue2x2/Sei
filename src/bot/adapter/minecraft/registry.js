@@ -585,10 +585,10 @@ export function createDefaultRegistry({ visionEnabled = false } = {}) {
       maxDistance: z.number().min(1).max(128).default(64),
     }),
     async (args, bot) => {
-      const ids = resolveTerm(args.name)
-      if (!ids.length) return { found: false, reason: `no known IDs for ${args.name}` }
       let mcData
       try { mcData = mcDataLib(bot.version) } catch { mcData = null }
+      const ids = resolveTerm(args.name, (n) => !!(mcData?.blocksByName?.[n] || mcData?.itemsByName?.[n] || mcData?.entitiesByName?.[n]))
+      if (!ids.length) return { found: false, reason: `no known IDs for ${args.name}` }
       let matching
       if (mcData?.blocksByName) {
         const idNums = ids.map(n => mcData.blocksByName[n]?.id).filter(v => v != null)
