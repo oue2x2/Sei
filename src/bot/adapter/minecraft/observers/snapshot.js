@@ -14,6 +14,7 @@ import { sameNameDeathTag, lowHpFoodText } from '../../../brain/promptLibrary.js
 import { givenDropFor } from './givenDrops.js'
 import { trackItemSources, pickupSourcesSince } from './itemSources.js'
 import { HOSTILE_MOBS } from '../behaviors/hostiles.js'
+import { petTag } from './pets.js'
 import { CRITICAL_HP, attackRunState, attackInFlightSuffix, lowHpFacts } from '../behaviors/attack.js'
 import { setHandles, HANDLE_TTL_MS } from './targeting.js'
 import { getCraftableEntries } from './craftable.js'
@@ -603,6 +604,11 @@ export function composeSnapshot(bot, opts = {}) {
       // 260618: mark fellow AI companions so the model treats them as teammates
       // (coordinate / direct) and never mistakes one for the human player.
       if (e.username && companions.includes(e.username)) label = `${e.username} (companion)`
+      // 261212 (deep sweep): a tamed animal says whose it is (pets.js).
+      if (!e.username) {
+        const pet = petTag(bot, e)
+        if (pet) label = `${label} (${pet}, never attack it)`
+      }
       const x = Math.round(e.position.x)
       const y = Math.round(e.position.y)
       const z = Math.round(e.position.z)
