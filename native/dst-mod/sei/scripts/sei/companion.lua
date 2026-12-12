@@ -175,6 +175,14 @@ function Companion.Despawn(reason, opts)
     pcall(function() inst:ClearBufferedAction() end)
     if inst.components.locomotor ~= nil then pcall(function() inst.components.locomotor:Stop() end) end
     if inst.components.combat ~= nil then pcall(function() inst.components.combat:SetTarget(nil) end) end
+    -- Out of bed first, like a leaving player (player_common OnDespawn): a
+    -- body removed while asleep leaves the tent or bedroll "occupied" for
+    -- good, and its next hit or fire wakes a sleeper that no longer exists.
+    if inst.sleepingbag ~= nil then
+        local bed = inst.sleepingbag
+        pcall(function() bed.components.sleepingbag:DoWakeUp(true) end)
+        inst.sleepingbag = nil
+    end
     local gone = { reason = tostring(reason or "") }
     local dead = inst.components.health ~= nil and inst.components.health:IsDead()
     if opts ~= nil and opts.migrate ~= nil and not dead then
