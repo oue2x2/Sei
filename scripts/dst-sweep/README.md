@@ -88,6 +88,21 @@ next one restarts the cluster from its last save.
 | `boat` | the host sails off: she waits on land (never in the water, never onto the boat) and rejoins when they land |
 | `host-ghost`, `host-ghost-night` | the host dies: the brain hears it, a give to the ghost takes only a telltale heart, the heart revives them; at night with no light too |
 | `auto-eat` | the hunger reflex eats once, no failed-eat loop, Wigfrid skips berries |
+| `seq-day1` | day 1 through her real verbs in order: twigs, grass, flint, axe, logs, pickaxe, rocks, campfire, cook, chest |
+| `full-inventory` | 15 full slots: the snapshot says FULL; gather, pickup and take end at once and say why, nothing is lost or claimed |
+| `backpack` | things in a worn backpack: in the snapshot, and eat / equip / cook / drop / give / the hunger reflex find them |
+| `host-gives` | the host's own Give, Feed and Heal on her |
+| `crockpot` | fill the pot with cook(), it starts at four, pick() collects the dish; refusals say why |
+| `chest-edge` | what she lacks, more than she has, an ice box (by name, refusing logs), a chest the host has open, a burnt chest |
+| `hunt-moving` | a rabbit that runs, a bird that flies off, a target that leaves alive: never "killed" |
+| `sleep` | a tent at night with no light, staying asleep, waking on an order and at daybreak, by day, Wickerbottom |
+| `build-place` | a taken spot, a spot 22 away, wall pieces, recipes by the name the game shows |
+| `rain-tools`, `tool-on-ground` | soaked hands and an axe on the ground: she picks it back up |
+| `night-mid-task`, `hounds-mid-task` | night or two hounds land in the middle of a gather |
+| `giants`, `mobs`, `mobs-2`, `mobs-3` | 16 giants and ~70 mobs set on her a few at a time (she cannot die): no Lua error, she still takes orders |
+| `world-events` | lightning, meteor, sinkhole, fire, freeze, knock-out, goo, full moon, earthquake, teleport staff, zero sanity and hunger |
+| `despawn-throws` | a handler on her removal throws (a boss that left mid-fight): the body is still removed and the next summon works |
+| `survivors-kit` | every survivor: what she spawns with against the game's starting kit, Wormwood and logs, Wigfrid and Wurt diets |
 | `host-quits` | the host saves and quits with her out: what she carried is saved on the ground; Play again gives one body |
 
 ## Limits

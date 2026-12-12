@@ -258,7 +258,8 @@ export class Cluster {
   }
 
   private onLine(ln: string, s: Shard) {
-    if (ERROR_RE.test(ln) && !/\[sw-/.test(ln)) this.errors.push({ shard: s, at: Date.now(), scenario: this.scenario, line: ln.slice(0, 400) });
+    // "[sei] removal: skipped a handler" is the helper containing someone else's throw (despawn-throws).
+    if (ERROR_RE.test(ln) && !/\[sw-|\[sei\] removal: skipped a handler/.test(ln)) this.errors.push({ shard: s, at: Date.now(), scenario: this.scenario, line: ln.slice(0, 400) });
     for (const f of [...this.lineListeners]) { try { f(ln, s); } catch { /* listener */ } }
     const m = /\[sw-([\w-]+)\] (\{.*\}|\[\])\s*$/.exec(ln);
     if (!m) return;

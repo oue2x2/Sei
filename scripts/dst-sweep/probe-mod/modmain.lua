@@ -334,6 +334,64 @@ function SW.cleanup()
     out("cleanup", { removed = n })
 end
 
+-- ── deep sweep (gameplay sequences) ─────────────────────────────────────────
+-- Spawn `prefab` at an offset from the body (or the first player), awake.
+function SW.put(prefab, dx, dz, stack)
+    local ref = SW.body() or G.AllPlayers[1]
+    if ref == nil then out("put", { ok = false }) return end
+    local x, _, z = ref.Transform:GetWorldPosition()
+    local e = G.SpawnPrefab(prefab)
+    if e == nil then out("put", { ok = false, prefab = prefab }) return end
+    e.Transform:SetPosition(x + (dx or 0), 0, z + (dz or 0))
+    e.entity:SetCanSleep(false)
+    e.sw_spawned = true
+    if stack ~= nil and e.components.stackable ~= nil then e.components.stackable:SetStackSize(stack) end
+    out("put", { ok = true, prefab = prefab, guid = e.GUID })
+    return e
+end
+
+-- Clear the ground around the body: everything that is not a player, so a
+-- scenario's counts only see what it placed.
+function SW.clear(r)
+    local ref = SW.body() or G.AllPlayers[1]
+    if ref == nil then return end
+    local x, _, z = ref.Transform:GetWorldPosition()
+    local n = 0
+    for _, e in G.ipairs(G.TheSim:FindEntities(x, 0, z, r or 30, nil, { "player", "INLIMBO", "multiplayer_portal", "FX", "CLASSIFIED" })) do
+        if e:IsValid() and e.prefab ~= nil and e.entity:GetParent() == nil and e.Transform ~= nil and e ~= G.TheWorld then
+            e:Remove(); n = n + 1
+        end
+    end
+    out("clear", { removed = n })
+end
+
+-- Empty the body's inventory (deleting it) and reset its vitals.
+function SW.reset()
+    local b = SW.body()
+    if b == nil then out("reset", { ok = false }) return end
+    local c = b.components.inventory
+    for _, it in G.pairs(c:FindItems(function() return true end)) do it:Remove() end
+    for _, it in G.pairs(c.equipslots) do it:Remove() end
+    b.components.health:SetPercent(1)
+    b.components.hunger:SetPercent(1)
+    b.components.sanity:SetPercent(1)
+    if b.components.moisture ~= nil then b.components.moisture:SetPercent(0) end
+    if b.components.temperature ~= nil then b.components.temperature:SetTemperature(25) end
+    out("reset", { ok = true })
+end
+
+-- What a container holds, by prefab.
+function SW.contents(guid)
+    local e = G.Ents[guid]
+    local o = {}
+    if e ~= nil and e.components.container ~= nil then
+        for _, it in G.pairs(e.components.container.slots) do
+            o[it.prefab] = (o[it.prefab] or 0) + (it.components.stackable ~= nil and it.components.stackable:StackSize() or 1)
+        end
+    end
+    out("contents", o)
+end
+
 -- Move a player to walkable ground about `r` away (a wormhole / Lazy
 -- Deserter trip, as far as the body can tell).
 function SW.hostFar(userid, r)
