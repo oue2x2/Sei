@@ -1,4 +1,5 @@
 import pkg from 'mineflayer-pathfinder'
+import { Vec3 } from 'vec3'
 const { Movements, goals } = pkg
 
 /** @typedef {'reached' | 'cant_reach' | 'timeout' | 'no_bot' | 'aborted'} PathfindResult */
@@ -119,6 +120,28 @@ export function companionMovements(bot, opts = {}) {
  * Only the follow catch-up (walking after a player who used the portal)
  * passes { portals: true }.
  */
+/**
+ * 'on' when the block at x,y,z (or the one above, a body is two tall) is a
+ * portal, 'next' when one touches it, else null. Exported for tests.
+ */
+export function portalNear(bot, x, y, z) {
+  const ids = new Set()
+  const blocks = bot?.registry?.blocksByName
+  for (const name of PORTAL_NAMES) { const id = blocks?.[name]?.id; if (id != null) ids.add(id) }
+  if (!ids.size || typeof bot?.blockAt !== 'function' || ![x, y, z].every(Number.isFinite)) return null
+  const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z)
+  const isPortal = (dx, dy, dz) => {
+    try { const b = bot.blockAt(new Vec3(fx + dx, fy + dy, fz + dz)); return !!b && (ids.has(b.type) || PORTAL_NAMES.includes(b.name)) } catch { return false }
+  }
+  if (isPortal(0, 0, 0) || isPortal(0, 1, 0)) return 'on'
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+    if ((dx || dy || dz) && isPortal(dx, dy, dz)) return 'next'
+  }
+  return null
+}
+
+const PORTAL_NAMES = ['nether_portal', 'end_portal', 'end_gateway']
+
 export function avoidPortals(bot, m) {
   const blocks = bot?.registry?.blocksByName
   if (!blocks || !m?.blocksToAvoid?.add) return
@@ -300,6 +323,16 @@ export async function goTo(bot, x, y, z, range = 1, timeoutMs = 12000, signal = 
   // get out" route was ALWAYS allowed — pathfinder was never the blocker. Set it
   // explicitly and keep it permissive so dropping to escape beats tunnelling.
   // 261011: no sprinting (see companionMovements).
+  // 261212 review: walks avoid portal blocks (avoidPortals), but a walk TO a
+  // portal (the model sent her into one on purpose) must be allowed in, and
+  // onto the portal cell itself, not stop a block short.
+  if (opts.portals == null && !opts.xz && !Number.isFinite(opts.reach)) {
+    const at = portalNear(bot, x, y, z)
+    if (at) {
+      opts = { ...opts, portals: true }
+      if (at === 'on') range = 0
+    }
+  }
   bot.pathfinder.setMovements(companionMovements(bot, opts))
   // opts.reach: walk until the block at x,y,z is within dig reach (gather,
   // dig cuboids) instead of within `range` of the feet.
