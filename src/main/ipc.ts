@@ -1970,6 +1970,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         // because a null prevGrid is a legal state (the first tick of every
         // session). Anything the service reads off a tick must be declared here.
         gridSmall: z.string().max(4_000_000).optional(),
+        gridNow: z.string().max(4_000_000).optional(),
         capturedAt: z.number(),
         frameAges: z.array(z.number()).max(16).default([]),
         text: z.string().max(4000).optional(),

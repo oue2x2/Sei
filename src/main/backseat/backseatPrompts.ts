@@ -649,6 +649,9 @@ export function tickNote(args: {
   /** On a 'switch' jolt: seconds since the last change signal, i.e. how long
    *  they have been on the new content. */
   sinceSwitchS?: number;
+  /** 261213: a user turn carries the newest frame again as its own last
+   *  image, labelled as the screen right now. */
+  nowImage?: boolean;
   /** 261213: the switch was a hard cut looked at after the short dwell, so
    *  the older frames still show what came before it. */
   fastSwitch?: boolean;
@@ -746,10 +749,15 @@ export function tickNote(args: {
       // kill banner that landed mid-sentence were all answered as the
       // present. The older frames reach back to when they started, as
       // history, and the note says plainly which one is now.
-      '[System note, not the player speaking: the last frame is their screen right now, as they ' +
-      'finished saying this. The frames before it go back to around when they started saying it. ' +
-      'Anything in those that is not in the last frame (a menu or map they closed, a place they left) ' +
-      'is gone now, so when the frames disagree, go by the last one.' +
+      (args.nowImage
+        ? '[System note, not the player speaking: the last image is their screen right now, as they ' +
+          'finished saying this. The grid before it is the few seconds leading up to it, history only. ' +
+          'Anything in the grid that is not in the last image (a menu or map they closed, a place they ' +
+          'left) is gone now, so describe and answer from the last image.'
+        : '[System note, not the player speaking: the last frame is their screen right now, as they ' +
+          'finished saying this. The frames before it go back to around when they started saying it. ' +
+          'Anything in those that is not in the last frame (a menu or map they closed, a place they left) ' +
+          'is gone now, so when the frames disagree, go by the last one.') +
       `${prev}${extras} Answer them, talking about it as their screen, never as ` +
       // 261010: the dog-house question pulled the player's real dog from
       // memory into the answer, and later looks then read that back as fact.

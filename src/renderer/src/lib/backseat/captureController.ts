@@ -91,6 +91,8 @@ interface Grid {
   dataUrl: string;
   /** The same grid at PREV_GRID_SCALE, for main to send back next tick. */
   smallUrl: string;
+  /** 261213: the newest cell alone (only when the grid has more than one). */
+  nowUrl?: string;
   /** Capture time of the NEWEST cell, not of the composite. */
   capturedAt: number;
   /** Age of each drawn cell in seconds before capturedAt, oldest first. */
@@ -863,6 +865,7 @@ export async function startCapture(
       joltReason?: 'gain' | 'color' | 'switch' | 'hud';
       sinceSwitchS?: number;
       fastSwitch?: boolean;
+      gridNow?: string;
       transcript?: string;
       mic?: { ttsGapMs: number | null; shareVoice?: boolean | null };
       lineId?: string;
@@ -1285,6 +1288,7 @@ export async function startCapture(
       if (stopped) return false;
       const out = await sendTick('user', grid, {
         text,
+        ...(grid.nowUrl ? { gridNow: grid.nowUrl } : {}),
         transcript,
         ...(micInfo ? { mic: micInfo } : {}),
         ...(lineId ? { lineId } : {}),

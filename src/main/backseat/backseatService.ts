@@ -1289,6 +1289,7 @@ async function runTurn(
     transcript: tick.transcript,
     shareLabel: tick.shareLabel,
     frameAges: tick.frameAges,
+    ...(tick.kind === 'user' && tick.gridNow ? { nowImage: true } : {}),
     secondsSincePrevGrid: prev ? prevAge / 1000 : undefined,
     recentOpeners: recentOpeners(history.filter((m) => m.role === 'companion').map((m) => m.text)),
     ...(tick.kind === 'start' && s.resumedAfterMs !== null ? { resumedAfterS: s.resumedAfterMs / 1000 } : {}),
@@ -1299,9 +1300,11 @@ async function runTurn(
     type: 'image',
     source: { type: 'base64', media_type: 'image/jpeg', data },
   });
+  const nowImage = tick.kind === 'user' && tick.gridNow ? tick.gridNow : null;
   const content: unknown[] = [
     ...(prev ? [image(strip(prev.data))] : []),
     image(strip(tick.grid)),
+    ...(nowImage ? [{ type: 'text', text: 'Their screen right now:' }, image(strip(nowImage))] : []),
     {
       type: 'text',
       text: `${tick.kind === 'user' ? `${note}\n\n${tick.text ?? ''}` : note}\n${clockTailNote()}`,

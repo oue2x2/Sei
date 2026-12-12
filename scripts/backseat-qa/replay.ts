@@ -244,6 +244,7 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
       jpeg: grid,
       dataUrl: `data:image/jpeg;base64,${grid.toString('base64')}`,
       smallUrl: `data:image/jpeg;base64,${small.toString('base64')}`,
+      ...(picked.length > 1 ? { nowUrl: `data:image/jpeg;base64,${cellJpeg(picked[picked.length - 1].cell).toString('base64')}` } : {}),
       capturedAt: newestAt,
       ages: picked.map((s) => Math.round(newestAt - s.at) / 1000),
       cellsVt: picked.map((s) => s.cell / 10),
@@ -471,7 +472,7 @@ async function run(id: string, prepDir: string, outDir: string): Promise<void> {
     pinned = null;
     if (!grid) return;
     const u = sc.utter![idx];
-    await sendTick('user', grid, { text }, { utter: idx, speechEndVt: u ? u.at + u.dur : null, gridAgeAtSendS: Math.round((Date.now() - grid.capturedAt) / 100) / 10 });
+    await sendTick('user', grid, { text, ...(grid.nowUrl ? { gridNow: grid.nowUrl } : {}) }, { utter: idx, speechEndVt: u ? u.at + u.dur : null, gridAgeAtSendS: Math.round((Date.now() - grid.capturedAt) / 100) / 10 });
   };
   const fillerHold = createFillerHold({
     deliver: (text, span) => void sendUserTick(text, span!),

@@ -669,6 +669,11 @@ export interface BackseatTick {
   /** The same grid at PREV_GRID_SCALE. Main holds onto it and sends it back
    *  with the NEXT tick as "what you were looking at last time". */
   gridSmall?: string;
+  /** 261213: on a 'user' tick, the grid's newest frame on its own. Main shows
+   *  it after the grid as "their screen right now": in QA the model kept
+   *  describing a map the player had closed from an older cell even when the
+   *  note said the last cell was the present. */
+  gridNow?: string;
   capturedAt: number;
   /** The player's message on a 'user' tick. Absent otherwise. */
   text?: string;

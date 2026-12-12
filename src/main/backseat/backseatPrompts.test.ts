@@ -132,6 +132,12 @@ describe('tickNote: the newest frame is the present (261213)', () => {
     expect(n).not.toContain('started saying this.');
   });
 
+  it('with a separate now-image, tells the player turn to answer from it', () => {
+    const n = tickNote({ ...base, kind: 'user', frameAges: [6, 3, 0], nowImage: true });
+    expect(n).toContain('the last image is their screen right now');
+    expect(n).toContain('describe and answer from the last image');
+  });
+
   it('marks the last frame as now on every look', () => {
     expect(tickNote({ ...base, kind: 'idle', frameAges: [3, 0] })).toContain('The last one is the screen right now');
     expect(tickNote({ ...base, kind: 'idle', frameAges: [0] })).toContain('It is the screen right now');

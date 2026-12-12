@@ -397,6 +397,7 @@ function round3n(n: number | null): number | null {
 async function composite(anchorAt: number | null): Promise<{
   dataUrl: string;
   smallUrl: string;
+  nowUrl?: string;
   capturedAt: number;
   ages: number[];
   dropped: number;
@@ -440,6 +441,9 @@ async function composite(anchorAt: number | null): Promise<{
   return {
     dataUrl: `data:image/jpeg;base64,${await b64(blob)}`,
     smallUrl: `data:image/jpeg;base64,${await b64(small)}`,
+    // 261213: the newest frame on its own, for the player's turn, which
+    // shows it as a separate "right now" image after the grid.
+    ...(picked.length > 1 ? { nowUrl: `data:image/jpeg;base64,${await b64(picked[picked.length - 1].jpeg)}` } : {}),
     capturedAt: newestAt,
     ages: picked.map((s) => Math.round(newestAt - s.at) / 1000),
     dropped: Math.max(0, GRID_OFFSETS_S.length - picked.length),
