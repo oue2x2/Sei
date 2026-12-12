@@ -127,6 +127,14 @@ body (`x`, `z` = dx, dz, one decimal); the bot stores them absolute.
 }
 ```
 
+- Helper 0.3.5 adds to `self`: `pack` (the worn backpack's items, same
+  shape as `inv`; absent without a backpack) and `free` (empty slots left,
+  bag and backpack together; 0 = full). An item carries `n`, the game's
+  display name, when it reads unlike the prefab id (`"Telltale Heart"` for
+  `reviver`). An entity carries `c` (how many ingredients an idle crock pot
+  holds) or `pr` (what a finished pot, drying rack or bee box gives); the
+  flags gain `cooking`, and `harvest` now also marks a done drying rack and
+  a bee box with honey.
 - `full: true` replaces the whole entity set. The mod sends a full frame
   first, every 12th tick, and whenever the bot answers `{"full": true}`
   (it does so until it has seen one).
@@ -185,6 +193,18 @@ Command kinds (`sei/commands.lua` dispatch):
 | `give` (0.3.0) | `item` (prefab), `count?`, `guid` or `userid` (player) | slotted (walks over, then gives) | `gave 2 berries to Steve` / `no berries in inventory` |
 | `resync` | | immediate | `ok` |
 | `despawn` | | immediate; body removed | `despawning`, then `despawned` event |
+
+Results that say why (0.3.5): a full bag ends `gather`, `PICK`, `PICKUP`,
+`HARVEST` and a `take` with `... your inventory is full: drop, store, eat or
+use something first` (nothing is left on the cursor, see `sei/bag.lua`);
+`store` says `the icebox does not take log` or `the treasurechest is full`;
+`SLEEPIN` is refused with the game's own reason (`it is day: ...`, `too
+hungry to sleep: eat first`, `this survivor never sleeps`, danger close) and
+succeeds with `asleep in the tent. ...`; `attack` on a target that leaves
+the world alive ends `rabbit got away (...); nothing killed`; `HARVEST`
+answers `collected meatballs from the cookpot`; a `build` by the name the
+game shows (`thermal stone`) resolves to its recipe id; a gather that ran
+out of time in a fight ends `...; a fight with hound got in the way`.
 
 Work actions (CHOP/MINE/DIG/HAMMER) are re-issued until the target's
 `*_workable` tag drops. A slotted command replaces the previous one (its
