@@ -133,7 +133,7 @@ export function createSnapshotComposer({
         const ways = rezList(self.rez)
         const blocked = rezBlocked(self.rezSpent, self.rezCharging)
         lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | you are a GHOST: you died and float as a ghost until something revives you${self.reviving ? ' | COMING BACK TO LIFE right now' : ''}`)
-        lines.push(`ghost: you can move, follow and talk, nothing else (no gathering, crafting, fighting or carrying). Ways back you know: ${ways || 'none yet'}${blocked ? `; not usable: ${blocked}` : ''}. A player can also give you a telltale heart.`)
+        lines.push(`ghost: you can move, follow, talk and haunt your way back (revive), nothing else (no gathering, crafting, fighting or carrying). Ways back you know: ${ways || 'none yet'}${blocked ? `; not usable: ${blocked}` : ''}. A player can also give you a telltale heart.`)
       } else {
         const warn = []
         if (self.freezing) warn.push('FREEZING')
@@ -164,6 +164,11 @@ export function createSnapshotComposer({
         if (habits.length) lines.push(`your_habits (done on your own lately): ${habits.join('; ')}`)
         const alerts = computeAlerts(state)
         if (alerts.length) lines.push(`heads_up: ${alerts.map((a) => a.text).join('; ')}`)
+        // Ghost mode: a Meat Effigy she is linked to brings her back if she dies.
+        if (self.effigy === true) lines.push('effigy: you are linked to a Meat Effigy; if you die, you come back to life at it')
+        else if (self.effigy === false && state.nearby((e) => e.prefab === 'resurrectionstatue').length) {
+          lines.push('effigy: there is a Meat Effigy nearby you are not linked to; linkEffigy() links you (costs some health), and then if you die you come back to life at it')
+        }
       }
 
       const all = state.nearby()

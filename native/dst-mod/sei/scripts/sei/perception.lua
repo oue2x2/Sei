@@ -211,6 +211,11 @@ local function selfBlock(inst)
         end
         if inst:HasTag("reviving") then s.reviving = true end
     end
+    -- 0.3.5 ghost mode: is she linked to a Meat Effigy (it brings her back)?
+    if inst.sei ~= nil and inst.sei.ghostMode and inst.components.attuner ~= nil then
+        local e = inst.components.attuner:GetAttunedTarget("remoteresurrector")
+        s.effigy = e ~= nil and e:IsValid()
+    end
     return s
 end
 

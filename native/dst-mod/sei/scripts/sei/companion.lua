@@ -144,7 +144,24 @@ function Companion.OnPlayerMigrating(data)
     if inst == nil or not inst:IsValid() or inst.sei == nil or not inst.sei.shardFollow then return end
     local who = data ~= nil and data.player or nil
     if who == nil or who == inst or who ~= inst.sei.follow then return end
-    if inst.components.health ~= nil and inst.components.health:IsDead() then return end
+    local dying = inst.components.health ~= nil and inst.components.health:IsDead()
+    -- 0.3.5 ghost mode: the host left during her death animation. She
+    -- becomes a ghost in a moment; she follows then (sei/ghost.lua), or
+    -- she would float alone on a shard nobody is on.
+    if dying and inst.sei.ghostMode and not inst:HasTag("playerghost") then
+        inst.sei.followAfterDeath = {
+            at = GetTime(),
+            move = {
+                userid = who.userid or "",
+                name = who.name or "",
+                worldid = data.worldid ~= nil and tostring(data.worldid) or "",
+                from = TheShard ~= nil and tostring(TheShard:GetShardId()) or "",
+                ghost = true,
+            },
+        }
+        return
+    end
+    if dying then return end
     -- 0.3.5: a ghost (health above 0 again, so not IsDead) follows only in
     -- ghost mode, and arrives as a ghost. In respawn mode the app is about
     -- to respawn her next to the host anyway; mid-revival she stays.

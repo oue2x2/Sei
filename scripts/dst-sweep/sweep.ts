@@ -1239,16 +1239,22 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: 'ghost-effigy', title: 'ghost mode: a Meat Effigy linked to her (ownerless attune) brings her back there',
+    id: 'ghost-effigy', title: 'ghost mode: she links herself (linkEffigy, ownerless attune) to a Meat Effigy someone else placed; it brings her back there',
     async run(x) {
       await x.host('Master');
       const s = await x.summon({ dst: { death_mode: 'ghost' } });
       x.c.con('Master', 'SW.rezScan(false)');
-      await sleep(1000);
-      const ef = await x.c.ask('Master', 'effigy', 'SW.effigy(25)');
-      x.check(ef?.ok && ef.attuned, `effigy linked to her (${JSON.stringify(ef)})`);
+      // An effigy she did not build (nobody is linked to it).
+      const placed = await x.c.ask('Master', 'near', 'SW.near("resurrectionstatue", 5, true)');
+      x.check(placed?.ok, `an unlinked Meat Effigy 5 away (${JSON.stringify(placed)})`);
+      await waitUntil(() => [...s.rt.link.state.ents.values()].some((e: any) => e.prefab === 'resurrectionstatue'), 8000);
+      const hp0 = s.self?.hp;
+      const lk = await s.adapter.executeAction('linkEffigy', {}, { signal: new AbortController().signal }).catch((e: unknown) => String(e));
+      x.check(/attune done/.test(String(lk)), `linkEffigy: ${String(lk).slice(0, 100)}`);
+      await sleep(1500);
       const gi0 = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
-      x.check(gi0?.effigies === 1, `one effigy holds her (${gi0?.effigies})`);
+      x.check(gi0?.effigies === 1, `one effigy holds her (${gi0?.effigies}; hp ${hp0} -> ${gi0?.hp})`);
+      x.check(s.self?.effigy === true, `perception says she is linked (${s.self?.effigy})`);
       const { t, g } = await ghostDeath(x, s, 'Master');
       x.check(g?.rez?.some((o: any) => o.k === 'effigy'), `ghost event knows the effigy (${JSON.stringify(g?.rez)})`);
       const rv = await s.waitMod('revived', 60_000, undefined, t);
@@ -1349,6 +1355,38 @@ const SCENARIOS: Scenario[] = [
       await x.endSession();
       const lives = x.app.lives.take('c1');
       x.check(lives.migrations === 1 && lives.revivals === 1, `analytics: ${JSON.stringify(lives)}`);
+      // Back to the surface for the next scenarios.
+      x.c.con('Caves', `SW.removePlayer("${HOST}")`);
+      await sleep(2000);
+      x.c.con('Master', 'SW.rezScan(true)');
+    },
+  },
+  {
+    id: 'ghost-dying-follow', title: 'ghost mode: the host takes the stairs during her death animation; she follows once she is a ghost',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      await sleep(1500);
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(5000);
+      const t = Date.now();
+      // Same tick: she dies (health 0, the death animation runs) and the host leaves.
+      x.c.con('Master', `${body('b.components.health:Kill()')}; SW.migrate("${HOST}","${CAVES_ID}")`);
+      const g = await s.waitMod('ghost', 20_000, undefined, t);
+      x.check(g, 'she becomes a ghost on the shard the host left');
+      const gone = await s.waitMod('despawned', 10_000, (e) => !!e.migrate, t);
+      x.check(gone?.migrate?.ghost === true, `then the ghost leaves after the host (migrate.ghost ${gone?.migrate?.ghost})`);
+      await sleep(4000);
+      x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+      const sp = await s.waitMod('spawned', 20_000, undefined, t);
+      x.check(sp?.ghost === true, `a ghost beside the host in the caves (spawned ghost ${sp?.ghost})`);
+      await sleep(3000);
+      const c = await x.state('Caves');
+      const m = await x.state('Master');
+      x.check(c?.bodies === 1 && c.body?.ghost === true && m?.bodies === 0, `still a ghost in the caves (caves ${c?.bodies}, ghost ${c?.body?.ghost}; surface ${m?.bodies})`);
+      x.check(s.rt.link.body.ghost === true && s.rt.lives.deaths === 1, `the runtime agrees (ghost ${s.rt.link.body.ghost}, deaths ${s.rt.lives.deaths})`);
+      await x.endSession();
       // Back to the surface for the next scenarios.
       x.c.con('Caves', `SW.removePlayer("${HOST}")`);
       await sleep(2000);

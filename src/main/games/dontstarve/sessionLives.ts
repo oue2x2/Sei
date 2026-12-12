@@ -15,7 +15,7 @@ export interface DstLivesProps {
   migrations?: number;
   /** 261212: times the body was put back beside a host it lost. */
   catchups?: number;
-  /** 261212: 'respawn' | 'ghost' | 'ghost_unsupported' (the death-mode setting as it ran). */
+  /** 261212: 'respawn' | 'ghost' | 'ghost_unsupported' | 'ghosts_disabled' (the death-mode setting as it ran). */
   ghost_mode?: string;
   /** 261212 ghost mode: seconds as a ghost this session. */
   ghost_seconds?: number;

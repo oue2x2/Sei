@@ -211,7 +211,7 @@ describe('createRuntime ghost mode + fake mod', () => {
       expect(h.handlers.onDeath, how).not.toHaveBeenCalled()
       if (how === 'flag') {
         expect(mod.received.some((c) => c.kind === 'deathmode')).toBe(false)
-        expect(lives(h).at(-1)).toMatchObject({ ghostMode: 'ghost_unsupported' })
+        expect(lives(h).at(-1)).toMatchObject({ ghostMode: 'ghosts_disabled' })
       }
       await rt.stop()
     }
@@ -230,5 +230,95 @@ describe('createRuntime ghost mode + fake mod', () => {
     expect(listens(h)[1]).toMatchObject({ respawn: true })
     expect(mod.received.some((c) => c.kind === 'despawn')).toBe(true)
     expect(lives(h).at(-1)).toMatchObject({ ghostMode: 'ghost_unsupported', deaths: 1 })
+  })
+
+  it('a ghost event that arrives after the fallback took the respawn path leaves the next body alive', async () => {
+    const h = hooks()
+    const rt = await createRuntime(dstConfig({ ghost_event_wait_ms: 100, respawn_delay_ms: 300 }), h)
+    cleanup.push(() => rt.stop())
+    const mod = await bringLive(h)
+    await mod.event('death', { x: 1, z: 2, cause: 'spider' })
+    await sleep(200) // the fallback fired: respawn path
+    await mod.event('ghost', { x: 1, z: 2, rez: [], spent: 0, charging: 0 })
+    await waitFor(() => listens(h).length === 2, 5_000)
+    const offer = listens(h)[1]
+    expect(offer).toMatchObject({ respawn: true })
+    expect(rt.link.body.ghost).not.toBe(true)
+    await mod.stop()
+    rt.handlePortMessage({ type: 'dst-respawn-offer', ok: true, nearUserid: 'KU_fake', nearName: 'Steve' })
+    const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.5' })
+    cleanup.push(() => mod2.stop())
+    await mod2.start()
+    await waitFor(() => h.handlers.onDeath.mock.calls.length === 1)
+    expect(h.handlers.onDeath.mock.calls.map((c) => c[0].detail.outcome)).toEqual(['respawned'])
+    expect(rt.link.body.ghost).toBe(false)
+    expect(rt.lives).toMatchObject({ deaths: 1, respawns: 1, ghost: false })
+    // The living body works, and a second death counts (a ghost this time).
+    await waitFor(() => rt.link.state.hasFull)
+    expect(await h.adapter.executeAction('gather', { item: 'twigs', count: 1 }, { signal: new AbortController().signal })).toBe('gathered 1 twigs')
+    await mod2.event('death', { x: 1, z: 2, cause: 'spider' })
+    await mod2.event('ghost', { x: 1, z: 2, rez: [], spent: 0, charging: 0 })
+    await waitFor(() => h.handlers.onDeath.mock.calls.length === 2)
+    expect(h.handlers.onDeath.mock.calls[1][0].detail.outcome).toBe('ghost')
+    expect(rt.lives.deaths).toBe(2)
+    expect(h.onError).not.toHaveBeenCalled()
+  })
+
+  it('a shard move goes by whether the new body is a ghost', async () => {
+    for (const arrives of ['ghost', 'alive']) {
+      const h = hooks()
+      const rt = await createRuntime(dstConfig({ ghost_check_ms: 50 }), h)
+      cleanup.push(() => rt.stop())
+      const mod = await bringLive(h)
+      await mod.event('death', { x: 1, z: 2, cause: 'spider' })
+      await mod.event('ghost', { x: 1, z: 2, rez: [{ k: 'touchstone', d: 20 }], spent: 0, charging: 0 })
+      await waitFor(() => mod.received.some((c) => c.kind === 'revive'))
+      await mod.event('despawned', { reason: 'followed host', migrate: { userid: 'KU_fake', name: 'Steve', worldid: '1337', from: '1', ghost: true } })
+      await waitFor(() => listens(h).length === 2)
+      const offer = listens(h)[1]
+      await mod.stop()
+      rt.handlePortMessage({ type: 'dst-respawn-offer', ok: true, nearUserid: 'KU_fake', nearName: 'Steve' })
+      // The new shard's body knows no rez sources yet.
+      const mod2 = createFakeMod({ botPort: offer.port, token: offer.token, modVersion: '0.3.5', spawnExtra: { ghost: arrives === 'ghost' } })
+      cleanup.push(() => mod2.stop())
+      await mod2.start()
+      await waitFor(() => h.handlers.onAttacked.mock.calls.some((c) => c[0]?.survivalKind === 'moved'))
+      await sleep(200)
+      expect(rt.link.body.ghost, arrives).toBe(arrives === 'ghost')
+      expect(rt.lives.ghost, arrives).toBe(arrives === 'ghost')
+      // The old shard's touch stone is not sent for on the new one.
+      expect(mod2.received.some((c) => c.kind === 'revive'), arrives).toBe(false)
+      if (arrives === 'alive') {
+        await waitFor(() => rt.link.state.hasFull)
+        expect(await h.adapter.executeAction('gather', { item: 'twigs', count: 1 }, { signal: new AbortController().signal })).toBe('gathered 1 twigs')
+      }
+      expect(h.onError, arrives).not.toHaveBeenCalled()
+      await rt.stop()
+    }
+  })
+
+  it('a revive cut short by something else is tried again; a real miss is not', async () => {
+    const h = hooks()
+    const rt = await createRuntime(dstConfig({ ghost_check_ms: 50 }), h)
+    cleanup.push(() => rt.stop())
+    const { port, token } = h.postPortMessage.mock.calls[0][0]
+    let n = 0
+    const mod = createFakeMod({
+      botPort: port, token, modVersion: '0.3.5',
+      onCommand: (c) => {
+        if (c.kind !== 'revive') return null
+        n += 1
+        return n === 1 ? { ok: false, text: 'replaced by goto' } : { ok: false, text: 'haunting the touch stone did not bring you back' }
+      },
+    })
+    cleanup.push(() => mod.stop())
+    await mod.start()
+    await waitFor(() => h.onConnected.mock.calls.length === 1)
+    mod.self.rez = [{ k: 'touchstone', d: 20 }]
+    await mod.event('death', { x: 1, z: 2, cause: 'spider' })
+    await mod.event('ghost', { x: 1, z: 2, rez: [{ k: 'touchstone', d: 20 }], spent: 0, charging: 0 })
+    await waitFor(() => mod.received.filter((c) => c.kind === 'revive').length === 2, 3_000)
+    await sleep(400)
+    expect(mod.received.filter((c) => c.kind === 'revive')).toHaveLength(2)
   })
 })

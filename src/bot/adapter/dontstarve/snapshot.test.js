@@ -154,4 +154,20 @@ describe('DST snapshot: ghost mode (261212)', () => {
     expect(again).toMatch(/COMING BACK TO LIFE right now/)
     expect(again).toMatch(/Ways back you know: none yet\. A player/)
   })
+
+  it('ghost mode, alive: points out a Meat Effigy she is not linked to, and says when she is linked', () => {
+    const st = createObservationState()
+    const mod = createFakeMod({ botPort: 1, token: 'x' })
+    const frame = mod.frame(true)
+    frame.self.effigy = false
+    frame.ents.push({ g: 2001, p: 'resurrectionstatue', x: 3, z: 3, f: ['structure'] })
+    st.apply(frame)
+    const composer = createSnapshotComposer({ state: st, handles: createHandleRegistry(), dst: { prefab: 'wilson' }, getBodyState: () => ({ fight: true }) })
+    expect(composer.next({})).toMatch(/effigy: there is a Meat Effigy nearby you are not linked to; linkEffigy\(\) links you/)
+    st.apply({ ...mod.frame(true), self: { ...frame.self, effigy: true } })
+    expect(composer.next({})).toMatch(/effigy: you are linked to a Meat Effigy; if you die, you come back to life at it/)
+    // Respawn mode (no effigy field): nothing.
+    st.apply({ ...mod.frame(true), self: { ...frame.self, effigy: undefined } })
+    expect(composer.next({})).not.toMatch(/effigy:/)
+  })
 })

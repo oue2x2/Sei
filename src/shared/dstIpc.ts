@@ -193,7 +193,7 @@ export interface DstRespawnOfferReply {
  */
 /** MIRROR of REVIVED_BY in src/bot/adapter/dontstarve/runtime.js. */
 export const DST_REVIVED_BY = ['heart', 'touchstone', 'effigy', 'amulet', 'watch', 'portal', 'other'] as const;
-export const DST_GHOST_MODES = ['respawn', 'ghost', 'ghost_unsupported'] as const;
+export const DST_GHOST_MODES = ['respawn', 'ghost', 'ghost_unsupported', 'ghosts_disabled'] as const;
 
 export const DstLivesMessageSchema = z.object({
   type: z.literal('dst-lives'),
@@ -205,8 +205,9 @@ export const DstLivesMessageSchema = z.object({
   /** 261212: times the body was put back beside a host it lost (wormhole, boat, walls). */
   catchups: z.number().int().min(0).max(1000).optional(),
   /**
-   * 261212: the death mode this session ran: 'respawn', 'ghost', or
-   * 'ghost_unsupported' (ghost picked, the world runs a helper before 0.3.5).
+   * 261212: the death mode this session ran: 'respawn', 'ghost',
+   * 'ghost_unsupported' (ghost picked, the world runs a helper before 0.3.5)
+   * or 'ghosts_disabled' (ghost picked, the world makes no ghosts).
    */
   ghostMode: z.enum(DST_GHOST_MODES).optional(),
   /** 261212 ghost mode: seconds spent as a ghost this session. */

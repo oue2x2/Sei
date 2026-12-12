@@ -997,7 +997,11 @@ that is not a ghost by then takes the respawn path) and gets one death turn
 `outcome: 'ghost'` (`DEATH_GHOST_ADDENDUM`: what revives her, where her
 body is heading, one say() line, remember()). The runtime sends `revive`
 once per kind of source the body knows (touch stone within 120, linked
-Meat Effigy, amulet on the ground, rez portal); the brain also has a
+Meat Effigy, amulet on the ground, rez portal; a revive that was
+replaced or cut off is tried again, only a real miss rules a kind out);
+alive in ghost mode the snapshot says whether she is linked to a Meat
+Effigy and points out an unlinked one nearby, and the `linkEffigy` tool
+(ghost mode only) attunes her to it; the brain also has a
 `revive` tool (registered only in ghost mode). While `link.body.ghost` the
 adapter refuses every verb but goTo / come / follow / unfollow / revive
 (`GHOST_REFUSAL`), the alerts and habits lines are off, the snapshot shows
@@ -1007,12 +1011,15 @@ the ghost lines instead of vitals and inventory, and idle ticks use
 reflex `revived` (`GHOST_REVIVED_ADDENDUM`, names what revived her). The
 host dying while she is a ghost uses `HOST_GHOST_BOTH_ADDENDUM`. A ghost
 follows the host between shards (`migrate.ghost`, `dst-listen.ghost`,
-offer `ghost`; the mod makes the new body a ghost) and `MOVED_GHOST`. A
-world reload or a stop removes the ghost (bodies are never saved); Play
+offer `ghost`; the mod makes the new body a ghost) and `MOVED_GHOST`;
+`onMigrated` goes by the new body's `spawned.ghost` (adopt or end the ghost
+state) and drops the old shard's ways back. A late `ghost` event while
+`_deathState` is `respawning`/`final` is ignored, and `onRespawned` always
+leaves a living body (`endGhost`). A world reload or a stop removes the ghost (bodies are never saved); Play
 again is a living body. Mod side: `sei/ghost.lua` (why ownerless revival
 works and the two owner-only gates it patches: Meat Effigy attunement and
 touch stone memory). `dst-lives` / bot_session_ended add `ghost_mode`,
-`ghost_seconds`, `revivals`, `revived_by` (enums and counts only). Sweep
+`ghost_seconds`, `revivals`, `revived_by` (enums and counts only; `ghost_mode` is `respawn` / `ghost` / `ghost_unsupported` / `ghosts_disabled`, and `fail()` posts the ghost time too). Sweep
 scenarios `ghost-*`.
 
 **Credits:** every reused project is in `CREDITS.md` (linked from the README

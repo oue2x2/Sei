@@ -188,7 +188,9 @@ the way a player does (SGwilson's death state, `OnMakePlayerGhost`), and a
 telltale heart, a Life Giving Amulet, a touch stone or the portal revive it
 through the game's own `respawnfromghost`. Two things needed an owner and
 are patched for `sei_companion` bodies only: a Meat Effigy
-(`Attunable:CanAttune` wants a userid; the link is never saved) and the
+(`Attunable:CanAttune` wants a userid; she links through the game's own
+ATTUNE action or by building one, and her "" link is left out of the
+effigy's save) and the
 one-use-per-stone touch stone memory (kept for the server run, so a fresh
 body still cannot reuse a stone). The ghost remembers touch stones and
 effigies it has seen, refuses every order but moving, following, talking

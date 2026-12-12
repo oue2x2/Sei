@@ -74,6 +74,10 @@ const MIGRATE_SPAWN_WAIT_MS = 120_000
 const GHOST_CHECK_MS = 5_000
 /** Ghost mode: a ghost this long gets one brain turn about it. */
 export const GHOST_STUCK_MS = 10 * 60_000
+// Revive results that say nothing about the source (the command was
+// replaced, stopped, paused, cut off by a death or shard move, or the link
+// went): that source is tried again on the next tick.
+const REVIVE_NOT_TRIED = /^(replaced by|stopped|paused|cancelled|interrupted|fleeing|the game link is closed|timeout: no result)/i
 /** Ghost mode: if the helper never reports the ghost, the death turn runs anyway. */
 const GHOST_EVENT_WAIT_MS = 10_000
 /** How she came back to life (the mod's `revived.by`), for the prompt and analytics. */
@@ -454,9 +458,12 @@ export async function createRuntime(config, hooks) {
   /** Shape-only lives counters for bot_session_ended (main merges them). */
   function postLives() {
     try {
-      // ghostMode: 'respawn' (setting off), 'ghost', or 'ghost_unsupported'
-      // (setting on, the world runs a helper older than 0.3.5).
-      const mode = !_ghostWanted ? 'respawn' : (!_spawned || ghostMode()) ? 'ghost' : 'ghost_unsupported'
+      // ghostMode: 'respawn' (setting off), 'ghost', 'ghost_unsupported'
+      // (setting on, the world runs a helper older than 0.3.5) or
+      // 'ghosts_disabled' (setting on, the world makes no ghosts).
+      const mode = !_ghostWanted ? 'respawn'
+        : (!_spawned || ghostMode()) ? 'ghost'
+          : !_worldGhosts ? 'ghosts_disabled' : 'ghost_unsupported'
       postPortMessage?.({
         type: 'dst-lives', respawns: policy.respawns, deaths: policy.deaths, lastDeathCause: policy.lastCause,
         ...(_migrations ? { migrations: _migrations } : {}), ...(_catchups ? { catchups: _catchups } : {}),
@@ -472,6 +479,8 @@ export async function createRuntime(config, hooks) {
   // it (`world_closed`, which runs main's "next time" check).
   const fail = (message, end = null) => {
     if (_stopped) return
+    // The ghost time so far reaches bot_session_ended (stop() does the same).
+    if (_ghost) postLives()
     _stopped = true
     clearTimers()
     const extra = end?.endReason ? { endReason: end.endReason } : {}
@@ -700,17 +709,37 @@ export async function createRuntime(config, hooks) {
   }
 
   link.events.on('ghost', (ev) => {
-    if (_stopped || !ghostMode()) return
+    // A late event from a body already on its way out (the 10 s fallback
+    // took the respawn path, or the last death ends the session) changes
+    // nothing: the next body is a living one. 'migrating' is not here: a
+    // ghost that followed the host reports itself from the new shard.
+    if (_stopped || !ghostMode() || _deathState === 'respawning' || _deathState === 'final') return
     link.body.ghost = true
-    if (!_ghost) {
-      // A ghost body that arrived on another shard (a follow), or a ghost
-      // the runtime did not see die: keep counting, no new death turn.
-      _ghost = { since: Date.now(), death: null, announced: ev?.loading === true, tried: new Set(), reviving: false, stuckTold: false, timer: null, eventWait: null, lastLives: Date.now() }
-      _ghost.timer = setInterval(ghostTick, ghostCheckMs)
-      if (typeof _ghost.timer.unref === 'function') _ghost.timer.unref()
-    }
+    // A ghost body that arrived on another shard (a follow), or a ghost the
+    // runtime did not see die: keep counting, no new death turn.
+    if (!_ghost) adoptGhost(ev?.loading === true)
     if (!_ghost.announced) announceGhost(ev)
   })
+
+  /** The ghost stretch is over (revived, or a body that is not a ghost):
+   * count its time and stop its timers. */
+  function endGhost() {
+    if (!_ghost) return
+    _ghostMsDone += Date.now() - _ghost.since
+    clearInterval(_ghost.timer)
+    clearTimeout(_ghost.eventWait)
+    _ghost = null
+    link.body.ghost = false
+  }
+
+  /** The ghost state for a body that is a ghost without a death we saw (it
+   * followed the host to the other shard, or loaded as one): no death turn. */
+  function adoptGhost(announced) {
+    _ghost = { since: Date.now(), death: null, announced, tried: new Set(), reviving: false, stuckTold: false, timer: null, eventWait: null, lastLives: Date.now() }
+    _ghost.timer = setInterval(ghostTick, ghostCheckMs)
+    if (typeof _ghost.timer.unref === 'function') _ghost.timer.unref()
+    link.body.ghost = true
+  }
 
   /** Head for the best way back the body knows, once per kind of source. */
   function autoRevive(rez) {
@@ -724,6 +753,9 @@ export async function createRuntime(config, hooks) {
     void link.send({ kind: 'revive', source: next.k, timeoutS: 240 }, { timeoutMs: 250_000 }).then((text) => {
       if (g !== _ghost) return
       g.reviving = false
+      // Only a real miss at that source rules it out; a revive that was
+      // replaced, stopped, paused or cut off by a shard move is tried again.
+      if (REVIVE_NOT_TRIED.test(String(text))) g.tried.delete(next.k)
       logger.info(`[sei] DST ghost revive: ${String(text).slice(0, 120)}`)
     })
   }
@@ -749,12 +781,8 @@ export async function createRuntime(config, hooks) {
   link.events.on('revived', (ev) => {
     if (_stopped || !_ghost) return
     const by = sanitizeRevivedBy(ev?.by)
-    _ghostMsDone += Date.now() - _ghost.since
-    clearInterval(_ghost.timer)
-    clearTimeout(_ghost.eventWait)
-    _ghost = null
+    endGhost()
     _respawnPending = false
-    link.body.ghost = false
     _revivals += 1
     _revivedBy = by
     postLives()
@@ -841,6 +869,9 @@ export async function createRuntime(config, hooks) {
     _awaitingSpawn = null
     _deathState = null
     _spawnedAt = Date.now()
+    // A fresh body is a living one, whatever the old one reported last.
+    endGhost()
+    link.body.ghost = false
     policy.onRespawned()
     postLives()
     logger.info(`[sei] DST survivor respawned (${info?.prefab ?? dst.prefab}) next to ${link.playerName() ?? 'the host'}, respawn ${policy.respawns} of ${policy.maxRespawns}`)
@@ -890,8 +921,18 @@ export async function createRuntime(config, hooks) {
     _respawnPending = false
     _deathState = null
     _migrations += 1
-    // A ghost on a new shard: the ways back there are new ones to try.
-    if (_ghost) { _ghost.tried = new Set(); _ghost.reviving = false }
+    // The new body says whether it is a ghost (the helper makes a followed
+    // ghost one before it reports `spawned`); the runtime goes by that.
+    if (ghostMode() && info?.ghost === true && !_ghost) adoptGhost(true)
+    else if (_ghost && info?.ghost !== true) endGhost()
+    // A ghost on a new shard: the ways back there are new ones to try, and
+    // the ones it knew on the old shard are gone until it sees new ones.
+    if (_ghost) {
+      _ghost.tried = new Set()
+      _ghost.reviving = false
+      link.body.ghost = true
+      if (link.state.self) link.state.self.rez = []
+    }
     postLives()
     logger.info(`[sei] DST survivor followed ${move.migrate.name} (${info?.prefab ?? dst.prefab}), ${Number(info?.carried) || 0} of ${move.carried} items with her`)
     // Next tick, after the wires' onSpawn (greeting-guarded) has run.

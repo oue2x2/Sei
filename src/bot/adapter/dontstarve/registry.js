@@ -282,6 +282,17 @@ export function createDefaultRegistry({ link, ghostMode = false }) {
       source: z.enum(['touchstone', 'effigy', 'amulet', 'portal']).optional(),
     }), async (args, _bot, cfg) =>
       link.send({ kind: 'revive', ...(args.source ? { source: args.source } : {}), timeoutS: 90 }, execOpts(cfg)))
+    // Link herself to a Meat Effigy (anyone's) while alive, like a player
+    // does with the effigy's Link action; it costs her some health. The
+    // helper lets the ownerless body attune (sei/ghost.lua).
+    registry.register('linkEffigy', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {
+      const guid = args.target != null
+        ? resolveEntity(args.target)
+        : (state.nearby((e) => e.prefab === 'resurrectionstatue')[0]?.guid ?? null)
+      if (guid == null) return 'no Meat Effigy nearby'
+      if (state.ents.get(guid)?.prefab !== 'resurrectionstatue') return 'that is not a Meat Effigy'
+      return link.send({ kind: 'action', name: 'ATTUNE', target: guid }, execOpts(cfg))
+    })
   }
 
   registry.register('sleep', z.object({ target: Target.optional() }), async (args, _bot, cfg) => {

@@ -72,6 +72,19 @@ describe('DST registry', () => {
     expect(sent.at(-1)).toEqual({ kind: 'revive', source: 'effigy', timeoutS: 90 })
   })
 
+  it('261212: linkEffigy (ghost mode) attunes to the nearest Meat Effigy, and nothing else', async () => {
+    const { link, sent, state } = fakeLink()
+    expect(createDefaultRegistry({ link }).list()).not.toContain('linkEffigy')
+    const reg = createDefaultRegistry({ link, ghostMode: true })
+    expect(await reg.execute('linkEffigy', {}, null, {})).toBe('no Meat Effigy nearby')
+    const frame = createFakeMod({ botPort: 1, token: 'x' }).frame(true)
+    frame.ents.push({ g: 2001, p: 'resurrectionstatue', x: 3, z: 3, f: ['structure'] })
+    state.apply(frame)
+    expect(await reg.execute('linkEffigy', {}, null, {})).toBe('ok:action')
+    expect(sent.at(-1)).toEqual({ kind: 'action', name: 'ATTUNE', target: 2001 })
+    expect(await reg.execute('linkEffigy', { target: 'evergreen' }, null, {})).toBe('that is not a Meat Effigy')
+  })
+
   it('adds give for a 0.3.0 helper and hands an inventory item to the player', async () => {
     const { link, sent } = fakeLink()
     link.hasCaps = true

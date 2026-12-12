@@ -91,9 +91,10 @@ next one restarts the cluster from its last save.
 | `host-quits` | the host saves and quits with her out: what she carried is saved on the ground; Play again gives one body |
 | `ghost-default` | ghost mode off (the default): a death still respawns her, analytics say `respawn` |
 | `ghost-death` | ghost mode: she stays a ghost (no despawn, no respawn), her things stay where she fell, she follows the host, work is refused, one long-ghost note (`ghost_stuck_ms` shortened) |
-| `ghost-heart`, `ghost-touchstone`, `ghost-effigy`, `ghost-amulet` | revived by a telltale heart from the host, a touch stone she saw (then spent for her, also for a new body), a Meat Effigy linked to her, a Life Giving Amulet on the ground |
+| `ghost-heart`, `ghost-touchstone`, `ghost-effigy`, `ghost-amulet` | revived by a telltale heart from the host, a touch stone she saw (then spent for her, also for a new body), a Meat Effigy someone else placed that she links herself to (`linkEffigy`), a Life Giving Amulet on the ground |
 | `ghost-host-ghost` | she is a ghost and the host dies too; both come back |
 | `ghost-caves` | the host takes the stairs while she is a ghost: she arrives as a ghost and is revived in the caves |
+| `ghost-dying-follow` | the host takes the stairs while she is still in her death animation: she follows once she is a ghost and arrives in the caves as one |
 | `ghost-save-reload` | `c_save` + `c_reset` while she is a ghost; Play again gives one living body |
 
 ## Limits

@@ -1267,8 +1267,10 @@ export const UserConfigSchema = z.object({
    * Don't Starve Together, when the companion dies (261212). 'respawn'
    * (absent = this) = Sei brings them back beside the host a few seconds
    * later; 'ghost' = they stay a ghost in the world until revived in game
-   * (telltale heart, touch stone, Meat Effigy, Life Giving Amulet). Needs
-   * helper 0.3.5; an older helper keeps 'respawn'. Settings > Games > DST.
+   * (telltale heart, touch stone, a Meat Effigy they linked to, Life Giving
+   * Amulet). Needs helper 0.3.5 and a world that makes ghosts; otherwise
+   * 'respawn' runs. Read at Play (join target `deathMode`). Settings >
+   * Games & search > Don't Starve Together.
    */
   dst_death_mode: z.enum(['respawn', 'ghost']).optional(),
   dst_survivor: z

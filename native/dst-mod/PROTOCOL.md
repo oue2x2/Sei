@@ -293,7 +293,9 @@ through this.
   telltale heart a player gives her (trader), haunting a touch stone (one
   use per stone per player; the mod keeps the used stone ids for the
   server run so a new body remembers), a Meat Effigy linked to her (the mod
-  lets the ownerless body attune, links are not saved), a Life Giving
+  lets the ownerless body attune: the brain's `linkEffigy` tool sends
+  `action {name: "ATTUNE"}` at any effigy, and one she builds links on its
+  own; her links, userid "", are left out of the effigy's save), a Life Giving
   Amulet on the ground, or the portal on worlds that revive there. The
   runtime sends `revive` once per kind of source it learns of; the brain
   has a `revive` tool too. While a ghost the mod refuses every slotted
@@ -305,9 +307,12 @@ through this.
   shards and arrives as a ghost (`ghost` on `migrate` and the offer). A
   world reload ends the session as before (the body is never saved), and
   Play again gives a living body. `dst-lives` adds `ghostMode` (`respawn` /
-  `ghost` / `ghost_unsupported`), `ghostSeconds`, `revivals`, `revivedBy`.
+  `ghost` / `ghost_unsupported` / `ghosts_disabled`), `ghostSeconds`, `revivals`, `revivedBy`.
   A helper before 0.3.5, a world with ghosts off, or a death that makes no
-  ghost within 10 s falls back to the respawn path.
+  ghost within 10 s falls back to the respawn path (`ghostMode`
+  `ghosts_disabled` for a world with ghosts off). Perception `self.effigy`
+  (ghost mode only): linked to a Meat Effigy. A host who leaves the shard
+  during her death animation is followed once she is a ghost (within 20 s).
 - Stop: the runtime queues `despawn`, waits up to 2.5 s for `despawned`,
   stops the brain, closes the listener. The mod drops the inventory on the
   ground before `inst:Remove()` (the body is never saved with the world).

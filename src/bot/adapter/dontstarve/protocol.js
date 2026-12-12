@@ -102,6 +102,8 @@ export function createObservationState() {
       rezSpent: typeof raw.rezspent === 'number' ? raw.rezspent : 0,
       rezCharging: typeof raw.rezcharging === 'number' ? raw.rezcharging : 0,
       reviving: raw.reviving === true,
+      // helper 0.3.5 ghost mode: linked to a Meat Effigy (null = not reported).
+      effigy: typeof raw.effigy === 'boolean' ? raw.effigy : null,
     }
   }
 

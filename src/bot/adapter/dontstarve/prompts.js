@@ -110,6 +110,7 @@ export const ACTION_DESCRIPTIONS = {
   drop: 'Drop an `item` from your inventory on the ground (for the player to pick up).',
   give: 'Hand `count` (default 1) of `item` from your inventory or your hands to the player, or to `player` by exact name. It goes straight into their inventory; what does not fit drops at their feet. Walks to them first.',
   revive: 'Only while you are a ghost: float to the best way back you know and haunt it to come back to life (a touch stone, your Meat Effigy, a Life Giving Amulet on the ground, or the portal). `source` picks one of those. Says why when nothing you know can revive you.',
+  linkEffigy: 'Link yourself to a Meat Effigy (`target`, or the nearest one), the same way a player links to one. It costs you some health now, and if you die later you come back to life at it (it is used up then). Works on an effigy anyone built. Building one with build() links it to you too.',
 }
 
 /** Mod 0.3.0+ descriptions that differ: the body equips the right tool itself. */
@@ -212,10 +213,12 @@ export const DEATH_FINAL_ADDENDUM = 'You DIED{cause}, and this time you are not 
 
 // 261212 ghost mode (helper 0.3.5, UserConfig.dst_death_mode 'ghost'): she
 // stays a ghost until revived. Facts and the job, never a line to copy.
-export const DEATH_GHOST_ADDENDUM = 'You DIED{cause}. You are a ghost now, floating where you fell (around {x},{z}), and everything you carried dropped there. You stay a ghost until something revives you: a telltale heart a player gives you, haunting a touch stone (each works once for you), a Meat Effigy linked to you, or a Life Giving Amulet. {plan} As a ghost you can move, follow and talk, nothing else. Tell {player} in ONE short say() line, in your own voice, the way you would really react, and what could bring you back if they can help. Say it this once: do not keep reminding them you are a ghost. Call remember() in the same turn with what killed you.'
+export const DEATH_GHOST_ADDENDUM = 'You DIED{cause}. You are a ghost now, floating where you fell (around {x},{z}), and everything you carried dropped there. You stay a ghost until something revives you: a telltale heart a player gives you, haunting a touch stone (each works once for you), a Meat Effigy you linked yourself to, or a Life Giving Amulet. {plan} As a ghost you can move, follow, talk and haunt your way back (revive), nothing else. Tell {player} in ONE short say() line, in your own voice, the way you would really react, and what could bring you back if they can help. Say it this once: do not keep reminding them you are a ghost. Call remember() in the same turn with what killed you.'
 export const GHOST_PLAN_GOING = 'Your body is already floating to {first}.'
 export const GHOST_PLAN_NONE = 'You know of no touch stone or effigy you can use{blocked}, so stay with {player} until someone can help.'
-export const GHOST_REVIVED_ADDENDUM = 'You are ALIVE again: {by} brought you back. Coming back costs some of your max health, your hunger and sanity are low, and your things are still on the ground where you died. Say one short line to {player} in your own voice if it fits, then carry on. If your dropped things are worth it and the spot is safe now, go get them.'
+export const GHOST_REVIVED_ADDENDUM = 'You are ALIVE again: {by} brought you back.{cost} You came back with low health, and your things are still on the ground where you died. Say one short line to {player} in your own voice if it fits, then carry on. If your dropped things are worth it and the spot is safe now, go get them.'
+/** Only a telltale heart and the portal lower max health on the way back. */
+export const GHOST_REVIVE_COST = ' Coming back this way cost you some of your max health.'
 export const GHOST_STUCK_ADDENDUM = 'You have been a ghost for about {minutes} minutes now. {ways} If it fits, tell {player} once, in your own voice, what would bring you back (a telltale heart from them is quickest: grass and a spider gland, and it costs them some health). Do not bring it up again after this.'
 export const GHOST_IDLE_TEXT = '\n\nIDLE TICK. {quiet} with no new events. You are still a ghost, so there is nothing to gather, craft or build: stay with the player, or wait. Do not repeat that you are a ghost or ask again for help you already asked for. Talk only if you have something new to say, about the player or what they are doing; not calling say() is fine.'
 
@@ -296,7 +299,7 @@ export function eventAddendum(event, data, opts = {}) {
       if (data?.survivalKind === 'moved') return movedAddendum(data)
       if (data?.survivalKind === 'caughtup') return fill(CAUGHT_UP_ADDENDUM, { player: data?.player || 'the player' })
       if (data?.survivalKind === 'hostghost') return fill(opts?.ghost === true ? HOST_GHOST_BOTH_ADDENDUM : HOST_GHOST_ADDENDUM, { player: data?.player || 'the player' })
-      if (data?.survivalKind === 'revived') return fill(GHOST_REVIVED_ADDENDUM, { by: revivedLabel(data?.revivedBy), player: data?.player || 'the player' })
+      if (data?.survivalKind === 'revived') return fill(GHOST_REVIVED_ADDENDUM, { by: revivedLabel(data?.revivedBy), cost: data?.revivedBy === 'heart' || data?.revivedBy === 'portal' ? GHOST_REVIVE_COST : '', player: data?.player || 'the player' })
       if (data?.survivalKind === 'ghoststuck') return ghostStuckAddendum(data)
       if (data?.survivalKind === 'hostrevived') return fill(HOST_REVIVED_ADDENDUM, { player: data?.player || 'the player' })
       return fill(SURVIVAL_RETREAT, { label })

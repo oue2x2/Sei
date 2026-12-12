@@ -34,6 +34,9 @@ local AMULET_RADIUS = 30
 -- A touch stone this close wins over a Meat Effigy (the effigy is used up).
 local NEAR_STONE = 120
 local MAX_KNOWN = 32
+-- The host left during her death animation (a few seconds): follow them
+-- once she is a ghost, if that comes within this long.
+local FOLLOW_AFTER_DEATH_S = 20
 
 -- Module state survives a re-summon on this shard (the body does not).
 local known = {}        -- [ent] = true: touch stones, Meat Effigies and portals she has seen
@@ -203,10 +206,12 @@ function Ghost.Attach(inst)
         for id in pairs(usedStones) do tracker.used[id] = true end
     end
     inst:ListenForEvent("usedtouchstone", function(_, stone)
-        if stone ~= nil and stone.GetTouchStoneID ~= nil then
-            local id = stone:GetTouchStoneID()
-            if id ~= nil and id > 0 then usedStones[id] = true end
-        end
+        Util.Guard("ghost.usedstone", function()
+            if stone ~= nil and stone.GetTouchStoneID ~= nil then
+                local id = stone:GetTouchStoneID()
+                if id ~= nil and id > 0 then usedStones[id] = true end
+            end
+        end, require("sei/net").ReportError)
     end)
     inst:ListenForEvent("ms_becameghost", function(body)
         Util.Guard("ghost.became", function()
@@ -227,15 +232,32 @@ function Ghost.Attach(inst)
                 loading = body.loading_ghost == true,
                 caves = TheWorld:HasTag("cave"),
             })
+            -- The host left this shard while she was dying: follow now
+            -- (companion.lua OnPlayerMigrating), unless it was long ago.
+            local later = body.sei ~= nil and body.sei.followAfterDeath or nil
+            if later ~= nil then
+                body.sei.followAfterDeath = nil
+                if GetTime() - later.at <= FOLLOW_AFTER_DEATH_S then
+                    body:DoTaskInTime(0, function()
+                        local Companion = require("sei/companion")
+                        if Companion.inst ~= body or not body:IsValid() or not body:HasTag("playerghost") then return end
+                        print("[sei] the host left while she was dying; the ghost follows to shard " .. later.move.worldid)
+                        Companion.Despawn("followed host", { migrate = later.move })
+                    end)
+                end
+            end
         end, require("sei/net").ReportError)
     end)
     inst:ListenForEvent("respawnfromghost", function(body, data)
-        if not body:HasTag("playerghost") then return end
-        lastBy = Ghost.KindOf(data ~= nil and data.source or nil, data ~= nil and data.user or nil)
-        local cmd = body.sei ~= nil and body.sei.cmd or nil
-        if cmd ~= nil and cmd.kind == "revive" then
-            require("sei/commands").Finish(body, cmd, true, "coming back to life (" .. lastBy .. ")")
-        end
+        Util.Guard("ghost.respawning", function()
+            if not body:HasTag("playerghost") then return end
+            lastBy = Ghost.KindOf(data ~= nil and data.source or nil, data ~= nil and data.user or nil)
+            if body.sei ~= nil then body.sei.followAfterDeath = nil end
+            local cmd = body.sei ~= nil and body.sei.cmd or nil
+            if cmd ~= nil and cmd.kind == "revive" then
+                require("sei/commands").Finish(body, cmd, true, "coming back to life (" .. lastBy .. ")")
+            end
+        end, require("sei/net").ReportError)
     end)
     inst:ListenForEvent("ms_respawnedfromghost", function(body)
         Util.Guard("ghost.revived", function()
@@ -260,10 +282,33 @@ function Ghost.Become(inst)
 end
 
 --- Attunable:CanAttune wants a userid, which the ownerless body does not
---- have (it is ""). Let sei_companion bodies attune like a player; their
---- links are never saved (Attunable:OnSave writes userids, and the body
---- leaves no userid behind when it goes).
+--- have (it is ""). Let sei_companion bodies attune like a player. Their
+--- links are not saved: Attunable:OnSave writes userids, and hers is "",
+--- which on load would sit in attuned_userids and link whichever ownerless
+--- body (any companion's) turned up next. OnSave and OnLoad drop "".
+local function realLinks(links)
+    local out = {}
+    for _, v in ipairs(links) do
+        if type(v) == "string" and v ~= "" then out[#out + 1] = v end
+    end
+    return out
+end
+
 function Ghost.PatchAttunable(self)
+    local save = self.OnSave
+    self.OnSave = function(s)
+        local data = save(s)
+        if data ~= nil and data.links ~= nil then
+            data.links = realLinks(data.links)
+            if #data.links == 0 then return nil end
+        end
+        return data
+    end
+    local load = self.OnLoad
+    self.OnLoad = function(s, data, ...)
+        if data ~= nil and data.links ~= nil then data.links = realLinks(data.links) end
+        return load(s, data, ...)
+    end
     local can = self.CanAttune
     self.CanAttune = function(s, player)
         if player ~= nil and player:HasTag("sei_companion") then
