@@ -217,6 +217,11 @@ local function actionFor(inst, cmd)
         local why
         invobject, why = Reflexes.EquipTool(inst, act)
         if invobject == nil then
+            local loose = why ~= "dark" and not cmd.state.pickedTool and looseTool(inst, act) or nil
+            if loose ~= nil then
+                cmd.state.pickedTool = true
+                return BufferedAction(inst, loose, ACTIONS.PICKUP)
+            end
             Commands.Finish(inst, cmd, false, noToolText(name, why))
             return nil
         end
@@ -354,6 +359,13 @@ local function gatherNext(inst, cmd)
                     return BufferedAction(inst, w, ACTIONS.WALKTO)
                 end
                 local tool, why = Reflexes.EquipTool(inst, ACTIONS[wantFlag])
+                if tool == nil and why ~= "dark" and not st.pickedTool then
+                    local loose = looseTool(inst, ACTIONS[wantFlag])
+                    if loose ~= nil then
+                        st.pickedTool = true
+                        return BufferedAction(inst, loose, ACTIONS.PICKUP)
+                    end
+                end
                 if tool == nil then
                     Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " " .. cmd.prefab .. "; " .. noToolText(wantFlag, why))
                     return nil
