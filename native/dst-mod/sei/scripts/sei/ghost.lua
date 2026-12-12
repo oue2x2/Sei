@@ -42,6 +42,8 @@ local usedStones = {}   -- [touchstone id] = true: stones she already used this 
 local lastBy = nil      -- how the current revival started (respawnfromghost source)
 
 local KIND_BY_PREFAB = {
+    reviver = "heart",
+    wortox_reviver = "heart",
     resurrectionstone = "touchstone",
     resurrectionstatue = "effigy",
     amulet = "amulet",
@@ -64,12 +66,22 @@ function Ghost.Label(kind)
     return LABEL[kind] or tostring(kind)
 end
 
---- What brought her back, from the respawnfromghost source.
-function Ghost.KindOf(source)
-    if source == nil or not source:IsValid() then return "other" end
-    if source:HasTag("reviver") then return "heart" end
-    if source:HasTag("multiplayer_portal") then return "portal" end
-    return KIND_BY_PREFAB[source.prefab] or "other"
+--- What brought her back, from the respawnfromghost data. A telltale heart
+--- is already removed when the event fires (player_common OnGetItem calls
+--- item:Remove() before the push), so go by the prefab name, which a removed
+--- entity keeps, and only ask a live entity for tags.
+function Ghost.KindOf(source, user)
+    if source == nil then return "other" end
+    local kind = KIND_BY_PREFAB[source.prefab]
+    if kind ~= nil then return kind end
+    if source:IsValid() then
+        if source:HasTag("reviver") then return "heart" end
+        if source:HasTag("multiplayer_portal") then return "portal" end
+    elseif user ~= nil then
+        -- A removed source handed over by a player: a modded heart.
+        return "heart"
+    end
+    return "other"
 end
 
 local function remember(ent)
@@ -219,7 +231,7 @@ function Ghost.Attach(inst)
     end)
     inst:ListenForEvent("respawnfromghost", function(body, data)
         if not body:HasTag("playerghost") then return end
-        lastBy = Ghost.KindOf(data ~= nil and data.source or nil)
+        lastBy = Ghost.KindOf(data ~= nil and data.source or nil, data ~= nil and data.user or nil)
         local cmd = body.sei ~= nil and body.sei.cmd or nil
         if cmd ~= nil and cmd.kind == "revive" then
             require("sei/commands").Finish(body, cmd, true, "coming back to life (" .. lastBy .. ")")

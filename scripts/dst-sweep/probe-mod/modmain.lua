@@ -451,6 +451,15 @@ function SW.ghostinfo()
         ghostMode = b.sei ~= nil and b.sei.ghostMode == true, rez = b.sei ~= nil and b.sei.rez or nil,
         hp = h and h.currenthealth, penalty = h and h.penalty, maxhp = h and h:GetMaxWithPenalty(),
         cmd = b.sei ~= nil and b.sei.cmd ~= nil and b.sei.cmd.kind or nil, sg = b.sg and b.sg.currentstate and b.sg.currentstate.name }
+    if b.sei ~= nil then
+        local f = b.sei.follow
+        o.follow = f ~= nil and f:IsValid() and (f.userid ~= "" and f.userid or f.prefab) or nil
+        o.paused = b.sei.paused == true
+    end
+    local loco = b.components.locomotor
+    o.moving = loco ~= nil and loco:WantsToMoveForward() or false
+    o.brain = b.brain ~= nil and not b.brain.stopped and b.brain.bt ~= nil and b.brain.bt.root ~= nil
+        and G.tostring(b.brain.bt.root.status) or "none"
     local n = 0
     for _, v in G.pairs(G.Ents) do
         if v:IsValid() and v.prefab == "resurrectionstatue" and v.components.attunable ~= nil and v.components.attunable:IsAttuned(b) then n = n + 1 end

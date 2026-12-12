@@ -1121,6 +1121,10 @@ const SCENARIOS: Scenario[] = [
       await sleep(1500);
       const gi = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
       x.check(gi?.ok && gi.ghostMode === true, `the body heard the death mode (${gi?.ghostMode})`);
+      // Earlier scenarios may have left logs on this spot: count before and after.
+      const st0 = await x.state('Master');
+      const near = st0?.body ? `SW.groundAt(${st0.body.x}, ${st0.body.z}, 8)` : null;
+      const gr0 = near ? await x.c.ask('Master', 'ground', near) : null;
       const { t, d, g } = await ghostDeath(x, s, 'Master');
       x.check(d, `death event (${d?.cause})`);
       x.check(g, `ghost event (rez ${JSON.stringify(g?.rez)}, spent ${g?.spent})`);
@@ -1131,18 +1135,20 @@ const SCENARIOS: Scenario[] = [
       x.check(st?.bodies === 1 && st.body?.ghost === true, `still one body, a ghost, 8 s later (${st?.bodies}, ghost ${st?.body?.ghost}, sg ${st?.body?.sg})`);
       x.check(!s.modEvents.some((e) => (e.kind === 'despawned' || e.kind === 'spawned') && e.at >= t), 'no despawn, no respawn');
       x.check(s.brain.filter((c) => c.kind === 'onDeath' && c.at >= t).length === 1, 'one death turn');
-      const gr = d ? await x.c.ask('Master', 'ground', `SW.groundAt(${d.x}, ${d.z}, 5)`) : null;
-      x.check((gr?.log ?? 0) === 5, `her things stay where she fell (${JSON.stringify(gr)})`);
+      const gr = near ? await x.c.ask('Master', 'ground', near) : null;
+      x.check((gr?.log ?? 0) - (gr0?.log ?? 0) === 5, `her things stay where she fell (${gr0?.log ?? 0} logs before, ${JSON.stringify(gr)})`);
       const r1 = await s.adapter.executeAction('gather', { item: 'twigs', count: 1 }, { signal: new AbortController().signal });
       x.check(/you are a ghost/.test(String(r1)), `the adapter refuses work: ${String(r1).slice(0, 80)}`);
       const r2 = await s.send({ kind: 'gather', prefab: 'twigs', count: 1 }, 10_000).catch((e) => String(e));
       x.check(/you are a ghost/.test(String(r2)), `the helper refuses work too: ${String(r2).slice(0, 80)}`);
       const r3 = await s.send({ kind: 'revive', timeoutS: 10 }, 15_000).catch((e) => String(e));
       x.check(/nothing you know of can revive you.*telltale heart/.test(String(r3)), `revive with nothing known: ${String(r3).slice(0, 140)}`);
-      x.c.con('Master', `local p=SW.find("${HOST}"); local x0,_,z0=p.Transform:GetWorldPosition(); p.Transform:SetPosition(x0+14,0,z0)`);
+      x.c.con('Master', `local p=SW.find("${HOST}"); local x0,_,z0=p.Transform:GetWorldPosition(); p.Transform:SetPosition(x0+22,0,z0)`);
+      // Follow (behaviours/follow.lua) only closes in past max_dist 14.
       await sleep(8000);
       const st2 = await x.state('Master');
-      x.check(st2?.body?.ghost && (st2.body.followd ?? 99) < 8, `the ghost follows the host (${st2?.body?.followd?.toFixed?.(1)} away)`);
+      const gi2 = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
+      x.check(st2?.body?.ghost && (st2.body.followd ?? 99) < 8, `the ghost follows the host (${st2?.body?.followd?.toFixed?.(1)} away; ${JSON.stringify({ follow: gi2?.follow, cmd: gi2?.cmd, paused: gi2?.paused, sg: gi2?.sg, moving: gi2?.moving, brain: gi2?.brain })})`);
       const stuck = await s.waitBrain('onAttacked', 40_000, (c) => c.evt?.survivalKind === 'ghoststuck', t);
       x.check(/ghost for about/.test(stuck?.prompt ?? ''), `long-ghost turn: ${stuck?.prompt?.slice(0, 160)}`);
       await sleep(12_000);
