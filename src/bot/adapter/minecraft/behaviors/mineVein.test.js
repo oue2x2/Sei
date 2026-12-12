@@ -272,7 +272,7 @@ describe('gatherAction — end-of-gather drop sweep (260709)', () => {
     const r = await gatherAction({ name: 'oak_log', count: 1 }, bot, {}, { goTo, digAction, sleep: noSleep })
     expect(r).toBe('gathered 1/1 oak_log')
     expect(walked).toEqual(['-3,64,-4', '5,64,2']) // closest first (5.0m before 5.4m)
-    expect(sweepOpts).toEqual([{ canDig: false, canPlace: false }, { canDig: false, canPlace: false }]) // no digging under a tree, never placing
+    expect(sweepOpts).toEqual([{ digOnly: 'leaves', canPlace: false }, { digOnly: 'leaves', canPlace: false }]) // under a tree only leaves may be cleared, never placing
   })
 
   it('lets the sweep dig into the hole a stone drop fell in (261011)', async () => {

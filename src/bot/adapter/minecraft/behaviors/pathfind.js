@@ -84,7 +84,7 @@ export function protectBuiltBlocks(bot, m) {
  * unrestricted walk scaffolds with the very cobblestone being gathered.
  *
  * @param {object} bot
- * @param {{ canDig?: boolean, canPlace?: boolean, keepItems?: string[] }} [opts]
+ * @param {{ canDig?: boolean, digOnly?: 'leaves', canPlace?: boolean, keepItems?: string[] }} [opts]
  */
 export function companionMovements(bot, opts = {}) {
   const m = new Movements(bot)
@@ -96,6 +96,12 @@ export function companionMovements(bot, opts = {}) {
   // 261212: doors and gates are walked through, not walls (doors.js).
   passDoors(bot, m)
   if (opts.canDig === false) m.canDig = false
+  // 261212: a walk that may clear leaves and nothing else (dropWalkOpts).
+  if (opts.digOnly === 'leaves' && m.blocksCantBreak?.add) {
+    for (const b of bot?.registry?.blocksArray ?? []) {
+      if (b?.name && !LEAVES_BLOCK.test(b.name)) m.blocksCantBreak.add(b.id)
+    }
+  }
   // (mineflayer-pathfinder spells the field `scafoldingBlocks`.)
   const items = bot?.registry?.itemsByName
   if (Array.isArray(m.scafoldingBlocks) && items) {
@@ -176,9 +182,10 @@ export class GoalDigReach extends goals.GoalNear {
 }
 
 /**
- * Walk options for a walk onto a dropped item. Only a TREE forbids digging:
- * entering a dug trunk's cell means breaking the log above it, which is how a
- * drop walk used to start chopping the tree on its own. Everything else may
+ * Walk options for a walk onto a dropped item. Only a TREE forbids digging
+ * (all but its leaves): entering a dug trunk's cell means breaking the log
+ * above it, which is how a drop walk used to start chopping the tree on its
+ * own. Everything else may
  * dig, because a block mined from the surface drops into the hole it leaves,
  * and with digging off the walk could not get in (261011 pass 2 eval: pickup
  * success fell from 92% to 25%, "pickup walk did not reach" doubled).
@@ -187,9 +194,14 @@ export class GoalDigReach extends goals.GoalNear {
 export function dropWalkOpts(name) {
   // 261012: never place blocks on the way to a drop. A placed block in the
   // drop's hole buries it (mine_stone eval: cobblestone lost under dirt).
-  return TREE_BLOCK.test(String(name ?? '')) ? { canDig: false, canPlace: false } : { canPlace: false }
+  // 261212 (deep sweep): under a tree the walk may still clear LEAVES. A
+  // short oak has leaves at head height all round its trunk, and with all
+  // digging off the logs lying at its foot could not be walked to: "get me 3
+  // logs" came back 0/3 with four logs on the ground, about one tree in three.
+  return TREE_BLOCK.test(String(name ?? '')) ? { digOnly: 'leaves', canPlace: false } : { canPlace: false }
 }
 const TREE_BLOCK = /(_log|_wood|_stem|_hyphae|leaves|_wart_block)$/
+const LEAVES_BLOCK = /(_leaves|^azalea|^vine|^cave_vines)/
 
 /**
  * Cancel a dig the PATHFINDER started (a route that breaks a block) when the
