@@ -22,10 +22,11 @@ const BUCKETS = [
   { key: 'fires', label: 'fires', test: (e) => e.flags.includes('fire') || e.flags.includes('burning') },
   { key: 'chop', label: 'choppable', test: (e) => e.flags.includes('chop') },
   { key: 'mine', label: 'mineable', test: (e) => e.flags.includes('mine') },
-  { key: 'pick', label: 'pickable', test: (e) => e.flags.includes('pick') || e.flags.includes('harvest') },
+  { key: 'pick', label: 'pickable', test: (e) => e.flags.includes('pick') || (e.flags.includes('harvest') && !e.flags.includes('stewer')) },
   { key: 'pickup', label: 'on the ground', test: (e) => e.flags.includes('pickup') },
   { key: 'food', label: 'food (eatable)', test: (e) => e.flags.includes('eat') && !e.flags.includes('pickup') },
-  { key: 'containers', label: 'chests', test: (e) => e.flags.includes('container') || e.flags.includes('chest') },
+  // A crock pot is a container too, but it reads as a station (it cooks).
+  { key: 'containers', label: 'chests', test: (e) => (e.flags.includes('container') || e.flags.includes('chest')) && !e.flags.includes('stewer') },
   { key: 'stations', label: 'stations', test: (e) => e.flags.includes('prototyper') || e.flags.includes('stewer') || e.flags.includes('cooker') || e.flags.includes('sleep') },
   { key: 'creatures', label: 'creatures', test: (e) => e.flags.includes('combat') && !e.flags.includes('player') },
   { key: 'structures', label: 'structures', test: (e) => e.flags.includes('structure') || e.flags.includes('wall') },
@@ -83,6 +84,10 @@ export function createSnapshotComposer({
     if (e.qty && e.qty > 1) parts.push(`x${e.qty}`)
     if (withHp && e.hp != null) parts.push(`${Math.round(e.hp * 100)}% hp`)
     if (e.flags.includes('burning')) parts.push('burning')
+    // helper 0.3.5: a crock pot's state, and anything ready to collect.
+    if (e.flags.includes('harvest') && !e.flags.includes('pick')) parts.push(e.product ? `ready: ${e.product}, pick it to collect` : 'ready, pick it to collect')
+    else if (e.flags.includes('cooking')) parts.push('cooking')
+    else if (e.flags.includes('stewer') && e.holds != null) parts.push(`holds ${e.holds} of 4`)
     // mod 0.3.0: who a creature is after, and what a player is up to.
     if (e.target != null && !e.flags.includes('player')) {
       const selfGuid = getSelfGuid()
@@ -103,8 +108,16 @@ export function createSnapshotComposer({
 
   function invDelta(curr) {
     if (!prevInv) return []
-    const before = new Map(prevInv.map((i) => [i.prefab, i.qty]))
-    const after = new Map(curr.map((i) => [i.prefab, i.qty]))
+    // Summed per kind: two stacks of logs are one number, and the bag and
+    // the backpack count together (an item that only moved between them is
+    // not a change).
+    const total = (list) => {
+      const m = new Map()
+      for (const i of list) m.set(i.prefab, (m.get(i.prefab) ?? 0) + i.qty)
+      return m
+    }
+    const before = total(prevInv)
+    const after = total(curr)
     const out = []
     for (const [p, q] of after) {
       const b = before.get(p) ?? 0
@@ -130,12 +143,21 @@ export function createSnapshotComposer({
       const warn = []
       if (self.freezing) warn.push('FREEZING')
       if (self.overheating) warn.push('OVERHEATING')
-      if (!self.inLight && (world.phase === 'night' || world.phase === 'dusk')) warn.push('IN THE DARK')
+      // helper 0.3.5: asleep in a tent or bedroll. The dark does not reach
+      // her there, and any action gets her up, so say both.
+      if (self.asleep) warn.push('ASLEEP in bed (safe from the dark; any action wakes you, so rest until day unless something matters)')
+      else if (!self.inLight && (world.phase === 'night' || world.phase === 'dusk')) warn.push('IN THE DARK')
       if (self.moist > 35) warn.push(`wet ${Math.round(self.moist)}%`)
       lines.push(`you: ${name} at (${fmt1(self.x)}, ${fmt1(self.z)}) | health ${pct(self.hp, self.hpMax)} hunger ${pct(self.hunger, self.hungerMax)} sanity ${pct(self.sanity, self.sanityMax)} | body temp ${fmt1(self.temp)} | light: ${self.inLight ? 'yes' : 'no'}${warn.length ? ` | ${warn.join(', ')}` : ''}`)
       const inv = self.inv.slice(0, INV_CAP).map(itemLine)
-      lines.push(`inventory (${self.inv.length}): ${inv.length ? inv.join(', ') : 'empty'}`)
-      const changes = invDelta(self.inv)
+      // helper 0.3.5: no empty slot left in the bag or the backpack. Picking
+      // up more then fails, so the line says it where the model reads it.
+      const full = self.freeSlots === 0 ? ', FULL: no empty slot, so new kinds of items will not fit until you drop, store, eat or use something' : ''
+      lines.push(`inventory (${self.inv.length}${full}): ${inv.length ? inv.join(', ') : 'empty'}`)
+      const pack = self.pack ?? []
+      if (self.hasPack) lines.push(`backpack (${pack.length}): ${pack.length ? pack.slice(0, INV_CAP).map(itemLine).join(', ') : 'empty'}`)
+      const carried = [...self.inv, ...pack]
+      const changes = invDelta(carried)
       if (changes.length) lines.push(`*** INVENTORY JUST CHANGED ***: ${changes.join(', ')}`)
       const eq = Object.entries(self.equip).map(([slot, it]) => `${slot}=${it.prefab}`)
       lines.push(`equipped: ${eq.length ? eq.join(' ') : 'nothing'}`)
@@ -187,7 +209,7 @@ export function createSnapshotComposer({
       if (Array.isArray(opts.companions) && opts.companions.length) lines.push(`companions here: ${opts.companions.join(', ')}`)
 
       prevHp = self.hp
-      prevInv = self.inv.map((i) => ({ prefab: i.prefab, qty: i.qty }))
+      prevInv = carried.map((i) => ({ prefab: i.prefab, qty: i.qty }))
       return lines.join('\n')
     },
     reset() {

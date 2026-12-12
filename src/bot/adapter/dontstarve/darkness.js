@@ -29,7 +29,7 @@ export function isDarknessHit(p, state) {
 
 function countOf(self, prefab) {
   let n = 0
-  for (const it of [...(self?.inv ?? []), ...Object.values(self?.equip ?? {})]) {
+  for (const it of [...(self?.inv ?? []), ...(self?.pack ?? []), ...Object.values(self?.equip ?? {})]) {
     if (it?.prefab === prefab) n += it.qty ?? 1
   }
   return n

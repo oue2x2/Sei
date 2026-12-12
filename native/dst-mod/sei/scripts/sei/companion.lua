@@ -175,6 +175,14 @@ function Companion.Despawn(reason, opts)
     pcall(function() inst:ClearBufferedAction() end)
     if inst.components.locomotor ~= nil then pcall(function() inst.components.locomotor:Stop() end) end
     if inst.components.combat ~= nil then pcall(function() inst.components.combat:SetTarget(nil) end) end
+    -- Out of bed first, like a leaving player (player_common OnDespawn): a
+    -- body removed while asleep leaves the tent or bedroll "occupied" for
+    -- good, and its next hit or fire wakes a sleeper that no longer exists.
+    if inst.sleepingbag ~= nil then
+        local bed = inst.sleepingbag
+        pcall(function() bed.components.sleepingbag:DoWakeUp(true) end)
+        inst.sleepingbag = nil
+    end
     local gone = { reason = tostring(reason or "") }
     local dead = inst.components.health ~= nil and inst.components.health:IsDead()
     if opts ~= nil and opts.migrate ~= nil and not dead then
@@ -203,7 +211,24 @@ function Companion.Despawn(reason, opts)
     -- callback may never fire, which is fine. One event for a follow too
     -- (two POSTs can arrive in either order).
     step("Events.Post", function() Events.Post("despawned", gone) end)
-    local ok, err = pcall(function() inst:Remove() end)
+    -- Remove tells everything listening for her "onremove" before it takes
+    -- her apart, and one handler that throws stops it half way: the body is
+    -- out of the entity list but never retired, and the shard's Lua stopped
+    -- answering summons after it (deep sweep 261212: a boss that left the
+    -- world while it still had her as its target left a combat handler with
+    -- no replica behind). Run each handler guarded, so the removal finishes.
+    pcall(function()
+        local listeners = inst.event_listeners ~= nil and inst.event_listeners.onremove or nil
+        for who, fns in pairs(listeners or {}) do
+            for i, fn in ipairs(fns) do
+                fns[i] = function(...)
+                    local ok, err = pcall(fn, ...)
+                    if not ok then print("[sei] removal: skipped a handler of " .. tostring(who) .. " that threw (" .. tostring(err) .. ")") end
+                end
+            end
+        end
+    end)
+    local ok, err = xpcall(function() inst:Remove() end, debug.traceback)
     if ok then print("[sei] despawned (" .. tostring(reason or "") .. "): body removed") end
     if not ok then
         print("[sei] Remove() failed, parking the body: " .. tostring(err))

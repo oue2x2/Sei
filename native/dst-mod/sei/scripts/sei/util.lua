@@ -49,6 +49,29 @@ function Util.Ent(guid)
     return e
 end
 
+local recipeNames = nil
+
+--- A recipe id from the name the game shows for its product ("Thermal
+--- Stone" -> heatrock). Nil when nothing matches. Letters and digits only
+--- are compared, so "thermal_stone" and "Thermal stone" both find it.
+function Util.RecipeByName(name)
+    local want = string.gsub(string.lower(tostring(name or "")), "[^%w]", "")
+    if want == "" then return nil end
+    if recipeNames == nil then
+        recipeNames = {}
+        for id, r in pairs(AllRecipes or {}) do
+            local product = type(r) == "table" and r.product or id
+            local shown = STRINGS.NAMES[string.upper(tostring(product))]
+            if type(shown) == "string" then
+                local key = string.gsub(string.lower(shown), "[^%w]", "")
+                -- The plain recipe (id == product) wins over skins and variants.
+                if key ~= "" and (recipeNames[key] == nil or id == product) then recipeNames[key] = id end
+            end
+        end
+    end
+    return recipeNames[want]
+end
+
 --- Distance in the XZ plane between two entities (or an entity and a point).
 function Util.DistXZ(a, bx, bz)
     if a == nil then return math.huge end

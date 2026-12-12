@@ -180,3 +180,15 @@ describe('DST death turn after a respawn (261104)', () => {
     }
   })
 })
+
+describe('DST tool descriptions for a 0.3.5 helper', () => {
+  it('describes the crock pot, collecting and the sleep that holds only when the helper does them', async () => {
+    const { describeAction, ACTION_DESCRIPTIONS_STATIONS } = await import('./prompts.js')
+    expect(describeAction('cook', true, true, true)).toContain('crock pot')
+    expect(describeAction('cook', true, true, false)).not.toContain('crock pot')
+    expect(describeAction('pick', true, true, true)).toContain('ready')
+    expect(describeAction('sleep', true, true, true)).toContain('until your next action')
+    expect(describeAction('give', true, true, true)).toContain('telltale heart')
+    for (const text of Object.values(ACTION_DESCRIPTIONS_STATIONS)) expect(text).not.toMatch(/[—–]/)
+  })
+})

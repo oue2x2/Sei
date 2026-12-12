@@ -49,6 +49,7 @@ scripts/sei/perception.lua  3 Hz delta-compressed observations (POST /obs, <= 8 
 scripts/sei/commands.lua    the GET /cmd long-poll and the command executor (gather, build, containers, ...)
 scripts/sei/events.lua      chat / attacked / death / dark / phase / actionfailed -> POST /event
 scripts/sei/speak.lua       talker:Say + optional TheNet:Announce
+scripts/sei/bag.lua         the bag and the worn backpack read as one; puts down what a full bag left on the cursor (0.3.5)
 scripts/sei/survivors.lua   per-survivor mechanics as data (diet, wetness, frailty, ...)
 scripts/sei/net.lua         TheSim:QueryServer wrappers, token, error reporting
 scripts/sei/util.lua        JSON / URL helpers
@@ -177,6 +178,37 @@ room, and walks the rest. Only the first catch-up in 3 minutes starts a
 brain turn; the rest (a long beefalo ride) are silent. Never onto a boat: she waits on land and catches up when they
 land. When the player dies she knows they are a ghost, and giving a ghost a
 telltale heart revives them as a player's give does.
+
+### Everyday sequences (0.3.5)
+
+Found by driving her real verbs through day-1-to-base sequences in the
+headless sweep (`deep.ts`):
+
+- **Backpack.** The helper read `inventory.itemslots` only, so nothing in a
+  worn backpack reached the brain or the food / gear / heal habits. The
+  observation now carries `pack` and `free`, and the habits walk both.
+- **Full bag.** A pickup that fits nowhere lands on the cursor of a body
+  with no mouse; the game's own count includes it, so results claimed items
+  she did not hold and the next pickup dropped them. Nothing stays on the
+  cursor now (`Bag.Settle`), and gather / pick / pickup / take end at once
+  with "your inventory is full".
+- **Crock pot.** `stew` adds one ingredient per command and starts the pot
+  at four; a finished pot (drying rack, bee box) is collected with HARVEST.
+- **Sleep.** Any move of the behaviour tree woke her the tick after she lay
+  down (the game wakes a sleeper on `locomote`). The tree now does nothing
+  while she sleeps; a command, a fight or the player walking 20 away gets
+  her up. A refused sleep says the game's reason, and Wickerbottom is told
+  she never sleeps.
+  With no tent near, SLEEPIN takes a straw roll or fur roll she carries as
+  `invobject`.
+- **Honest results.** A hunted animal that leaves alive is "got away", a
+  chest that refuses an item says so, a recipe is found by the name the game
+  shows, and a tool lying at her feet is picked up before "cannot chop
+  without an axe".
+- **Removal.** `Companion.Despawn` runs every `onremove` handler guarded
+  before `inst:Remove()`. One handler that throws (a giant that left the
+  world with her as its target) used to stop the removal half way and the
+  shard stopped answering summons.
 
 ### Headless sweep
 

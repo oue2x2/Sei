@@ -14,7 +14,7 @@ import { classifyConnectError } from './errors.js'
 import { createAlertWatcher, lightMeans, nudgesAllowed } from './observers/alerts.js'
 import { createHabitLog } from './observers/habits.js'
 import { createProgressionLatches, getProgression } from './observers/progression.js'
-import { GHOST_REVIVE_MIN_MOD, modVersionAtLeast } from './modVersion.js'
+import { GHOST_REVIVE_MIN_MOD, STATIONS_MIN_MOD, modVersionAtLeast } from './modVersion.js'
 import {
   dstBaseline, worldPrimer, capabilityParagraph, actionRules, describeAction,
   eventAddendum, SESSION_END_CLAUSE, STUCK_NUDGES,
@@ -62,7 +62,7 @@ export function createDontStarveAdapter({ link, config, respawning }) {
     // ─── Action surface ───────────────────────────────────────────────
     listActions: () => registry.list(),
     getActionSchema: (name) => registry.schema(name),
-    getActionDescription: (name) => describeAction(name, hasCaps(), modVersionAtLeast(link.modVersion, GHOST_REVIVE_MIN_MOD)) || registry.description(name),
+    getActionDescription: (name) => describeAction(name, hasCaps(), modVersionAtLeast(link.modVersion, GHOST_REVIVE_MIN_MOD), modVersionAtLeast(link.modVersion, STATIONS_MIN_MOD)) || registry.description(name),
     executeAction: async (name, args, ctx = {}) => {
       const execConfig = { ...config, ...ctx }
       const result = await registry.execute(name, args, null, execConfig)

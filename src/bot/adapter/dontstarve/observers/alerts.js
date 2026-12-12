@@ -40,7 +40,7 @@ function frac(cur, max) {
 
 function count(self, prefab) {
   let n = 0
-  for (const it of [...(self.inv ?? []), ...Object.values(self.equip ?? {})]) {
+  for (const it of [...(self.inv ?? []), ...(self.pack ?? []), ...Object.values(self.equip ?? {})]) {
     if (it.prefab === prefab) n += it.qty ?? 1
   }
   return n
@@ -59,7 +59,7 @@ function isHostile(e) {
 export function lightMeans(state) {
   const self = state?.self
   if (!self) return { carried: false, makings: false, fireNear: false, any: false }
-  const all = [...(self.inv ?? []), ...Object.values(self.equip ?? {})]
+  const all = [...(self.inv ?? []), ...(self.pack ?? []), ...Object.values(self.equip ?? {})]
   const carried = all.some((it) => LIGHT_PREFABS.has(it.prefab))
   const grass = count(self, 'cutgrass')
   const makings = (grass >= 2 && count(self, 'twigs') >= 2) || (grass >= 3 && count(self, 'log') >= 2)
@@ -86,7 +86,7 @@ export function computeAlerts(state) {
   if (!self || !world || self.dead) return []
   const out = []
   const ents = state.nearby ? state.nearby() : [...(state.ents?.values?.() ?? [])]
-  const hasFood = (self.inv ?? []).some((it) => it.flags?.includes('eat'))
+  const hasFood = [...(self.inv ?? []), ...(self.pack ?? [])].some((it) => it.flags?.includes('eat'))
   const hungerF = frac(self.hunger, self.hungerMax)
   const hpF = frac(self.hp, self.hpMax)
   const sanF = frac(self.sanity, self.sanityMax)
