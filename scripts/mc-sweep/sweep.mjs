@@ -18,9 +18,10 @@ import { startFakeLlm } from './lib/fakeLlm.mjs'
 import { Companion } from './lib/companion.mjs'
 import { joinPlayer } from './lib/player.mjs'
 import { SCENARIOS as BASE_SCENARIOS, MODEL_SCENARIOS } from './scenarios.mjs'
+import { DEEP_SCENARIOS } from './scenarios-deep.mjs'
 import { mcName, readRow } from '../quality-eval/lib/character.mjs'
 
-const SCENARIOS = [...BASE_SCENARIOS, ...MODEL_SCENARIOS]
+const SCENARIOS = [...BASE_SCENARIOS, ...DEEP_SCENARIOS, ...MODEL_SCENARIOS]
 const here = path.dirname(fileURLToPath(import.meta.url))
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`)

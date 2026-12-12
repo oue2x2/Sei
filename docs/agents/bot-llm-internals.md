@@ -987,6 +987,22 @@ built for the loop itself.
   vanilla server with a scripted player and a fake Ollama brain: portals, the
   End, teleports, deaths, beds, hazards, relogs, a second player, chests,
   stone without a pickaxe. No model, one command, see its README.
+- **Deep sweep (261212), what the adapter now guards.** Doors and fence gates:
+  `behaviors/doors.js` (pathfinder walks through open wooden doors and gates,
+  opens closed ones, closes what a walk of hers opened, steps out of a doorway
+  she stopped in; iron doors stay walls). Riding players: `behaviors/riders.js`
+  moves a rider's entity with its minecart, boat or horse (the server stops
+  sending the rider's own position). Gather by name leaves young crops, logs
+  that are part of a build, and whole built block types alone
+  (`behaviors/leaveAlone.js`). dig and gather leave a block with lava touching
+  it, dig sand or gravel off her head, stop after two breaks the server puts
+  back, stop when the tool breaks, and answer adventure mode up front
+  (`behaviors/adventure.js`). Tamed animals are labelled as pets in the
+  snapshot and attackEntity refuses them (`observers/pets.js`). Automatic
+  eating never takes golden apples, chorus fruit or suspicious stew. sleep
+  refuses outside the overworld. `loose-terms.js` knows the everyday words
+  (coal, iron, tree, oak logs, table, bed, flowers). Scenarios:
+  `scripts/mc-sweep/scenarios-deep.mjs`.
 
 ---
 

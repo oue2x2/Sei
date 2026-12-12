@@ -100,3 +100,15 @@ companion probe (`probe()`: position, dimension, health, food, air,
 inventory, held item, follow target), scripted turns (`order(say, calls)`,
 `actionResult(name, since)`, `heard(re, since)`), waits (`waitFor`,
 `waitNear`) and `check(label, ok, detail, 'broken'|'missing')`.
+
+### Deep gameplay sequences (`scenarios-deep.mjs`)
+
+Longer chains of real tool calls around what a survival player does, each
+checked against the world afterwards: house-open-door, house-closed-door,
+house-goto-inside, door-toggle-text, autoeat-valuables, hostile-roster,
+bed-nether, protected-dig-place, tool-breaks, mine-lava, mine-gravel,
+build-player-in-spot, chest-edge, smelt-chain, first-night, craft-matrix,
+minecart-follow, village-pets, chat-limits, farm-crops, pen-gate,
+ladder-tower, bed-thunder, gather-near-house, creeper-build, dig-down-drop,
+loose-terms. They run with the rest (`--only <ids>` picks some) and cost
+nothing. The house and pen builders at the top of the file are reusable.
