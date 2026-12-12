@@ -163,6 +163,15 @@ describe('sanitizeRendererReplyLatency', () => {
     ).toEqual({ surface: 'voice', path: 'in_game', turn: 3, ms: 2100, outcome: 'silent' });
   });
 
+  it('keeps why an aborted voice turn was aborted (261213), and only on aborted turns', () => {
+    const raw = { surface: 'voice', path: 'backseat', turn: 2, ms: 900, abort_cause: 'next_utterance', abort_stage: 'line_queued' };
+    const ab = sanitizeRendererReplyLatency({ ...raw, outcome: 'aborted' })!;
+    expect(ab).toMatchObject({ abortCause: 'next_utterance', abortStage: 'line_queued' });
+    expect(replyLatencyProps(ab)).toMatchObject({ abort_cause: 'next_utterance', abort_stage: 'line_queued' });
+    expect(sanitizeRendererReplyLatency({ ...raw, outcome: 'replied' })).not.toHaveProperty('abortCause');
+    expect(sanitizeRendererReplyLatency({ ...raw, outcome: 'aborted', abort_cause: 'boredom' })).not.toHaveProperty('abortCause');
+  });
+
   it('drops other surfaces, unknown enums, extra free text and bad numbers', () => {
     expect(sanitizeRendererReplyLatency({ surface: 'chat', path: 'app', turn: 1, ms: 1, outcome: 'replied' })).toBeNull();
     expect(sanitizeRendererReplyLatency({ surface: 'voice', path: 'app', turn: 1, ms: 1, outcome: 'great' })).toBeNull();

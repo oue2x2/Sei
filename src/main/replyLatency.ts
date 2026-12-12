@@ -184,7 +184,12 @@ export interface ReplyLatencySample {
   phases?: VoicePhases | ChatPhases | BotPhases;
   /** Bot-timed turns only: what the brain was doing when the line came in. */
   busyAtLine?: BotBusyAtLine;
+  /** 261213, voice 'aborted' turns only: why, and how far the reply had got. */
+  abortCause?: (typeof VOICE_ABORT_CAUSES)[number];
+  abortStage?: (typeof VOICE_ABORT_STAGES)[number];
 }
+export const VOICE_ABORT_CAUSES = ['next_utterance', 'call_reset', 'call_end'] as const;
+export const VOICE_ABORT_STAGES = ['before_line', 'line_queued'] as const;
 
 function clampMs(v: number): number {
   return Math.min(REPLY_MS_MAX, Math.max(0, Math.round(Number.isFinite(v) ? v : 0)));
@@ -235,6 +240,8 @@ export function replyLatencyProps(s: ReplyLatencySample): Record<string, string 
   if (botTimed && s.busyAtLine && (BOT_BUSY_AT_LINE as readonly string[]).includes(s.busyAtLine)) {
     props.busy_at_line = s.busyAtLine;
   }
+  if (s.outcome === 'aborted' && s.abortCause) props.abort_cause = s.abortCause;
+  if (s.outcome === 'aborted' && s.abortStage) props.abort_stage = s.abortStage;
   return props;
 }
 
@@ -282,6 +289,8 @@ const RendererSampleSchema = z.object({
   llm_first_token_ms: PhaseSchema,
   line_queued_ms: PhaseSchema,
   tts_first_chunk_ms: PhaseSchema,
+  abort_cause: z.enum(VOICE_ABORT_CAUSES).optional().catch(undefined),
+  abort_stage: z.enum(VOICE_ABORT_STAGES).optional().catch(undefined),
 });
 
 export function sanitizeRendererReplyLatency(raw: unknown): ReplyLatencySample | null {
@@ -300,6 +309,8 @@ export function sanitizeRendererReplyLatency(raw: unknown): ReplyLatencySample |
     ms: d.ms,
     outcome: d.outcome,
     ...(Object.keys(phases).length ? { phases } : {}),
+    ...(d.outcome === 'aborted' && d.abort_cause ? { abortCause: d.abort_cause } : {}),
+    ...(d.outcome === 'aborted' && d.abort_stage ? { abortStage: d.abort_stage } : {}),
   };
 }
 

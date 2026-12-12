@@ -76,7 +76,9 @@ describe('voice reply clock', () => {
     c.utterance(1, 'in_game');
     advance(700);
     c.utterance(2, 'in_game');
-    expect(samples).toEqual([{ surface: 'voice', path: 'in_game', turn: 1, ms: 700, outcome: 'aborted' }]);
+    expect(samples).toEqual([
+      { surface: 'voice', path: 'in_game', turn: 1, ms: 700, outcome: 'aborted', abort_cause: 'next_utterance', abort_stage: 'before_line' },
+    ]);
   });
 
   it('hanging up aborts; a new call restarts the turn count', () => {
@@ -86,7 +88,8 @@ describe('voice reply clock', () => {
     c.utterance(2, 'app');
     advance(300);
     c.end();
-    expect(samples[1]).toMatchObject({ turn: 2, outcome: 'aborted', ms: 300 });
+    expect(samples[1]).toMatchObject({ turn: 2, outcome: 'aborted', ms: 300, abort_cause: 'call_end' });
+    expect(samples[0]).not.toHaveProperty('abort_cause');
     c.reset();
     c.utterance(5, 'app');
     c.audible();
@@ -226,6 +229,8 @@ describe('voice reply clock', () => {
         turn: 1,
         ms: 1800,
         outcome: 'aborted',
+        abort_cause: 'next_utterance',
+        abort_stage: 'line_queued',
         speech_end_to_final_ms: 700,
         llm_request_ms: 10,
         llm_first_token_ms: 1200,

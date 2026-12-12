@@ -44,6 +44,15 @@
 
 export type VoiceReplyOutcome = 'replied' | 'silent' | 'error' | 'aborted';
 export type VoiceReplyPath = 'app' | 'in_game' | 'backseat';
+/**
+ * 261213: why a turn ended 'aborted' (a quarter of Backseat turns did, with
+ * no way to tell which). next_utterance = the player said something else
+ * before hearing a reply (a split sentence, a filler, impatience with a slow
+ * answer); call_reset / call_end = the call restarted or ended. Stage is how
+ * far the reply had got: no line yet, or a line queued but not yet audible.
+ */
+export type VoiceAbortCause = 'next_utterance' | 'call_reset' | 'call_end';
+export type VoiceAbortStage = 'before_line' | 'line_queued';
 
 /** Phase offsets, integer ms from the dispatch (see the header). */
 export interface VoiceReplyPhases {
@@ -60,6 +69,8 @@ export interface VoiceReplySample extends VoiceReplyPhases {
   turn: number;
   ms: number;
   outcome: VoiceReplyOutcome;
+  abort_cause?: VoiceAbortCause;
+  abort_stage?: VoiceAbortStage;
 }
 
 /** Main's wall-clock stamps for the send that produced a line (SpokenLineContext.replyTiming). */
@@ -131,7 +142,7 @@ export function createVoiceReplyClock(deps: VoiceReplyClockDeps): VoiceReplyCloc
   let turn = 0;
   let pending: Pending | null = null;
 
-  const resolve = (outcome: VoiceReplyOutcome): void => {
+  const resolve = (outcome: VoiceReplyOutcome, cause?: VoiceAbortCause): void => {
     const p = pending;
     if (!p) return;
     pending = null;
@@ -143,6 +154,9 @@ export function createVoiceReplyClock(deps: VoiceReplyClockDeps): VoiceReplyCloc
         turn: p.turn,
         ms: Math.max(0, Math.round(deps.now() - p.t0)),
         outcome,
+        ...(outcome === 'aborted' && cause
+          ? { abort_cause: cause, abort_stage: p.queued ? ('line_queued' as const) : ('before_line' as const) }
+          : {}),
         ...p.phases,
       });
     } catch {
@@ -163,11 +177,11 @@ export function createVoiceReplyClock(deps: VoiceReplyClockDeps): VoiceReplyCloc
 
   return {
     reset() {
-      resolve('aborted');
+      resolve('aborted', 'call_reset');
       turn = 0;
     },
     utterance(seq, path, speechEndAt) {
-      resolve('aborted');
+      resolve('aborted', 'next_utterance');
       turn += 1;
       const wall0 = wallNow();
       const phases: VoiceReplyPhases = {};
@@ -208,7 +222,7 @@ export function createVoiceReplyClock(deps: VoiceReplyClockDeps): VoiceReplyCloc
       if (pending && pending.seq === seq) pending.failed = true;
     },
     end() {
-      resolve('aborted');
+      resolve('aborted', 'call_end');
     },
   };
 }
