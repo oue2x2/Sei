@@ -169,6 +169,23 @@ describe('shelterAction: a pit shared with the player (pass 81)', () => {
     expect(res).toMatch(/^dug in: a 4x4 pit shelter/)
     expect(res).toContain('Inside: you and Alex,')
   })
+
+  it('walks back into the pit after the roof digs took her out of it', async () => {
+    let dirt = 0
+    const inv = [{ name: 'dirt', get count() { return dirt } }]
+    const bot = makeBot({ inv })
+    addAlex(bot, 1.5, 1.5)
+    // The supply dig walks her off to the dug cell (out of the footprint).
+    const digBlock = vi.fn(async ({ x, z }) => { bot.entity.position = { x: x + 0.5, y: 64, z: z + 0.5 }; dirt++; return 'dug grass_block' })
+    const goTo = vi.fn(async (b, x, y, z) => { bot.entity.position = { x: x + 0.5, y, z: z + 0.5 } })
+    const at = []
+    const digPit = vi.fn(async () => { at.push({ ...bot.entity.position }); return 'out of range' })
+    await shelterAction({ size: 4, center: { x: 0, y: 64, z: 0 } }, bot, {}, { digPit, digBlock, goTo })
+    expect(digBlock).toHaveBeenCalled()
+    expect(goTo).toHaveBeenCalled()
+    const p = at[0]
+    expect(Math.floor(p.x) >= 0 && Math.floor(p.x) <= 1 && Math.floor(p.z) >= 0 && Math.floor(p.z) <= 1).toBe(true)
+  })
 })
 
 describe('shelter state for the snapshot (pass 81)', () => {

@@ -502,6 +502,17 @@ async function pitShelter(bot, config, deps, g) {
     const what = dugText(bot, material, before)
     if (dug.aborted) return `shelter stopped while digging blocks for its roof, nothing is dug in yet${what ? ` (dug ${what} so far)` : ''}`
     if (what) notes.push(`dug ${what} nearby for the roof`)
+    // The supply digs walk her off the spot; she was in the middle with the
+    // player, so back in before the pit is dug (from out there its cells
+    // are past reach: mc-sweep shelter-shared-pit, "out of range (5.3m)").
+    if (inside.me && !whoInside(bot, minX, maxX, minZ, maxZ, baseY).me) {
+      const spot = freeInnerColumn(bot, minX, maxX, minZ, maxZ, baseY, cx, cz)
+      if (spot) {
+        try { await walk(bot, spot.x, baseY, spot.z, 0, 6000, signal) } catch {}
+        if (signal?.aborted) return 'aborted'
+      }
+      inside = whoInside(bot, minX, maxX, minZ, maxZ, baseY)
+    }
   }
 
   // Top layer first, so whoever stands there drops one block at a time;
