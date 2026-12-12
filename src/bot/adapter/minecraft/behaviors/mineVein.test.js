@@ -149,6 +149,18 @@ describe('gatherAction — multi-component (260708)', () => {
     expect(digAction.mock.calls.filter(([a]) => a.x === 10)).toHaveLength(3)
   })
 
+  it('a walk cut off by a fight ends the gather with the reason, nothing written off (261212)', async () => {
+    const { bot, blocks } = makeWorld([[20, 64, 0, 'oak_log'], [20, 65, 0, 'oak_log']])
+    bot._seiOffensiveTarget = { id: 7 }
+    const digAction = vi.fn(async () => 'out of range (18.0m, need ≤4.5) for oak_log')
+    const goTo = vi.fn(async () => 'cant_reach (closest=18.0m to target 20,64,0)')
+    const r = await gatherAction({ name: 'oak_log', count: 2 }, bot, {}, { goTo, digAction })
+    expect(r).toMatch(/^gathered 0\/2 oak_log \(stopped: a fight took over/)
+    expect(digAction).not.toHaveBeenCalled()
+    expect(bot._seiUnreachable ?? []).toEqual([])
+    expect(blocks.size).toBe(2)
+  })
+
   it('a single out-of-range dig does not abandon the component (run must be consecutive)', async () => {
     const { bot, blocks } = makeWorld([
       [2, 64, 0, 'oak_log'], [2, 65, 0, 'oak_log'], [2, 66, 0, 'oak_log'],

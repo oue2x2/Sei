@@ -36,8 +36,9 @@
 import { Vec3 } from 'vec3'
 import mcDataLib from 'minecraft-data'
 import { resolveTerm } from '../loose-terms.js'
+import { CROPS, isBuiltType, leaveAloneWhy } from './leaveAlone.js'
 import { goTo as realGoTo, waitForReflexClear, dropWalkOpts } from './pathfind.js'
-import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig, AIR_STOP_PREFIX } from './dig.js'
+import { digAction as realDigAction, digReachDistance, DIG_REACH, closeInForDig, AIR_STOP_PREFIX, PROTECTED_PREFIX, LAVA_PREFIX } from './dig.js'
 import { lowOnAir, surfaceForAir } from './air.js'
 import { noteUnreachable } from './unreachable.js'
 import { pickBlock, isWetBlock } from './blockPick.js'
@@ -45,6 +46,11 @@ import { inventoryCounts, gained, stepToDrop as realStepToDrop } from './pickup.
 import { droppedItemName } from '../observers/entities.js'
 import { givenDropFor } from '../observers/givenDrops.js'
 import { noHarvestToolText, noRoomText } from './toolSelect.js'
+
+/** A reflex, a retreat or a fight is steering the body right now. */
+function fightHasBody(bot) {
+  return !!(bot?._seiReflexActive || bot?._seiSurvivalActive || bot?._seiCriticalRetreat || bot?._seiOffensiveTarget != null)
+}
 
 const NEIGHBOR_OFFSETS = [
   [1, 0, 0], [-1, 0, 0],
@@ -54,7 +60,7 @@ const NEIGHBOR_OFFSETS = [
 const BATCH_CAP = 64
 
 // Items that come from mining a different block.
-const MINED_FROM = { cobblestone: 'stone', cobbled_deepslate: 'deepslate' }
+const MINED_FROM = { cobblestone: 'stone', cobble: 'stone', cobbled_deepslate: 'deepslate' }
 
 // End-of-gather drop sweep bounds (260709). Radius covers the trees just
 // mined; the walk budget per drop is short because a resting item is almost
@@ -238,6 +244,13 @@ export async function gatherAction(args, bot, config, _deps) {
     if (Array.isArray(matching) && matching.length === 0) {
       return `no ${args.name} in loaded chunks`
     }
+    // 261212 (deep sweep): planks, glass, doors, chests and the like only
+    // exist placed. The nearest one is somebody's build (gather("planks")
+    // took the player's roof apart).
+    if (ids.length && ids.every(isBuiltType)) {
+      const craft = /planks$/.test(String(args.name)) ? ' Planks are crafted from logs: craft them.' : ''
+      return `did not gather ${args.name}: every ${args.name} block out there was placed by someone or belongs to a structure, and the nearest is most likely part of the player's build.${craft} If the player asked you to take a specific one down, use dig with its coordinates`
+    }
     // 261011: a loose term that is also a real block ID ("stone", "dirt",
     // "sand") looks for that exact block first and widens to the variants
     // only when none is in range. gather("stone") used to lock onto the
@@ -296,7 +309,7 @@ export async function gatherAction(args, bot, config, _deps) {
         maxDistance: args.maxDistance ?? 32,
         count: ANCHOR_CANDIDATES,
         point,
-        skip: (h) => visited.has(key(h.x, h.y, h.z)) || (makeUp && point && !makeUpOk(point, h)),
+        skip: (h) => visited.has(key(h.x, h.y, h.z)) || (makeUp && point && !makeUpOk(point, h)) || leftAlone(h),
         // 261108 (quality pass 47): a block NOT under water first. A river
         // bed is often the nearest stone, and digging it means floating in
         // the water at a fraction of the speed until the air runs out (02-B
@@ -329,6 +342,18 @@ export async function gatherAction(args, bot, config, _deps) {
   const makeUpOk = (from, h) => h.y >= Math.floor(from.y) - MAKEUP_MAX_DOWN &&
     Math.hypot(h.x + 0.5 - from.x, h.z + 0.5 - from.z) <= MAKEUP_MAX_M
 
+  // 261212 (deep sweep): young crops and logs that are part of a build stay
+  // where they are in a gather by name (leaveAlone.js). Counted once each.
+  const left = { young: new Set(), built: new Set() }
+  const leftAlone = (h) => {
+    if (coordMode) return false
+    let blk = null
+    try { blk = bot.blockAt(h) } catch { blk = null }
+    const why = blk ? leaveAloneWhy(bot, blk) : null
+    if (why) left[why].add(key(h.x, h.y, h.z))
+    return !!why
+  }
+
   // Flood-fill the same-name component from `anchor`, up to `limit` blocks.
   // Marks everything it sweeps in `visited`.
   function sweepComponent(anchor, blockName, limit) {
@@ -343,6 +368,7 @@ export async function gatherAction(args, bot, config, _deps) {
       localSeen.add(pk)
       const blk = bot.blockAt(p)
       if (!blk || blk.name !== blockName) continue
+      if (leftAlone(p)) continue
       visited.add(pk)
       positions.push({ p, done: false })
       for (const [dx, dy, dz] of NEIGHBOR_OFFSETS) {
@@ -436,6 +462,29 @@ export async function gatherAction(args, bot, config, _deps) {
 
       if (signal?.aborted) return 'aborted'
 
+      // 261212 (deep sweep): a fight took the body (a mob on her or on the
+      // player) and cut the walk off. That says nothing about the block: with
+      // a slime on the player, "get stone" came back in one second as "no
+      // more stone reachable; skipped 8 you could not reach", and those 8
+      // stayed written off for minutes. Stop and say what happened.
+      if (walk != null && walk !== 'reached' && fightHasBody(bot)) {
+        progress.fight = true
+        return dug
+      }
+
+      // 261212 (deep sweep): the pickaxe broke on the last block. The next
+      // swing would be bare-handed: seconds of punching, and the block gone
+      // with no drop (one stone lost per broken tool). Stop before it.
+      if (progress.dug > 0) {
+        let liveBlk = null
+        try { liveBlk = bot.blockAt?.(np) ?? null } catch {}
+        if (liveBlk && noHarvestToolText(bot, liveBlk)) {
+          progress.noHarvest = true
+          progress.toolGone = true
+          return dug
+        }
+      }
+
       let r = await digAction({ x: np.x, y: np.y, z: np.z }, bot, config)
       if (typeof r === 'string' && (r.startsWith('busy ') || /^dig failed: digging aborted/i.test(r))) {
         // Another dig was still finishing (dig.js cancels a walk's leftover
@@ -478,6 +527,16 @@ export async function gatherAction(args, bot, config, _deps) {
           nextEntry.done = true
           return dug
         }
+      } else if (typeof r === 'string' && r.startsWith(LAVA_PREFIX)) {
+        outOfRangeRun = 0
+        progress.byLava = (progress.byLava ?? 0) + 1
+      } else if (typeof r === 'string' && r.startsWith(PROTECTED_PREFIX)) {
+        // 261212: the server put the block back (a protected area). A second
+        // one ends the gather; the rest would be refused the same way.
+        outOfRangeRun = 0
+        progress.refused = (progress.refused ?? 0) + 1
+        nextEntry.done = true
+        if (progress.refused >= 2) return dug
       } else if (typeof r === 'string' && r.startsWith('out of range')) {
         // The walk above ran and still could not get in reach: remember the
         // block, so the next gather or find does not walk at it again.
@@ -521,7 +580,11 @@ export async function gatherAction(args, bot, config, _deps) {
     if (!anchor && skippedUnreachable) {
       return `gathered 0/${want} ${args.name}: every ${args.name} nearby (${skippedUnreachable}) is one you could not reach in the last few minutes. Explore to find others, or build or dig your way to one`
     }
-    if (!anchor) return `no ${args.name} in loaded chunks`
+    if (!anchor) {
+      if (left.built.size > 0) return `no ${args.name} to gather nearby: the ${left.built.size} in range are part of a build (next to planks, doors or walls) and were left alone. Logs come from trees: explore to find some`
+      if (left.young.size > 0) return `no ripe ${args.name} nearby: the ${left.young.size} in range are still growing and were left alone`
+      return `no ${args.name} in loaded chunks`
+    }
   }
   const seedBlk = bot.blockAt(anchor)
   if (!seedBlk || seedBlk.name === 'air' || seedBlk.name === 'cave_air' || seedBlk.name === 'void_air') {
@@ -545,6 +608,8 @@ export async function gatherAction(args, bot, config, _deps) {
   const progress = { dug: 0, noHarvest: false, airBreaks: 0 }
   const invBefore = inventoryCounts(bot)
   dropItems = invBefore ? dropItemsFor(bot, blockName) : []
+  // 261212: a crop is counted in what it grows (wheat), not in its seeds.
+  if (invBefore && CROPS[blockName]) dropItems = [CROPS[blockName].item]
   const noRoom = noRoomText(bot, dropItems)
   if (noRoom) return `cannot gather ${args.name ?? blockName}: ${noRoom}`
   const countItems = dropItems.length > 0
@@ -589,7 +654,7 @@ export async function gatherAction(args, bot, config, _deps) {
     // gather of 8 logs came back with 13). Only a sweep that leaves the batch
     // short opens the extra digs, up to digCap.
     const cycleCap = cycle === 0 ? Math.min(want, digCap) : digCap
-    while (got() < want && progress.dug < cycleCap && !progress.noHarvest && progress.airBreaks < MAX_AIR_BREAKS) {
+    while (got() < want && progress.dug < cycleCap && !progress.noHarvest && !(progress.refused >= 2) && progress.airBreaks < MAX_AIR_BREAKS) {
       let roundAnchor
       if (firstRound) {
         firstRound = false
@@ -637,13 +702,19 @@ export async function gatherAction(args, bot, config, _deps) {
     }
     // Still short after the sweep: lost drops. Mine more if there is more to
     // mine and dig budget left; otherwise report what actually arrived.
-    if (got() >= want || exhausted || makeUpDone || coordMode || progress.noHarvest || progress.dug >= digCap || progress.airBreaks >= MAX_AIR_BREAKS) break
+    if (got() >= want || exhausted || makeUpDone || coordMode || progress.noHarvest || progress.fight || progress.refused >= 2 || progress.dug >= digCap || progress.airBreaks >= MAX_AIR_BREAKS) break
   }
 
   const have = got()
   let note = ''
-  if (progress.noHarvest) {
-    note = ` (stopped: ${blockName} drops nothing unless you hold the right tool, and you have none that can harvest it. Craft the right pickaxe first)`
+  if (progress.refused >= 2) {
+    note = ` (stopped: the server puts the ${blockName} back when you break it here, so this area is protected: spawn protection, a land claim, or adventure mode. Do not retry here; tell the player)`
+  } else if (progress.fight && have < want) {
+    note = ` (stopped: a fight took over while you were gathering, so the walk to the next ${blockName} was cut off. The ${blockName} is still there; gather again once the fight is over)`
+  } else if (progress.noHarvest) {
+    note = progress.toolGone
+      ? ` (stopped: your tool broke, and nothing you carry now can harvest ${blockName}. Craft a new one first)`
+      : ` (stopped: ${blockName} drops nothing unless you hold the right tool, and you have none that can harvest it. Craft the right pickaxe first)`
   } else if ((exhausted || progress.dug === 0) && have < want && (wetAnchor || wetSkipped)) {
     note = ` (the rest of the ${blockName} within ${args.maxDistance ?? 32}m is under water, and mining it means swimming down and running out of air. Look for more on dry land)`
   } else if (exhausted && have < want) {
@@ -657,6 +728,9 @@ export async function gatherAction(args, bot, config, _deps) {
   } else if (coordMode && attempted < want && have < want) {
     note = ` (that vein had only ${attempted})`
   }
+  if (left.built.size > 0) note += ` (left ${left.built.size} ${blockName} alone: they are part of a build, next to planks, doors or walls. Logs come from trees)`
+  if (left.young.size > 0) note += ` (left ${left.young.size} young ${blockName} to grow: only ripe ones are harvested)`
+  if (progress.byLava > 0) note += ` (left ${progress.byLava} ${blockName} alone because lava is touching ${progress.byLava === 1 ? 'it' : 'them'}: breaking ${progress.byLava === 1 ? 'it' : 'those'} lets the lava out. Tell the player there is lava here)`
   // 261012: say where the rest went when blocks broke but fewer drops
   // arrived. Never report a count that did not reach the inventory.
   let lostNote = ''
