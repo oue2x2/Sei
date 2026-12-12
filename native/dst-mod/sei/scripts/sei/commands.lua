@@ -73,6 +73,11 @@ function Commands.Finish(inst, cmd, ok, text)
     if inst.sei == nil or inst.sei.cmd ~= cmd then return end
     inst.sei.cmd = nil
     inst.sei.lastResult = text
+    if cmd.state ~= nil and cmd.state.onDeath ~= nil then
+        local target = cmd.state.deathTarget
+        if target ~= nil and target:IsValid() then pcall(function() inst:RemoveEventCallback("death", cmd.state.onDeath, target) end) end
+        cmd.state.onDeath = nil
+    end
     result(cmd.id, ok, text)
 end
 
@@ -293,7 +298,10 @@ end
 function Commands.GatherGiveUp(inst, cmd)
     local st = cmd.state
     local have = countOf(inst, cmd.prefab) - (st.start or countOf(inst, cmd.prefab))
-    Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " of " .. (cmd.count or 1) .. " " .. cmd.prefab .. " before giving up" .. blockedText(st))
+    -- Time lost to a fight is the usual reason a gather runs out of it; say
+    -- so, or the LLM sends the same gather back into the same fight.
+    local fight = st.fought ~= nil and ("; a fight with " .. st.fought .. " got in the way") or ""
+    Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " of " .. (cmd.count or 1) .. " " .. cmd.prefab .. " before giving up" .. blockedText(st) .. fight)
 end
 
 local function gatherNext(inst, cmd)
@@ -354,7 +362,13 @@ local function gatherNext(inst, cmd)
             end
         end
     end
-    Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " " .. cmd.prefab .. "; none left nearby" .. blockedText(st))
+    -- A survivor who will not fell trees (Wormwood) with trees standing right
+    -- there: "none left nearby" sent the LLM looking for another forest.
+    local spared = wantFlag == "CHOP" and inst.sei ~= nil and Survivors.Get(inst.sei.prefab).plantFriend
+        and nearestWith(inst, GATHER_RADIUS, function(v) return v:HasTag(WORK_TAG.CHOP) and not v:HasTag("burnt") end) ~= nil
+    local why = spared and "; none lying around, and this survivor does not chop living trees (it costs him sanity). Ask the player for logs, or chop one yourself with chop() if it is worth it"
+        or "; none left nearby"
+    Commands.Finish(inst, cmd, have > 0, "gathered " .. have .. " " .. cmd.prefab .. why .. blockedText(st))
     return nil
 end
 
@@ -820,6 +834,12 @@ local function dispatch(inst, cmd)
             slot(inst, cmd)
             cmd.timeoutS = 25
             cmd.state.deadline = GetTime() + cmd.timeoutS
+            cmd.label = cmd.label or target.prefab
+            -- A target that leaves the world alive (a bird flying off, a
+            -- rabbit down its hole) is not a kill: only its death is.
+            cmd.state.onDeath = function() cmd.state.killed = true end
+            cmd.state.deathTarget = target
+            inst:ListenForEvent("death", cmd.state.onDeath, target)
             inst.components.combat:SetTarget(target)
         end
     elseif kind == "flee" then
@@ -931,9 +951,13 @@ function Commands.Tick(inst)
         cmd.state.lastX, cmd.state.lastZ = x, z
     elseif cmd.kind == "attack" then
         local target = Util.Ent(cmd.guid)
-        if target == nil or (target.components.health ~= nil and target.components.health:IsDead()) then
+        local dead = cmd.state.killed or (target ~= nil and target.components.health ~= nil and target.components.health:IsDead())
+        if dead then
             inst.components.combat:SetTarget(nil)
             Commands.Finish(inst, cmd, true, "killed " .. (cmd.label or "the target"))
+        elseif target == nil or target:IsInLimbo() then
+            inst.components.combat:SetTarget(nil)
+            Commands.Finish(inst, cmd, false, (cmd.label or "the target") .. " got away (it flew off, hid or left); nothing killed")
         elseif GetTime() > cmd.state.deadline then
             inst.components.combat:SetTarget(nil)
             local left = Util.Round1(target.components.health and target.components.health:GetPercent() * 100 or 0)
@@ -942,6 +966,8 @@ function Commands.Tick(inst)
             inst.components.combat:SetTarget(target)
         end
     elseif Commands.IsActionSlot(cmd) then
+        local foe = inst.components.combat ~= nil and inst.components.combat.target or nil
+        if foe ~= nil and foe:IsValid() then cmd.state.fought = foe.prefab end
         superviseWalk(inst, cmd)
     end
 end
