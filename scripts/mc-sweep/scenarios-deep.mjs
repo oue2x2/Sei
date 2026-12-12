@@ -677,16 +677,24 @@ export const DEEP_SCENARIOS = [
       clearInterval(push)
       ctx.check('setup: the cart carried the player down the line', !!rode, `player x ${w?.x?.toFixed(0)}`, 'missing')
       if (!rode) { ctx.note('SKIPPED: the cart did not move (harness)'); try { bot.dismount() } catch {} ; return }
-      const near = await ctx.waitFor(async () => { const p = await ctx.probe(); return p?.pos && w && Math.hypot(p.pos.x - w.x, p.pos.z - w.z) <= 6 }, 45_000, 1000)
+      // The cart does not park at the end of the line: it bounces off the stop
+      // and the powered rail sends it back, sometimes all the way. Where the
+      // player is NOW comes from the server on every look, never from the
+      // reading taken when the cart first passed x 25.
+      let now = w
+      const near = await ctx.waitFor(async () => { const p = await ctx.probe(); now = (await where()) ?? now; return p?.pos && now && Math.hypot(p.pos.x - now.x, p.pos.z - now.z) <= 6 }, 45_000, 1000)
       const p = await ctx.probe()
-      ctx.check('she caught up with the riding player', !!near, `she is at x ${p?.pos?.x?.toFixed(0)}, the player at x ${w?.x?.toFixed(0)}`)
+      ctx.check('she caught up with the riding player', !!near, `she is at x ${p?.pos?.x?.toFixed(0)}, the player at x ${now?.x?.toFixed(0)}`)
       // What her snapshot says about where the player is.
       const tt = await ctx.order('where am i', [])
       await ctx.sleep(4000)
       const line = ctx.heard(/owner/i, tt).map((x) => x.text.match(/[^\n]*owner Alex[^\n]*/)?.[0]).find(Boolean)
       ctx.note(`owner line while riding: ${(line ?? 'none').slice(0, 220)}`)
       const m = line?.match(/@\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)/) ?? line?.match(/(-?\d+),\s*(-?\d+),\s*(-?\d+)/)
-      ctx.check('her snapshot has the player where the cart is', !!m && Math.abs(Number(m[1]) - (w?.x ?? 0)) <= 4, `snapshot x ${m?.[1]}, real x ${w?.x?.toFixed(0)}`)
+      const real = (await where()) ?? now
+      // (The cart may still be rolling: the snapshot is a few seconds old.)
+      ctx.check('her snapshot has the player where the cart is', !!m && (Math.abs(Number(m[1]) - (real?.x ?? 0)) <= 6 || Math.abs(Number(m[1]) - (now?.x ?? 0)) <= 6), `snapshot x ${m?.[1]}, real x ${real?.x?.toFixed(0)}`)
+      ctx.check('the player really rode off (not a snapshot of the station)', !!m && rode && (Math.abs(Number(m[1]) + 25) > 3 || Math.abs((real?.x ?? 99) + 25) <= 3), `snapshot x ${m?.[1]}`)
       try { bot.dismount() } catch {}
       void t
     },
@@ -925,7 +933,13 @@ export const DEEP_SCENARIOS = [
       ctx.check('build returned', r != null, '')
       ctx.check('she did not die', !died && p?.hp > 0, `hp ${p?.hp}`)
       const claimed = Number(String(r).match(/built (\d+)/)?.[1] ?? -1)
-      ctx.check('the count in the result is not more than the world has', claimed <= placed, `claims ${claimed}, world has ${placed}`)
+      // A creeper that went off next to the wall takes placed blocks with it:
+      // the result counted what she placed, which is right. A crater in the
+      // ground by the wall tells that case from a count that was never true.
+      let crater = 0
+      if (claimed > placed) for (let x = 7; x <= 10; x++) for (let z = -5; z <= 5; z++) if (await blockIs(ctx, x, Y - 1, z, 'air')) crater++
+      if (crater) ctx.note(`the creeper blew up by the wall (${crater} ground blocks gone): ${claimed - placed} placed blocks went with it`)
+      ctx.check('the count in the result is not more than the world has (blocks a blast took aside)', claimed <= placed || crater > 0, `claims ${claimed}, world has ${placed}, crater ${crater}`)
       ctx.cmd('kill @e[type=creeper]')
     },
   },
