@@ -756,7 +756,7 @@ export function createBotInstance({
       safeStart('startAutoArmor', () => startAutoArmor(bot, { logger }))
       safeStart('startCombat', () => startCombat(bot, config))
       safeStart('startReflex', () => startReflex(bot, config))
-      safeStart('startSurvival', () => startSurvival(bot, config))
+      safeStart('startSurvival', () => startSurvival(bot, config, { logger }))
       safeStart('startGaze', () => startGaze(bot, config))
       safeStart('startFollow', () => startFollow(bot, config, { logger }))
       // 260725: a reconnect while the player has the game paused must come
@@ -778,7 +778,7 @@ export function createBotInstance({
       // loops (their disposers tear down on death, so respawn must re-arm).
       safeStart('startReflex(respawn)', () => startReflex(bot, config))
       safeStart('startAutoArmor(respawn)', () => startAutoArmor(bot, { logger }))
-      safeStart('startSurvival(respawn)', () => startSurvival(bot, config))
+      safeStart('startSurvival(respawn)', () => startSurvival(bot, config, { logger }))
       safeStart('startGaze(respawn)', () => startGaze(bot, config))
       safeStart('startFollow(respawn)', () => startFollow(bot, config, { logger }))
       safeStart('applyWorldPause(respawn)', () => applyWorldPause(bot))
