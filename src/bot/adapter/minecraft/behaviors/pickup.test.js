@@ -107,7 +107,7 @@ describe('pickupAction', () => {
     const opts = []
     const goTo = async (_b, x, y, z, _r, _ms, _sig, o) => { walked.push([x, y, z]); opts.push(o); return 'reached' }
     await pickupAction({}, bot, {}, deps(goTo))
-    expect(opts).toEqual([{ canPlace: false, resume: true }, { canDig: false, canPlace: false, resume: true }])
+    expect(opts).toEqual([{ canPlace: false, resume: true }, { digOnly: 'leaves', canPlace: false, resume: true }])
   })
 })
 

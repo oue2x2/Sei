@@ -18,6 +18,8 @@ import { startFollow, stopFollow } from './behaviors/follow.js'
 import { startPosHealer, stopPosHealer } from './observers/posHealer.js'
 import { startChat } from './behaviors/chat.js'
 import { startAutoEat } from './behaviors/autoEat.js'
+import { installDoorManners } from './behaviors/doors.js'
+import { installRiders } from './behaviors/riders.js'
 import { startAutoArmor } from './behaviors/armor.js'
 import { fixToolMaterials } from './registryFixes.js'
 import { startCombat } from './behaviors/combat.js'
@@ -746,6 +748,10 @@ export function createBotInstance({
       // so its path-clearing digs (instant head-snap) get the visible turn too.
       safeStart('installFaceOnDig', () => installFaceOnDig(bot))
       safeStart('startPosHealer', () => startPosHealer(bot))
+      // 261212: close the doors and gates a walk of hers opened (doors.js).
+      safeStart('installDoorManners', () => installDoorManners(bot))
+      // 261212: a player in a minecart, boat or saddle moves with it (riders.js).
+      safeStart('installRiders', () => installRiders(bot))
       safeStart('startAutoEat', () => startAutoEat(bot))
       // 261111: the tool speed table is misnumbered on 26.3 and has copper
       // tools at hand speed (registryFixes.js).

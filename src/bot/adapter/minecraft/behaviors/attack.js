@@ -2,6 +2,7 @@
 import pkg from 'mineflayer-pathfinder'
 import { resolveEntity, isStaleHandle, nearestNamedEntityBeyondBound, handleForEntity, pickHostileForOwner, ownerEntityOf, normalizeEntityName, isKnownEntityName, NAMED_ENTITY_MAX_DIST, NAMED_ENTITY_TRACK_RANGE } from '../observers/targeting.js'
 import { HOSTILE_MOBS, NO_AUTO_ENGAGE } from './hostiles.js'
+import { petInfo } from '../observers/pets.js'
 import { isDeadEntity, recentLossByName, noteFought } from '../observers/entities.js'
 import { reason } from '../../../brain/errStrings.js'
 import { staleGoneWhy, lowHpFoodText } from '../../../brain/promptLibrary.js'
@@ -422,6 +423,12 @@ export async function attackEntityAction(args, bot, config) {
   const startHp = bot.health
   // 261204 (pass 74 rework): at critical health she still fights a mob on
   // her or on the player (lowHpMustFight); one farther off she leaves.
+  // 261212 (deep sweep): a tamed animal is somebody's pet. attackEntity("wolf")
+  // killed the player's dog standing next to them.
+  if (mobTarget) {
+    const pet = petInfo(bot, entity)
+    if (pet) return `did not attack ${name}: it is tamed, ${pet.owner ? `${pet.owner}'s pet` : "someone's pet"}. Pets are never attacked. If you were after a wild ${name}, there is none closer than this one`
+  }
   const lowAtStart = mobTarget && Number.isFinite(startHp) && startHp > 0 && startHp <= CRITICAL_HP
   const lowWhy = lowAtStart ? lowHpMustFight(bot, entity) : null
   if (lowAtStart && !lowWhy) {

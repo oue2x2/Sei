@@ -69,6 +69,32 @@ export async function closeContainerSession() {
   }
 }
 
+// 261212 (review): mineflayer moves items in the OPEN WINDOW's copy of her
+// inventory and only writes them back to bot.inventory when the window
+// closes. With a container open, bot.inventory is the bag as it was before
+// the open, so a count before and after a transfer always came out equal.
+function bagItems(bot) {
+  try {
+    const w = SESSION.container
+    if (w && typeof w.items === 'function') return w.items() ?? []
+  } catch {}
+  try { return bot.inventory.items() ?? [] } catch { return [] }
+}
+
+function countInBag(bot, name) {
+  return bagItems(bot).filter((i) => i?.name === name).reduce((n, i) => n + (i.count ?? 0), 0)
+}
+
+// A deposit that stops part way (the chest filled up) leaves the rest of the
+// stack on the cursor, in no slot at all. It is still hers: it goes back into
+// her inventory when the window closes.
+function onCursor(name) {
+  try {
+    const held = SESSION.container?.selectedItem
+    return held?.name === name ? (held.count ?? 0) : 0
+  } catch { return 0 }
+}
+
 function itemIdByName(bot, name) {
   try {
     const data = mcDataLib(bot.version)
@@ -151,8 +177,22 @@ export async function openContainerAction(args, bot, config, _deps) {
   const timeoutMs = args.timeout_ms ?? config?.openContainer_timeout_ms ?? OPEN_TIMEOUT_MS
   const targetName = target.name ?? 'container'
 
+  // 261212 (deep sweep): a chest with a solid block on its lid does not open.
+  // The server ignores the click, so the open ran into its 6 s timeout and
+  // answered only "timeout".
+  const lid = blockedLid(bot, target)
+  if (lid) return `cannot open ${targetName}: the ${lid} on top of it keeps the lid shut. Break or move that block first, or use another chest`
+
+  // 261212 (deep sweep): mineflayer resolves EVERY pending open on the next
+  // window that opens. An open that timed out (a blocked chest) was still
+  // pending, got the window of the next container she opened, saw that it
+  // had answered already and closed it: "opened barrel: empty", then "no
+  // container open" on the deposit in the same turn. Each open now has a
+  // number, and only the newest one may touch the session.
+  const gen = ++OPEN_GEN
   const op = bot.openContainer(target)
     .then((container) => {
+      if (gen !== OPEN_GEN) return LATE
       SESSION.container = container
       SESSION.blockPos = target.position
       SESSION.name = targetName
@@ -170,7 +210,24 @@ export async function openContainerAction(args, bot, config, _deps) {
       return r ? `cannot open ${targetName}: ${r}` : `cannot open ${targetName}`
     })
 
-  return raceOpen(op, timeoutMs, signal, closeContainerSession)
+  // Late (after the timeout or abort answered): close it only while no newer
+  // open has started; a newer one owns whatever window is open now.
+  const closeIfMine = async () => { if (gen === OPEN_GEN) await closeContainerSession() }
+  return raceOpen(op, timeoutMs, signal, closeIfMine)
+}
+
+let OPEN_GEN = 0
+const LATE = 'late'
+
+/** The solid block sitting on a chest's lid, or null. Barrels and shulker boxes open anyway. */
+export function blockedLid(bot, target) {
+  if (!/^(chest|trapped_chest|ender_chest|copper_chest|.*_copper_chest)$/.test(target?.name ?? '')) return null
+  let up = null
+  try { up = bot.blockAt?.(target.position.offset(0, 1, 0)) ?? null } catch { return null }
+  if (!up || up.boundingBox !== 'block' || up.transparent) return null
+  // Another chest, or anything that is not a full cube, does not hold a lid down.
+  if (/chest|shulker|slab|stairs|sign|banner|carpet|glass|leaves|ice$/.test(up.name)) return null
+  return up.name
 }
 
 export async function depositItemAction(args, bot, config) {
@@ -180,7 +237,7 @@ export async function depositItemAction(args, bot, config) {
 
   const { item } = args
   const count = args.count ?? 1
-  const invItem = bot.inventory.items().find((i) => i.name === item)
+  const invItem = bagItems(bot).find((i) => i.name === item)
   if (!invItem) {
     // 261111: armor is put on automatically, so say where it is.
     if (wornArmor(bot).some((w) => w.item.name === item)) return `no ${item} to deposit: you are wearing it`
@@ -190,13 +247,19 @@ export async function depositItemAction(args, bot, config) {
   const itemId = invItem.type ?? itemIdByName(bot, item)
   if (itemId == null) return `no ${item} to deposit`
 
-  const actualCount = Math.min(count, invItem.count)
+  // 261212 (deep sweep): the count is across every stack of it she carries
+  // (it was capped at the size of the first stack found).
+  const carried = countInBag(bot, item)
+  const actualCount = Math.min(count, Math.max(carried, invItem.count))
   const timeoutMs = args.timeout_ms ?? config?.depositItem_timeout_ms ?? TRANSFER_TIMEOUT_MS
 
   const op = SESSION.container.deposit(itemId, null, actualCount)
     .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${actualCount} ${item}` })
     .catch((err) => {
       const r = reason(err)
+      const moved = carried - countInBag(bot, item) - onCursor(item)
+      if (moved > 0) { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `deposited ${moved} of ${actualCount} ${item}, then the ${SESSION.name ?? 'container'} was full. You still carry the rest` }
+      if (/destination full/i.test(String(err?.message ?? err))) return `deposit ${item} failed: the ${SESSION.name ?? 'container'} is full, nothing went in. Use another chest`
       return r ? `deposit ${item} failed: ${r}` : `deposit ${item} failed`
     })
 
@@ -231,11 +294,21 @@ export async function withdrawItemAction(args, bot, config) {
 
   const timeoutMs = args.timeout_ms ?? config?.withdrawItem_timeout_ms ?? TRANSFER_TIMEOUT_MS
 
-  const op = SESSION.container.withdraw(itemId, null, count)
-    .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `withdrew ${count} ${item}` })
+  // 261212 (deep sweep): asked for 10 with 5 in the chest, mineflayer moved
+  // the 5 and then threw "Can't find bread in slots", so the 5 arrived under
+  // a result that said the withdraw failed. Take what is there and say so.
+  const there = chestItems.reduce((n, i) => n + (i.count ?? 0), 0)
+  const take = Math.min(count, there)
+  const shortNote = take < count ? ` (the ${SESSION.name ?? 'container'} only had ${there}, so that is all of it)` : ''
+  const before = countInBag(bot, item)
+
+  const op = SESSION.container.withdraw(itemId, null, take)
+    .then(() => { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `withdrew ${take} ${item}${shortNote}` })
     .catch((err) => {
       const msg = String(err?.message || err).toLowerCase()
-      if (msg.includes('no room')) return `inventory full (could not withdraw ${item})`
+      const gotSome = countInBag(bot, item) - before
+      if (msg.includes('no room')) return gotSome > 0 ? `withdrew ${gotSome} of ${take} ${item}, then your inventory was full` : `inventory full (could not withdraw ${item})`
+      if (gotSome > 0) { try { rememberContainer(bot, SESSION.blockPos, SESSION.name, sessionItems()) } catch {} return `withdrew ${gotSome} of ${take} ${item} (the rest did not move: ${reason(err) || 'unknown'})` }
       const r = reason(err)
       return r ? `withdraw ${item} failed: ${r}` : `withdraw ${item} failed`
     })

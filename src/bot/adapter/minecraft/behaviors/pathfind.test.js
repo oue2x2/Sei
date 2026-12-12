@@ -113,6 +113,15 @@ describe('companionMovements (261011)', () => {
     expect(m.canDig).toBe(true)
     expect(companionMovements(bot, { canDig: false }).canDig).toBe(false)
   })
+  it("digOnly 'leaves' lets a walk clear leaves and nothing else (261212)", () => {
+    const bot = makeBot()
+    const id = (n) => mcData.blocksByName[n].id
+    const m = companionMovements(bot, { digOnly: 'leaves' })
+    expect(m.canDig).toBe(true)
+    expect(m.blocksCantBreak.has(id('stone'))).toBe(true)
+    expect(m.blocksCantBreak.has(id('oak_log'))).toBe(true)
+    expect(m.blocksCantBreak.has(id('oak_leaves'))).toBe(false)
+  })
 
   // 261012: a drop walk must not bury the drop under a placed block, and a
   // gather walk must not scaffold with the item it is gathering.
@@ -155,9 +164,9 @@ describe('companionMovements (261011)', () => {
 })
 
 describe('dropWalkOpts (261011)', () => {
-  it('forbids digging only on the way to a tree drop', () => {
+  it('forbids digging (all but leaves) only on the way to a tree drop', () => {
     for (const n of ['oak_log', 'birch_wood', 'crimson_stem', 'warped_hyphae', 'oak_leaves']) {
-      expect(dropWalkOpts(n)).toEqual({ canDig: false, canPlace: false })
+      expect(dropWalkOpts(n)).toEqual({ digOnly: 'leaves', canPlace: false })
     }
     for (const n of ['stone', 'cobblestone', 'iron_ore', 'raw_iron', 'dirt', undefined]) {
       expect(dropWalkOpts(n)).toEqual({ canPlace: false })

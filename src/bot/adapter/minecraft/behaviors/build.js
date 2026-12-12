@@ -4,6 +4,7 @@
 // Mirrors mineVein.js loop structure. Iterates Y↑→X→Z (D-07).
 // Skips occupied cells (D-05). Walls-only when hollow:true (D-04 derivative).
 
+import { adventureMode, adventureText } from './adventure.js'
 import { Vec3 } from 'vec3'
 import { placeBlockAction } from './place.js'
 import { goTo } from './pathfind.js'
@@ -470,6 +471,8 @@ export async function buildAction(args, bot, config, deps = {}) {
   if (signal?.aborted) return 'aborted'
   const walk = deps.goTo ?? goTo
 
+  // 261212 (deep sweep): adventure mode places nothing; say why.
+  if (adventureMode(bot)) return adventureText('place', args.block)
   const invCount = () => bot.inventory.items().filter(i => i.name === args.block).reduce((n, i) => n + i.count, 0)
   if (invCount() === 0) return `no ${args.block} in inventory`
 
