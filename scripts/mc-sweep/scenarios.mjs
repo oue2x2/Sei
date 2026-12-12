@@ -226,22 +226,28 @@ export const SCENARIOS = [
   },
   {
     id: 'follow-hit-mid-catchup',
-    what: 'the player rides 90 blocks off, she is hit by a mob while walking after them: she still catches up',
-    timeoutMs: 220_000,
+    what: 'the player goes through a nether portal, a mob hits her while she walks after them: once the fight is over she still goes through',
+    timeoutMs: 200_000,
     async run(ctx) {
+      await buildNetherPortal(ctx, 8, 8)
       ctx.check('follow() took', await ctx.ensureFollow())
-      for (let x = 6; x <= 90; x += 6) { ctx.cmd(`tp ${ctx.PLAYER} ${x} ${Y} 0`); await ctx.sleep(500) }
-      await ctx.sleep(3000) // her walk after them is under way
-      const p0 = await ctx.probe()
+      const went = await playerIntoPortal(ctx, 'nether')
+      ctx.check('player reached the nether', went, ctx.player.dim)
+      if (!went) return
+      // Her walk into the portal has started: move her 30 blocks off so it is
+      // still on its way, and have a mob hit her (the fight pauses follow).
       await ctx.cmds([
-        `summon zombie ${Math.round(p0?.pos?.x ?? 4) + 2} ${Y} 3 {NoAI:1b,Silent:1b,Tags:["sweep_hit"]}`,
-      ])
+        `tp ${ctx.COMP} 38 ${Y} 8`,
+        `summon zombie 40 ${Y} 8 {NoAI:1b,Silent:1b,Tags:["sweep_hit"]}`,
+      ], 300)
+      const early = (await ctx.probe())?.dim
       await ctx.sleep(500)
       ctx.cmd(`damage ${ctx.COMP} 1 minecraft:mob_attack by @e[type=zombie,tag=sweep_hit,limit=1]`)
-      await ctx.sleep(1500)
+      await ctx.sleep(2000)
       ctx.cmd('kill @e[type=zombie,tag=sweep_hit]')
-      const s = await ctx.waitNear(8, 150_000)
-      ctx.check('she caught up after the hit', s != null, s != null ? `${s}s` : `gap ${(await ctx.gap()).d.toFixed(0)}`)
+      if (String(early).includes('nether')) ctx.note('she was through before the hit (the hit did not test anything)')
+      const there = await ctx.waitFor(async () => (await ctx.probe())?.dim?.includes('nether'), 60_000, 1000)
+      ctx.check('she followed into the nether after the fight', !!there, (await ctx.probe())?.dim)
     },
   },
   {
@@ -640,14 +646,18 @@ export const SCENARIOS = [
       p = await ctx.probe()
       ctx.check('fall: alive', p?.hp > 0, `hp ${p?.hp}`)
       ctx.cmd(`effect give ${ctx.COMP} minecraft:instant_health 1 10 true`)
-      // Powder snow: she stands in it.
+      // Powder snow: she stands in it. Not following anyone, so only an
+      // escape of her own takes her out.
+      const f = (await ctx.probe())?.follow
+      if (f) ctx.note(`powder snow: still following ${JSON.stringify(f)}`)
       await ctx.cmds([`fill 3 ${Y} -1 5 ${Y + 1} 1 powder_snow`], 100)
       await ctx.tp(ctx.COMP, 4, Y, 0)
       await ctx.sleep(15_000)
       p = await ctx.probe()
       ctx.check('powder snow: alive', p?.hp > 0, `hp ${p?.hp}`)
       const inSnow = p?.pos && p.pos.x >= 3 && p.pos.x < 6 && p.pos.z >= -1 && p.pos.z < 2
-      ctx.check('powder snow: she climbed out (freezing kills in about a minute)', !inSnow, `hp ${p?.hp?.toFixed(1)}`, 'missing')
+      const nearSnow = p?.pos && Math.abs(p.pos.x - 4) < 8 && Math.abs(p.pos.z) < 8
+      ctx.check('powder snow: she climbed out (freezing kills in about a minute)', !inSnow && nearSnow && !f, `hp ${p?.hp?.toFixed(1)}`, 'missing')
       ctx.note(`powder snow: hp ${p?.hp} at ${p?.pos ? `${p.pos.x.toFixed(1)},${p.pos.z.toFixed(1)}` : '?'}`)
       await ctx.cmds([`fill 3 ${Y} -1 5 ${Y + 1} 1 air`, `effect give ${ctx.COMP} minecraft:instant_health 1 10 true`], 100)
       // Fire (after the snow: a burning body melts the powder snow it steps in).
