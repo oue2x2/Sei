@@ -988,9 +988,13 @@ built for the loop itself.
   End, teleports, deaths, beds, hazards, relogs, a second player, chests,
   stone without a pickaxe. No model, one command, see its README.
 - **Deep sweep (261212), what the adapter now guards.** Doors and fence gates:
-  `behaviors/doors.js` (pathfinder walks through open wooden doors and gates,
-  opens closed ones, closes what a walk of hers opened, steps out of a doorway
-  she stopped in; iron doors stay walls). Riding players: `behaviors/riders.js`
+  `behaviors/doors.js` (the pathfinder plans through wooden doors and gates,
+  open or shut, as plain cells; the module opens the ones on her route as she
+  reaches them, closes what she opened once she is through, steps out of a
+  doorway she stopped in, and treats a door that stays shut after 3 uses as a
+  wall for a minute; iron doors stay walls. `canOpenDoors` stays OFF:
+  mineflayer-pathfinder 2.4.5's own door step throws on the next tick
+  whenever she carries a scaffold block). Riding players: `behaviors/riders.js`
   moves a rider's entity with its minecart, boat or horse (the server stops
   sending the rider's own position). Gather by name leaves young crops, logs
   that are part of a build, and whole built block types alone
@@ -1001,7 +1005,10 @@ built for the loop itself.
   snapshot and attackEntity refuses them (`observers/pets.js`). Automatic
   eating never takes golden apples, chorus fruit or suspicious stew. sleep
   refuses outside the overworld. `loose-terms.js` knows the everyday words
-  (coal, iron, tree, oak logs, table, bed, flowers). Scenarios:
+  (coal, iron, tree, oak logs, table, bed, flowers); pass it an `isKnown`
+  check so a real ID never gets a guessed singular beside it. Container
+  transfers count her items from the OPEN WINDOW (`bot.inventory` is stale
+  until the window closes). Scenarios:
   `scripts/mc-sweep/scenarios-deep.mjs`.
 
 ---

@@ -152,6 +152,37 @@ export const DEEP_SCENARIOS = [
     },
   },
   {
+    id: 'house-door-full-bag',
+    what: 'closed door, cobblestone and dirt in her bag (what she nearly always carries): follow in, goTo out and in again, no crash, door shut behind her',
+    timeoutMs: 200_000,
+    async run(ctx) {
+      await buildHouse(ctx, 'oak_planks', { open: false })
+      await ctx.cmds([`give ${ctx.COMP} cobblestone 32`, `give ${ctx.COMP} dirt 16`], 150)
+      const crashes0 = ctx.comp.crashes.length
+      const walls0 = countBlocks(ctx, 'oak_planks', HOUSE_A, HOUSE_B)
+      ctx.check('follow() took', await ctx.ensureFollow())
+      await ctx.tp(ctx.PLAYER, 12, Y, 0)
+      const s = await ctx.waitFor(async () => insideHouse(await ctx.probe()), 45_000, 1000)
+      let p = await ctx.probe()
+      ctx.check('follow: she came in through the door', !!s, `she is at ${p?.pos?.x?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`, 'missing')
+      ctx.check('follow: she is still running (no crash)', ctx.comp.alive && ctx.comp.crashes.length === crashes0, `${ctx.comp.crashes.length - crashes0} crash events`)
+      await act(ctx, 'stay', 'unfollow', {}, 15_000)
+      const out = await act(ctx, 'go wait outside', 'goTo', { x: 4, y: Y, z: 0, range: 1 }, 60_000)
+      p = await ctx.probe()
+      ctx.check('goTo out through the door', !!p?.pos && p.pos.x < 8, `${out?.slice(0, 120)}; at ${p?.pos?.x?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`, 'missing')
+      await ctx.sleep(3000)
+      ctx.check('the door is shut behind her', await blockIs(ctx, 8, Y, 0, 'oak_door[open=false]'), '', 'missing')
+      const back = await act(ctx, 'come back in', 'goTo', { x: 11, y: Y, z: 0, range: 1 }, 60_000)
+      p = await ctx.probe()
+      ctx.check('goTo in through the closed door', insideHouse(p), `${back?.slice(0, 120)}; at ${p?.pos?.x?.toFixed(1)},${p?.pos?.z?.toFixed(1)}`, 'missing')
+      await ctx.sleep(3000)
+      p = await ctx.probe()
+      ctx.check('she is still running after three passes (no crash)', ctx.comp.alive && ctx.comp.crashes.length === crashes0 && !!p?.pos, `${ctx.comp.crashes.length - crashes0} crash events`)
+      ctx.check('no wall block broken, none of hers placed', countBlocks(ctx, 'oak_planks', HOUSE_A, HOUSE_B) === walls0 && inv(p, 'cobblestone') === 32 && inv(p, 'dirt') === 16, `cobblestone ${inv(p, 'cobblestone')}/32, dirt ${inv(p, 'dirt')}/16`)
+      ctx.check('the door is still there', await blockIs(ctx, 8, Y, 0, 'oak_door'), '')
+    },
+  },
+  {
     id: 'door-toggle-text',
     what: 'activateBlock on a door, an open door, an iron door and a lever: the result says what really happened',
     async run(ctx) {
@@ -382,6 +413,19 @@ export const DEEP_SCENARIOS = [
 
   // ── chests and furnaces ─────────────────────────────────────────────────
   {
+    id: 'dig-gravel-stack',
+    what: 'gravel two high: digging the lower one is a dig, not "protected" (the upper one falls into the hole)',
+    timeoutMs: 60_000,
+    async run(ctx) {
+      await ctx.cmds([`fill 4 ${Y} 0 4 ${Y + 1} 0 gravel`, `fill 4 ${Y} 3 4 ${Y + 1} 3 sand`, `give ${ctx.COMP} stone_shovel 1`], 150)
+      await ctx.sleep(1000)
+      const r1 = await act(ctx, 'dig that gravel', 'dig', { x: 4, y: Y, z: 0 }, 30_000)
+      const r2 = await act(ctx, 'dig that sand', 'dig', { x: 4, y: Y, z: 3 }, 30_000)
+      ctx.check('gravel: dug, not protected', /^dug gravel/.test(r1 ?? '') && !/protected/.test(r1 ?? ''), r1?.slice(0, 160))
+      ctx.check('sand: dug, not protected', /^dug sand/.test(r2 ?? '') && !/protected/.test(r2 ?? ''), r2?.slice(0, 160))
+    },
+  },
+  {
     id: 'chest-edge',
     what: 'a full chest, a chest with less than she asks for, a blocked chest, a barrel: counts in the results match the bag',
     timeoutMs: 200_000,
@@ -418,6 +462,19 @@ export const DEEP_SCENARIOS = [
       await ctx.sleep(800)
       p = await ctx.probe()
       ctx.check('barrel: 5 logs went in', inv(p, 'oak_log') === 15, `has ${inv(p, 'oak_log')}; ${String(r).slice(0, 120)}`)
+      // A chest with room for 40 of the 64 she puts in: the result says 40.
+      const part = [`setblock 5 ${Y} 5 chest`, `give ${ctx.COMP} cobblestone 64`]
+      for (let i = 0; i < 26; i++) part.push(`item replace block 5 ${Y} 5 container.${i} with dirt 64`)
+      part.push(`item replace block 5 ${Y} 5 container.26 with cobblestone 24`)
+      await ctx.cmds(part, 50)
+      await ctx.sleep(1000)
+      t = await ctx.order('put the cobblestone in that chest', [{ name: 'openContainer', input: { x: 5, y: Y, z: 5 } }, { name: 'depositItem', input: { item: 'cobblestone', count: 64 } }])
+      r = await ctx.actionResult('depositItem', t, 30_000)
+      await ctx.sleep(800)
+      p = await ctx.probe()
+      ctx.note(`part-full chest: ${String(r).slice(0, 200)}`)
+      ctx.check('part-full chest: 40 went in, 24 stay with her', inv(p, 'cobblestone') === 24, `has ${inv(p, 'cobblestone')}`)
+      ctx.check('part-full chest: the result says 40 of 64', /\b40 of 64\b/.test(String(r ?? '')) && !/nothing went in/.test(String(r ?? '')), String(r).slice(0, 180))
     },
   },
   {
@@ -788,6 +845,13 @@ export const DEEP_SCENARIOS = [
       const planks1 = countBlocks(ctx, 'oak_planks', HOUSE_A, HOUSE_B)
       ctx.note(`gather planks: ${r3?.slice(0, 240)}`)
       ctx.check('planks: the roof is untouched', planks1 === planks0, `${planks1}/${planks0} roof planks left`)
+      // The exact names, and a plural, as a model sends them.
+      for (const name of ['oak_planks', 'cobblestones', 'oak_doors']) {
+        const rx = await act(ctx, `get me 4 ${name}`, 'gather', { name, count: 4 }, 60_000)
+        ctx.note(`gather ${name}: ${rx?.slice(0, 160)}`)
+        const whole = countBlocks(ctx, 'oak_planks', HOUSE_A, HOUSE_B) === planks0 && countBlocks(ctx, 'cobblestone', HOUSE_A, HOUSE_B) === cob0 && await blockIs(ctx, 8, Y, 0, 'oak_door')
+        ctx.check(`${name}: the house is whole`, whole, rx?.slice(0, 160))
+      }
     },
   },
   {
