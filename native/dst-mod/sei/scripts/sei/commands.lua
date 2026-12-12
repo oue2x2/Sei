@@ -636,7 +636,9 @@ local function giveNext(inst, cmd)
     local want = math.max(1, math.floor(cmd.count or 1))
     local has = countOf(inst, cmd.item)
     local worn = nil
-    if has == 0 then
+    -- countOf includes what she wears; the worn one is handed over only when
+    -- no loose one is carried (an axe in the hand, the backpack on her back).
+    if inv:FindItem(function(i) return i.prefab == cmd.item end) == nil then
         for _, it in pairs(inv.equipslots) do
             if it.prefab == cmd.item then worn = it end
         end
@@ -669,12 +671,26 @@ local function giveNext(inst, cmd)
         end
         return nil
     end
-    local given, dropped = 0, 0
+    local given, dropped, laid = 0, 0, 0
     local function hand(one, n)
         local tinv = target.components.inventory
         if tinv == nil then
             one.Transform:SetPosition(target.Transform:GetWorldPosition())
             dropped = dropped + n
+            return
+        end
+        -- A backpack (or anything else that goes in no slot) is put on when
+        -- that place is free, else it lies at their feet: not "inventory full".
+        local ii = one.components.inventoryitem
+        if ii ~= nil and ii.cangoincontainer == false then
+            local eq = one.components.equippable
+            if eq ~= nil and tinv:GetEquippedItem(eq.equipslot) == nil then
+                tinv:Equip(one)
+                given = given + n
+            else
+                one.Transform:SetPosition(target.Transform:GetWorldPosition())
+                laid = laid + n
+            end
             return
         end
         -- A full inventory drops the item at the receiver's feet by itself.
@@ -700,12 +716,13 @@ local function giveNext(inst, cmd)
             left = left - n
         end
     end
-    local total = given + dropped
+    local total = given + dropped + laid
     if total == 0 then
         Commands.Finish(inst, cmd, false, "could not hand over " .. cmd.item)
         return nil
     end
     local text = "gave " .. total .. " " .. cmd.item .. " to " .. who
+    if laid > 0 then text = text .. " (it is on the ground at their feet: they already wear one)" end
     if dropped > 0 then text = text .. " (" .. dropped .. " dropped at their feet: their inventory is full)" end
     if total < want then text = text .. "; only had " .. total end
     Commands.Finish(inst, cmd, true, text)
