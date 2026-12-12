@@ -59,7 +59,7 @@ expects an answer, `id` (any string; the answer echoes it).
 | `welcome` | `protocol`, `session`, `hello` (the /hello payload) | first frame after connect |
 | `save` | the `/hello` `save` object | save loaded, day started, returned to title |
 | `spawned` | `name`, `location`, `x`, `y` | after a successful `spawn` |
-| `despawned` | `reason` | the body left the world (title screen, disconnect grace expired, `despawn`) |
+| `despawned` | `reason` | the body left the world (title screen, disconnect grace expired, `despawn`). The socket stays open: the app treats any reason but `bot asked` as a lost session |
 | `obs` | `obs` (Observation below) | `ObserveHz` times per second while spawned (default 2) |
 | `progress` | `id`, `text` | a running command reports a step |
 | `chat` | `from`, `text`, `kind` (`public`/`private`), `farmerId`, `isHost`, `sameLocation` | a player typed in the game chat |
@@ -130,13 +130,13 @@ latest Observation and stay valid ~90 s.
 | name | args | does |
 |---|---|---|
 | `goTo` | `{x,y}` or `{target:"#N"}` or `{location:"Town", x?, y?}` | walk there; crosses maps through the warp graph |
-| `come` | `{player?}` | walk to the player, across maps |
+| `come` | `{player?}` | walk to the player, across maps. Where no walking route leads (a mine level, the desert, the island) the body appears beside them as the follow tick does (0.1.4); never into a festival or a cutscene |
 | `follow` | `{player?}` | trail the player until `unfollow` (background; answers at once). A commanded trip (`goTo`, `interact` on a door, `sleep`) to a map the player is not on puts following on hold (`followHold` in the observation) until the player leaves the map they were on or comes to the body; it no longer ends following. Following survives the night. A command takes the body off a follow trip to another map; trailing resumes when it ends. Follow never enters a festival, an event or a temporary map; it waits for the player to come back. |
 | `unfollow` | | stop trailing |
 | `till` | `{x,y}` | hoe a diggable tile. Refuses a tile with any terrain feature (sapling, grass, flooring), a bush or a stump (0.1.3). The app composes `till({x,y,width,height})` patches from single tills and stops on energy, a missing hoe or any mod interrupt (bedtime, retreating, knocked out, interrupted, superseded, paused, aborted) |
 | `water` | `{x,y}` (crop, or a water tile to refill) or `{count?, scope?}` for every dry crop nearby | watering can. With no tile: `scope: "farm"` (0.1.3) walks to the Farm first and covers the whole map; an empty can is refilled at the nearest water and the round carries on (0.1.3, at most 3 refills); a crop the body cannot reach is skipped (at most 5) instead of ending the round |
 | `plant` | `{seed, x?, y?, count?}` | seeds or fertilizer onto tilled soil; no tile = nearest empty soil |
-| `harvest` | `{x,y}` / `{target}` or `{count?, scope?}` for every ready crop nearby | crops, fruit trees, forage, ready machines. `scope: "farm"` (0.1.3) as for `water`. A crop that would not fit in the bag stays in the ground and the round stops with "your bag is full" (0.1.3) |
+| `harvest` | `{x,y}` / `{target}` or `{count?, scope?}` for every ready crop nearby | crops, fruit trees, forage, ready machines. `scope: "farm"` (0.1.3) as for `water`. A crop that would not fit in the bag stays in the ground and the round stops with "your bag is full" (0.1.3). A dead crop is cleared instead ("cleared the dead X"), and a round with nothing ready left clears the dead crops in reach (0.1.4). A ready machine fails with the bag full and keeps its product (0.1.4) |
 | `chop` | `{x,y}` / `{target:"#N"}` | axe a tree, stump, log or twig until it is gone |
 | `mine` | `{x,y}` / `{target:"#N"}` | pickaxe a stone, ore node or boulder until it is gone |
 | `gather` | `{kind: forage\|wood\|stone\|fiber\|debris, count?}` | loop: nearest matching target, walk, act, until `count` items (or targets for debris) |
@@ -188,7 +188,7 @@ latest Observation and stay valid ~90 s.
 
 `host.holding` / `host.menu` (the active menu's type name, eg `ShopMenu`,
 `LetterViewerMenu`) / `host.inEvent` (a cutscene is playing) and `tomorrow`
-(the game's forecast id) are 0.1.3; an older mod omits them.
+(the game's forecast id) are 0.1.3; `host.atFestival` is 0.1.4; an older mod omits them.
 
 `farm` is the WHOLE Farm map (recomputed at most once a second) and `host`
 the host farmer, so the bot can answer "what is the farm's next job" from
@@ -211,3 +211,12 @@ within 8 tiles", not "none on the map".
 - The mod refuses to spawn while any connected farmhand lacks the mod
   (`FARMHAND_NO_MOD`): a plain NPC with a custom sprite errors on a client
   that cannot load the sprite asset.
+
+## 0.1.4 notes
+
+- Any trip (`goTo`, `come`, `ship`, `sleep`, farm-scope chores) that starts on
+  a mine level first climbs to the entrance map (`Mine`, or `SkullCave` for
+  levels above 120) and sends `warped {reason:"climbed out of the mines"}`.
+- `interact` on a ladder or shaft holds follow like a door (`FollowHoldAt`).
+- Item debris the bag has no room for is left on the ground. Before 0.1.4 the
+  pickup sweep dropped a copy of it every 12 ticks.

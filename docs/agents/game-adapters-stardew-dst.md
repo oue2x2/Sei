@@ -482,6 +482,42 @@ the v0.6.5-beta.2 playtest log (`~/suisei/reports/playtest-v065b2/`):
   carries the 0.1.2 manifest. Do not bump the asset manifest by hand without
   the DLL, or installs would record 0.1.2 with old code and never update.
 
+**Stardew year-of-play audit (261212, mod 0.1.4, unverified in game).** A
+code read of what a full year does to the companion (festivals, season ends,
+the mines, a full bag, return to title). App-side, for every mod version:
+- **Return to title** (`runtime.js`): the mod despawns the body and keeps the
+  socket open, so nothing told the app. A `despawned` frame whose reason is
+  not `bot asked` now runs `onConnectionLost` (ends as `world_closed`, or
+  spawns again when the farm is still open).
+- **Snapshot** (`observers/snapshot.js`): `calendar:` line on festival days,
+  Night Market days and day 28 (`calendarNote`, dates from the wiki); the
+  owner line for a player at a festival / in a cutscene / in the mines
+  (`ownerElsewhereLine`); `FULL` on the inventory line; dead crops in
+  `chores:` and in the new-day notice. `withRouteHint` (registry) adds "call
+  follow" to a `no known route` result on mods before 0.1.4.
+- `sequences.test.js` drives these against the fake mod, which can script
+  verb answers (`state.commandOverride`) and the world (`state.obsPatch`).
+
+Mod 0.1.4 (`REACH_MIN_MOD`, `modReachesAnywhere`), written without the game:
+- **Debris duplication** (`SeiBody.CollectDebris`): with a full bag,
+  `TakeItem` dropped a NEW copy of a piece of debris it could not take while
+  the original stayed, every 12 ticks, for every item within 3 tiles. It now
+  passes `dropIfFull: false`.
+- **Out of the mines** (`Movement.Travel` + `ClimbOut`, `MineLevels`): a mine
+  level has no warps, so nothing routed out. Travel first warps to the
+  entrance map. `come` and `give` join a player on a map with no route the
+  way the follow tick does (`SeiBody.CatchUpWith`), never into a festival.
+- **Ladder down** (`Interact`): holds follow like a door does; before, the
+  follow tick pulled her straight back up.
+- **Dead crops** (`Farming.HarvestAt` / `Harvest`): harvest clears them.
+- **Machines** (`Farming.EmptyMachine`): the product is counted into the bag
+  by the mod; a full bag leaves the machine alone and fails.
+- obs `host.atFestival`.
+- `assets/stardew-mod/` is NOT rebuilt (still 0.1.3): rebuild on the Mac and
+  commit. APIs new to the mod, to check at compile: `MineShaft.mineLevel`,
+  `HoeDirt.destroyCrop(bool)`, `Object.showNextIndex`, `Game1.isFestival()`
+  in Snapshot.
+
 **Stardew chores + hand-off (260926, mod 0.1.3, unverified in game).** From
 the same playtest (goal: parsnips; she had no seeds, the host had 16, a 15-tile
 field was 15 till calls, and "water the crops" reached 20 tiles while the

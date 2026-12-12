@@ -163,11 +163,57 @@ namespace SeiCompanion.Actions
                 names.Add(o.Detail);
                 ctx.Progress($"harvested {done}");
             }
+            // 0.1.4: then cut the dead crops in reach (a season change leaves
+            // the whole field dead and unplantable until they are cleared).
+            int cleared = 0;
+            for (int i = 0; i < limit + Tools.MaxSkips && done + cleared < limit; i++)
+            {
+                if (ctx.Cancelled) yield break;
+                Point? dead = NearestDeadCrop(body, reach, skipped);
+                if (dead == null) break;
+                var cut = new Outcome();
+                yield return HarvestAt(ctx, dead.Value, cut);
+                if (!cut.Ok)
+                {
+                    if (!Tools.IsWalkFailure(cut.Detail) || skipped.Count >= Tools.MaxSkips) break;
+                    skipped.Add(dead.Value);
+                    lastSkip = cut.Detail;
+                    continue;
+                }
+                cleared++;
+                if (cleared % 5 == 0) ctx.Progress($"cleared {cleared} dead crops");
+            }
             string where = farmWide ? " on the farm" : " nearby";
             string skips = skipped.Count > 0 ? $"; skipped {skipped.Count} it could not reach ({lastSkip})" : "";
-            yield return done > 0
-                ? Result.Success($"harvested {done} crops: {string.Join(", ", names.Distinct().Take(4))}{skips}")
-                : Result.Fail(skipped.Count > 0 ? $"could not reach the ready crops{where}: {lastSkip}" : $"nothing is ready to harvest{where}");
+            string deadText = cleared > 0 ? $"cleared {cleared} dead crop{(cleared == 1 ? "" : "s")}{where}" : "";
+            if (done > 0)
+                yield return Result.Success($"harvested {done} crops: {string.Join(", ", names.Distinct().Take(4))}{(cleared > 0 ? "; " + deadText : "")}{skips}");
+            else if (cleared > 0)
+                yield return Result.Success($"{deadText}; nothing was ready to harvest{skips}");
+            else
+                yield return Result.Fail(skipped.Count > 0 ? $"could not reach the ready crops{where}: {lastSkip}" : $"nothing is ready to harvest{where}");
+        }
+
+        /// <summary>How a HarvestAt result starts when the tile held a dead crop.</summary>
+        public const string ClearedDead = "cleared the dead";
+
+        /// <summary>The nearest dead crop (killed by a season change) within reach, or null.</summary>
+        public static Point? NearestDeadCrop(SeiBody body, int reach = Tools.ScanRadius, HashSet<Point> skip = null)
+        {
+            GameLocation loc = body.Npc.currentLocation;
+            Vector2 me = body.Npc.Tile;
+            Point? best = null;
+            float bestDist = float.MaxValue;
+            foreach (KeyValuePair<Vector2, TerrainFeature> pair in loc.terrainFeatures.Pairs)
+            {
+                if (!(pair.Value is HoeDirt dirt) || dirt.crop == null || !dirt.crop.dead.Value)
+                    continue;
+                if (skip != null && skip.Contains(pair.Key.ToPoint()))
+                    continue;
+                float d = Vector2.Distance(pair.Key, me);
+                if (d <= reach && d < bestDist) { bestDist = d; best = pair.Key.ToPoint(); }
+            }
+            return best;
         }
 
         public static Point? NearestReadyCrop(SeiBody body, int reach = Tools.ScanRadius, HashSet<Point> skip = null)
@@ -198,6 +244,20 @@ namespace SeiCompanion.Actions
                 if (tf is HoeDirt dirt)
                 {
                     if (dirt.crop == null) { o.Fail($"no crop at {Targets.Fmt(tile)}"); yield break; }
+                    // 0.1.4: a dead crop (out of season) is cut and cleared. It
+                    // used to answer "not ready yet", which it never would be,
+                    // and nothing could be planted on the tile.
+                    if (dirt.crop.dead.Value)
+                    {
+                        string deadName = CropName(dirt.crop);
+                        var toDead = new Outcome();
+                        yield return Movement.WalkTo(ctx, tile, true, toDead);
+                        if (!toDead.Ok) { o.Fail(toDead.Detail); yield break; }
+                        if (dirt.crop != null) dirt.destroyCrop(false);
+                        try { loc.playSound("cut", v); } catch { }
+                        o.Pass($"{ClearedDead} {deadName} at {Targets.Fmt(tile)}");
+                        yield break;
+                    }
                     if (!dirt.readyForHarvest()) { o.Fail($"the {CropName(dirt.crop)} at {Targets.Fmt(tile)} is not ready yet"); yield break; }
                     var walk = new Outcome();
                     yield return Movement.WalkTo(ctx, tile, true, walk);
@@ -236,7 +296,8 @@ namespace SeiCompanion.Actions
                     var walk = new Outcome();
                     yield return Movement.WalkTo(ctx, tile, true, walk);
                     if (!walk.Ok) { o.Fail(walk.Detail); yield break; }
-                    o.Pass(EmptyMachine(body, obj) ?? "took nothing");
+                    if (EmptyMachine(body, obj, out string taken)) o.Pass(taken);
+                    else o.Fail(taken);
                     yield break;
                 }
             }
@@ -291,24 +352,51 @@ namespace SeiCompanion.Actions
             return count > 1 ? $"{count} {name}" : name;
         }
 
-        /// <summary>Empty a ready machine (keg, furnace, preserves jar...) the way a click would, without a menu.</summary>
-        public static string EmptyMachine(SeiBody body, SObject machine)
+        /// <summary>
+        /// Empty a ready machine (keg, furnace, preserves jar...) the way a
+        /// click would, without a menu. True when the product is in the bag;
+        /// `detail` is the result line either way.
+        ///
+        /// 0.1.4: the product is counted into the bag HERE. The game's own
+        /// hand-off inside checkForAction is written for the local player; for
+        /// any other farmer it may reset the machine without giving anything
+        /// and still answer true, which read as "took Wine from the Keg" with
+        /// no wine anywhere. Whatever the game did, a product that did not
+        /// land in the bag is put there by hand, and a full bag leaves the
+        /// machine untouched.
+        /// </summary>
+        public static bool EmptyMachine(SeiBody body, SObject machine, out string detail)
         {
             SObject held = machine.heldObject.Value;
-            string name = held?.DisplayName ?? machine.DisplayName;
-            body.SyncShadow();
-            bool ok = false;
-            try { ok = machine.checkForAction(body.Shadow); } catch { ok = false; }
-            if (!ok && held != null)
+            if (held == null)
             {
-                // Fallback: pull the product out by hand and reset the machine.
-                machine.heldObject.Value = null;
-                machine.readyForHarvest.Value = false;
-                machine.showNextIndex.Value = false;
-                body.TakeItem(held);
-                ok = true;
+                detail = $"the {machine.DisplayName} has nothing ready";
+                return false;
             }
-            return ok ? $"took {name} from the {machine.DisplayName}" : null;
+            string name = held.DisplayName;
+            if (!body.HasRoomFor(held))
+            {
+                detail = $"{BagFull}; the {name} stays in the {machine.DisplayName} (ship() or store something first)";
+                return false;
+            }
+            body.SyncShadow();
+            int before = Tools.InventoryCount(body);
+            try { machine.checkForAction(body.Shadow); } catch { }
+            if (Tools.InventoryCount(body) <= before)
+            {
+                // The game did not hand it over. If the product is still in the
+                // machine, take it out and reset the machine as a click does;
+                // if the game already cleared or replaced it, only bag it.
+                if (ReferenceEquals(machine.heldObject.Value, held))
+                {
+                    machine.heldObject.Value = null;
+                    machine.readyForHarvest.Value = false;
+                    machine.showNextIndex.Value = false;
+                }
+                body.TakeItem(held);
+            }
+            detail = $"took {name} from the {machine.DisplayName}";
+            return true;
         }
     }
 }

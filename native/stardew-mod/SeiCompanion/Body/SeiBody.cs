@@ -517,6 +517,28 @@ namespace SeiCompanion.Body
             }
         }
 
+        /// <summary>
+        /// Join a player on a map no walking route leads to (a mine level, the
+        /// desert, the island), the way the follow tick does: appear beside
+        /// them. Returns null when the body is with them, else why not. Never
+        /// into a festival, a cutscene or a temporary map (see FollowTick).
+        /// 0.1.4: come and give use this; before it they answered "no known
+        /// route" from two floors up and the body stayed where it was.
+        /// </summary>
+        public string CatchUpWith(Farmer target)
+        {
+            GameLocation there = target?.currentLocation;
+            if (there == null || this.Npc == null)
+                return "cannot see the player";
+            if (Game1.isFestival() || Game1.eventUp || this.IsTemporaryMap(there))
+                return $"{target.Name} is at a festival or in a cutscene, a place you cannot enter; wait for them to come back";
+            this.WarpTo(there.NameOrUniqueName, this.FreeTileNear(there, target.Tile, 1, reachable: true)?.ToPoint() ?? target.TilePoint);
+            if (this.Npc.currentLocation != there)
+                return $"could not get to {there.NameOrUniqueName}";
+            this.Session?.SendEvent("warped", new Dictionary<string, object> { ["location"] = this.LocationName, ["reason"] = "caught up with the player" });
+            return null;
+        }
+
         /// <summary>The background routine name of a follow trip to another map.</summary>
         private const string FollowTravel = "follow-travel";
 
@@ -1098,7 +1120,14 @@ namespace SeiCompanion.Body
         /// items" after 25 pieces of debris, both bodies), so the bag is
         /// managed here. A full bag drops the item where the body stands.
         /// </summary>
-        public bool TakeItem(Item item)
+        /// <remarks>
+        /// `dropIfFull: false` leaves what did not fit with the caller and
+        /// creates nothing. CollectDebris needs that: dropping a copy of a
+        /// piece of debris it could not take, while the original stayed on
+        /// the ground, doubled every item within reach five times a second
+        /// once the bag was full (0.1.4).
+        /// </remarks>
+        public bool TakeItem(Item item, bool dropIfFull = true)
         {
             if (item == null) return false;
             try
@@ -1131,6 +1160,8 @@ namespace SeiCompanion.Body
             {
                 this.Monitor.Log($"{this.Name}: take item failed: {ex.Message}", LogLevel.Debug);
             }
+            if (!dropIfFull)
+                return false;
             try { Game1.createItemDebris(item, this.Npc.Position + new Vector2(32f, 32f), -1, this.Npc.currentLocation); } catch { }
             return false;
         }
@@ -1176,7 +1207,8 @@ namespace SeiCompanion.Body
                     }
                     if (item == null)
                         break;
-                    if (!this.TakeItem(item))
+                    // A full bag leaves the debris where it lies (see TakeItem).
+                    if (!this.TakeItem(item, dropIfFull: false))
                         break;
                     if (d.item != null)
                     {

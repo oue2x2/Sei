@@ -75,9 +75,14 @@ namespace SeiCompanion.Actions
                 if (target == null) { yield return Result.Fail($"could not open mine level {next}"); yield break; }
                 Vector2 entry;
                 try { entry = target.mineEntrancePosition(body.Shadow); } catch { entry = new Vector2(6, 6); }
+                // 0.1.4: as with a door, following goes on hold while the
+                // player stays on the level above. Without it the follow tick
+                // put the body straight back beside them and the result still
+                // said "climbed down".
+                body.HoldFollowForTrip(target.Name);
                 body.WarpTo(target.Name, entry.ToPoint());
                 body.Session?.SendEvent("warped", new Dictionary<string, object> { ["location"] = body.LocationName, ["mineLevel"] = next });
-                yield return Result.Success($"climbed down to mine level {next}");
+                yield return Result.Success($"climbed down to mine level {next}{Movement.FollowHoldNote(body)}");
                 yield break;
             }
 
@@ -107,7 +112,8 @@ namespace SeiCompanion.Actions
                     if (!walk.Ok) { yield return Result.Fail(walk.Detail); yield break; }
                     if (obj.readyForHarvest.Value)
                     {
-                        yield return Result.Success(Farming.EmptyMachine(body, obj) ?? "took nothing");
+                        bool emptied = Farming.EmptyMachine(body, obj, out string taken);
+                        yield return emptied ? Result.Success(taken) : Result.Fail(taken);
                         yield break;
                     }
                     if (obj.MinutesUntilReady > 0)

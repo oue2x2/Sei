@@ -126,6 +126,14 @@ internal static class Program
         Check("the way round the whole wall is refused within budget", GridPath.Find((18, 1), (22, 1), Grid(longWay, true), GridPath.DetourBudget(straight.Count)) == null);
         Check("and exists with an unbounded search", GridPath.Find((18, 1), (22, 1), Grid(longWay, true), 100000) != null);
 
+        // Leaving a mine level (0.1.4): the ladder up leads to the entrance of
+        // the dungeon the level belongs to.
+        Check("mine level 1 leaves through the Mine", MineLevels.SurfaceFor(1) == "Mine");
+        Check("the bottom of the mines leaves through the Mine", MineLevels.SurfaceFor(120) == "Mine");
+        Check("Skull Cavern floor 1 (level 121) leaves through the Skull Cave", MineLevels.SurfaceFor(121) == "SkullCave");
+        Check("a deep Skull Cavern floor leaves through the Skull Cave", MineLevels.SurfaceFor(12000) == "SkullCave");
+        Check("the Quarry Mine leaves through the Mine", MineLevels.SurfaceFor(MineLevels.QuarryMine) == "Mine");
+
         Console.WriteLine(_failed == 0 ? "all passed" : $"{_failed} failed");
         return _failed == 0 ? 0 : 1;
     }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using StardewValley;
+using StardewValley.Locations;
 using SeiCompanion.Body;
 
 namespace SeiCompanion.Actions
@@ -197,6 +198,17 @@ namespace SeiCompanion.Actions
             if (!string.Equals(body.LocationName, locationName, StringComparison.OrdinalIgnoreCase))
             {
                 List<Hop> route = Router.FindRoute(npc.currentLocation, locationName);
+                // 0.1.4: a mine level has no warps (the way out is a ladder),
+                // so nothing routed out of one: left on a level when the
+                // player climbed out, the body could not come, go home, ship
+                // or sleep until the next morning. Climb to the entrance
+                // first, then route from there.
+                if (route == null && npc.currentLocation is MineShaft shaft && ClimbOut(body, shaft))
+                {
+                    if (ctx.Id != null) ctx.Progress($"climbed out of the mines to {body.LocationName}");
+                    yield return WaitTicks.Ms(250);
+                    route = Router.FindRoute(npc.currentLocation, locationName);
+                }
                 if (route == null)
                 {
                     o.Fail($"no known route from {body.LocationName} to {locationName}");
@@ -231,6 +243,42 @@ namespace SeiCompanion.Actions
                 if (!walk.Ok) { o.Fail(walk.Detail); yield break; }
             }
             o.Pass($"in {body.LocationName}");
+        }
+
+        /// <summary>
+        /// Take the ladder up: from a mine level to the entrance map it belongs
+        /// to (the Mine, or the Skull Cave for the desert levels), landing
+        /// beside that map's way out. False when the entrance cannot be found.
+        /// </summary>
+        public static bool ClimbOut(SeiBody body, MineShaft shaft)
+        {
+            try
+            {
+                string surface = MineLevels.SurfaceFor(shaft.mineLevel);
+                GameLocation top = Game1.getLocationFromName(surface);
+                if (top?.warps == null) return false;
+                foreach (Warp w in top.warps)
+                {
+                    if (w == null) continue;
+                    Vector2? spot = body.FreeTileNear(top, new Vector2(w.X, w.Y), 2);
+                    Point landing = spot?.ToPoint() ?? new Point(w.X, Math.Max(0, w.Y - 1));
+                    body.WarpTo(surface, landing);
+                    if (body.Npc.currentLocation != top) return false;
+                    body.Session?.SendEvent("warped", new Dictionary<string, object> { ["location"] = body.LocationName, ["reason"] = "climbed out of the mines" });
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                body.Monitor.Log($"{body.Name}: could not climb out of the mines: {ex.Message}", StardewModdingAPI.LogLevel.Debug);
+            }
+            return false;
+        }
+
+        /// <summary>Is this Travel failure "there is no walking route" (as opposed to a blocked walk)?</summary>
+        public static bool IsNoRoute(string detail)
+        {
+            return (detail ?? "").StartsWith("no known route");
         }
 
         /// <summary>The result suffix for a trip that put following on hold, else "".</summary>
@@ -270,7 +318,15 @@ namespace SeiCompanion.Actions
             if (who.currentLocation != body.Npc.currentLocation)
             {
                 yield return Travel(ctx, who.currentLocation.NameOrUniqueName, null, o);
-                if (!o.Ok) { yield return Result.Fail(o.Detail); yield break; }
+                if (!o.Ok)
+                {
+                    // 0.1.4: no path leads there (they took a mine ladder, the
+                    // bus, the boat): join them the way follow does.
+                    string blocked = IsNoRoute(o.Detail) ? body.CatchUpWith(who) : o.Detail;
+                    if (blocked != null) { yield return Result.Fail(blocked); yield break; }
+                    yield return WaitTicks.Ms(250);
+                    o = new Outcome();
+                }
             }
             yield return WalkTo(ctx, who.TilePoint, true, o);
             // They kept walking while we came: one more leg to where they are now.

@@ -165,6 +165,8 @@ namespace SeiCompanion.Observe
                     ["holding"] = p.CurrentItem?.DisplayName,
                     ["menu"] = Game1.activeClickableMenu?.GetType().Name,
                     ["inEvent"] = Game1.eventUp,
+                    // 0.1.4: inside a festival (its grounds are a temporary map nothing else can enter).
+                    ["atFestival"] = Game1.isFestival(),
                 };
             }
             catch

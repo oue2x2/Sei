@@ -16,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../SeiCompanion/Body/GridPath.cs" Link="GridPath.cs" />
+    <Compile Include="../SeiCompanion/Body/MineLevels.cs" Link="MineLevels.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

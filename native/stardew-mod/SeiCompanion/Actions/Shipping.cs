@@ -137,7 +137,13 @@ namespace SeiCompanion.Actions
             if (who.currentLocation != body.Npc.currentLocation)
             {
                 yield return Movement.Travel(ctx, who.currentLocation.NameOrUniqueName, null, o);
-                if (!o.Ok) { yield return Result.Fail($"could not reach {who.Name}: {o.Detail}"); yield break; }
+                if (!o.Ok)
+                {
+                    // 0.1.4: as in come, a map with no walking route is joined the way follow does.
+                    string blocked = Movement.IsNoRoute(o.Detail) ? body.CatchUpWith(who) : o.Detail;
+                    if (blocked != null) { yield return Result.Fail($"could not reach {who.Name}: {blocked}"); yield break; }
+                    yield return WaitTicks.Ms(250);
+                }
             }
             o = new Outcome();
             yield return Movement.WalkTo(ctx, who.TilePoint, true, o);
