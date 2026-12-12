@@ -983,6 +983,38 @@ revives them (the give description mentions it only for helper >= 0.3.4,
 `GHOST_REVIVE_MIN_MOD`); anything else is refused with the reason. `catchups` rides
 `dst-lives` to bot_session_ended.
 
+**Ghost mode (261212, helper 0.3.5).** Settings > Games > Don't Starve
+Together, "When a companion dies": `UserConfig.dst_death_mode` `respawn`
+(absent = this, the respawn above) or `ghost`. Main puts it on the join
+target (`deathMode`), `adapterConfigFrom` maps it to
+`dontstarve.death_mode`, and the runtime uses it only when the helper is
+0.3.5+ (`GHOST_MODE_MIN_MOD`) and the world makes ghosts (`spawned.ghosts`);
+otherwise respawn, reported as `ghost_unsupported`. The runtime sends
+`deathmode` to every body. A death then becomes a ghost stretch
+(runtime.js `becomeGhost`): no despawn, no token rotation, no respawn
+count; the brain waits for the mod's `ghost` event (10 s fallback; a body
+that is not a ghost by then takes the respawn path) and gets one death turn
+`outcome: 'ghost'` (`DEATH_GHOST_ADDENDUM`: what revives her, where her
+body is heading, one say() line, remember()). The runtime sends `revive`
+once per kind of source the body knows (touch stone within 120, linked
+Meat Effigy, amulet on the ground, rez portal); the brain also has a
+`revive` tool (registered only in ghost mode). While `link.body.ghost` the
+adapter refuses every verb but goTo / come / follow / unfollow / revive
+(`GHOST_REFUSAL`), the alerts and habits lines are off, the snapshot shows
+the ghost lines instead of vitals and inventory, and idle ticks use
+`GHOST_IDLE_TEXT`. After `GHOST_STUCK_MS` (10 min) the brain gets one
+`ghoststuck` turn. The mod's `revived` event ends it: `bodyrevived` ->
+reflex `revived` (`GHOST_REVIVED_ADDENDUM`, names what revived her). The
+host dying while she is a ghost uses `HOST_GHOST_BOTH_ADDENDUM`. A ghost
+follows the host between shards (`migrate.ghost`, `dst-listen.ghost`,
+offer `ghost`; the mod makes the new body a ghost) and `MOVED_GHOST`. A
+world reload or a stop removes the ghost (bodies are never saved); Play
+again is a living body. Mod side: `sei/ghost.lua` (why ownerless revival
+works and the two owner-only gates it patches: Meat Effigy attunement and
+touch stone memory). `dst-lives` / bot_session_ended add `ghost_mode`,
+`ghost_seconds`, `revivals`, `revived_by` (enums and counts only). Sweep
+scenarios `ghost-*`.
+
 **Credits:** every reused project is in `CREDITS.md` (linked from the README
 License section) with its license (user decision 7); copied code carries a header
 credit and `native/<mod>/THIRD_PARTY_NOTICES.md`.

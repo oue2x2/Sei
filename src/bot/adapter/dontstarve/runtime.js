@@ -438,7 +438,10 @@ export async function createRuntime(config, hooks) {
   let _revivals = 0
   let _revivedBy = null
   /** Is ghost mode on for this body (the setting AND a helper that can)? */
-  const ghostMode = () => _ghostWanted && modVersionAtLeast(link.modVersion, GHOST_MODE_MIN_MOD)
+  // The world's own ghost setting (`spawned.ghosts`, helper 0.3.5): a world
+  // with ghosts off (or a revivable-corpse game mode) never makes one.
+  let _worldGhosts = true
+  const ghostMode = () => _ghostWanted && _worldGhosts && modVersionAtLeast(link.modVersion, GHOST_MODE_MIN_MOD)
   // Test knobs (runtime.ghost.test.js), like respawn_delay_ms.
   const ghostCheckMs = Number.isFinite(dst.ghost_check_ms) ? dst.ghost_check_ms : GHOST_CHECK_MS
   const ghostStuckMs = Number.isFinite(dst.ghost_stuck_ms) ? dst.ghost_stuck_ms : GHOST_STUCK_MS
@@ -528,6 +531,7 @@ export async function createRuntime(config, hooks) {
   // ── mod events that drive the lifecycle ──────────────────────────────────
   link.events.on('spawned', (info) => {
     if (_stopped) return
+    if (info?.ghosts === false) _worldGhosts = false
     // Every body (first, respawned, moved) hears the death mode; a helper
     // that never does despawns nothing itself, the runtime respawns her.
     if (ghostMode()) void link.send({ kind: 'deathmode', mode: 'ghost' }, { timeoutMs: 5_000 })
@@ -545,7 +549,11 @@ export async function createRuntime(config, hooks) {
     clearTimeout(_spawnTimer); _spawnTimer = null
     if (typeof info?.session === 'string' && info.session) link.session = info.session
     logger.info(`[sei] DST survivor spawned (${info?.prefab ?? dst.prefab}) as "${info?.name ?? dst.username}", helper mod ${link.modVersion ?? '< 0.3.0'}`)
-    if (_ghostWanted && !ghostMode()) logger.info(`[sei] DST ghost mode needs helper ${GHOST_MODE_MIN_MOD}+ (the world runs ${link.modVersion ?? 'an older one'}): she respawns instead`)
+    if (_ghostWanted && !ghostMode()) {
+      logger.info(_worldGhosts
+        ? `[sei] DST ghost mode needs helper ${GHOST_MODE_MIN_MOD}+ (the world runs ${link.modVersion ?? 'an older one'}): she respawns instead`
+        : '[sei] DST ghost mode: this world has ghosts turned off, she respawns instead')
+    }
     // The death mode this session runs with reaches bot_session_ended even
     // when she never dies.
     postLives()
@@ -615,11 +623,16 @@ export async function createRuntime(config, hooks) {
     }
     const verdict = policy.onDeath({ cause: ev?.cause })
     if (ghostMode()) {
-      becomeGhost(death)
+      becomeGhost(death, verdict)
       postLives()
       return
     }
     postLives()
+    afterDeath(death, verdict)
+  })
+
+  /** Respawn mode: bring her back beside the host, or end after the last death. */
+  function afterDeath(death, verdict) {
     if (verdict.action === 'respawn') {
       _deathState = 'respawning'
       _respawnPending = true
@@ -642,13 +655,13 @@ export async function createRuntime(config, hooks) {
         fail(finalMessage(verdict.reason))
       })()
     }, grace)
-  })
+  }
 
   // ── ghost mode (261212) ──────────────────────────────────────────────────
   /** The body died in ghost mode: hold the brain until the mod reports the
    * ghost (the death animation runs first), then the death turn. */
-  function becomeGhost(death) {
-    _ghost = { since: Date.now(), death, announced: false, tried: new Set(), reviving: false, stuckTold: false, timer: null, eventWait: null, lastLives: Date.now() }
+  function becomeGhost(death, verdict) {
+    _ghost = { since: Date.now(), death, verdict, announced: false, tried: new Set(), reviving: false, stuckTold: false, timer: null, eventWait: null, lastLives: Date.now() }
     _respawnPending = true
     logger.info('[sei] DST body is a ghost now (ghost mode): staying until revived')
     _ghost.eventWait = setTimeout(() => announceGhost(null), Number.isFinite(dst.ghost_event_wait_ms) ? dst.ghost_event_wait_ms : GHOST_EVENT_WAIT_MS)
@@ -658,6 +671,17 @@ export async function createRuntime(config, hooks) {
 
   function announceGhost(ev) {
     if (_stopped || !_ghost || _ghost.announced) return
+    // No `ghost` event in time and the body is not one: the death went the
+    // world's other way (ghosts off). Treat it as a respawn-mode death.
+    if (!ev && link.state.self?.ghost !== true && _ghost.death) {
+      const { death, verdict } = _ghost
+      clearInterval(_ghost.timer)
+      _ghost = null
+      _respawnPending = false
+      logger.info('[sei] DST ghost mode: no ghost after the death, she respawns instead')
+      afterDeath(death, verdict ?? { action: 'respawn' })
+      return
+    }
     _ghost.announced = true
     clearTimeout(_ghost.eventWait); _ghost.eventWait = null
     _respawnPending = false

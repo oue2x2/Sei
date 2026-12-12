@@ -45,6 +45,7 @@ scripts/sei/version.lua     the helper's version, reported in /hello and `spawne
 scripts/sei/companion.lua   spawn / despawn of the survivor body, the follow to the other shard
 scripts/sei/carry.lua       packs inventory, equipment and vitals for that follow (save records)
 scripts/sei/leader.lua      keeps up with the player she follows (wormholes, boats, rides) and notices them turn ghost
+scripts/sei/ghost.lua       ghost mode (0.3.5): ways back she has seen, Meat Effigy attunement and touch stone memory for the ownerless body
 scripts/sei/perception.lua  3 Hz delta-compressed observations (POST /obs, <= 8 KB)
 scripts/sei/commands.lua    the GET /cmd long-poll and the command executor (gather, build, containers, ...)
 scripts/sei/events.lua      chat / attacked / death / dark / phase / actionfailed -> POST /event
@@ -177,6 +178,22 @@ room, and walks the rest. Only the first catch-up in 3 minutes starts a
 brain turn; the rest (a long beefalo ride) are silent. Never onto a boat: she waits on land and catches up when they
 land. When the player dies she knows they are a ghost, and giving a ghost a
 telltale heart revives them as a player's give does.
+
+### Ghost mode (0.3.5)
+
+With the app's "Stay a ghost until revived" setting (the `deathmode`
+command), a dead body stays in the world as a player ghost instead of
+being removed and respawned. The ownerless body already turns into a ghost
+the way a player does (SGwilson's death state, `OnMakePlayerGhost`), and a
+telltale heart, a Life Giving Amulet, a touch stone or the portal revive it
+through the game's own `respawnfromghost`. Two things needed an owner and
+are patched for `sei_companion` bodies only: a Meat Effigy
+(`Attunable:CanAttune` wants a userid; the link is never saved) and the
+one-use-per-stone touch stone memory (kept for the server run, so a fresh
+body still cannot reuse a stone). The ghost remembers touch stones and
+effigies it has seen, refuses every order but moving, following, talking
+and `revive` (float to the best way back and haunt it), and follows the
+host between shards as a ghost.
 
 ### Headless sweep
 

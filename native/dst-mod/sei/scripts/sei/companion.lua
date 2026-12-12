@@ -130,6 +130,8 @@ function Companion.Summon(offer)
         carried = carried,
         caves = TheWorld:HasTag("cave"),
         ghost = inst:HasTag("playerghost"),
+        -- 0.3.5: does this world make ghosts at all (world setting, game mode)?
+        ghosts = inst.ghostenabled == true,
     })
     return inst
 end

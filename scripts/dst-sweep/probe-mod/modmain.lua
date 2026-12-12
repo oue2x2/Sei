@@ -432,3 +432,74 @@ function SW.oceanNear(userid, maxr)
     end
     out("ocean", { none = true })
 end
+
+-- ── ghost mode (helper 0.3.5) ────────────────────────────────────────────────
+-- Every probe is guarded: an older helper has no sei/ghost module, and a
+-- console error would count against the scenario as a Lua error.
+local function ghostModule()
+    local ok, m = G.pcall(G.require, "sei/ghost")
+    return ok and m or nil
+end
+
+-- The body's ghost-mode state: the setting it heard, ghost or not, what it
+-- knows about ways back, the health penalty and how many effigies hold it.
+function SW.ghostinfo()
+    local b = SW.body()
+    if b == nil then out("ghostinfo", { ok = false }) return end
+    local h = b.components.health
+    local o = { ok = true, ghost = b:HasTag("playerghost"), reviving = b:HasTag("reviving"),
+        ghostMode = b.sei ~= nil and b.sei.ghostMode == true, rez = b.sei ~= nil and b.sei.rez or nil,
+        hp = h and h.currenthealth, penalty = h and h.penalty, maxhp = h and h:GetMaxWithPenalty(),
+        cmd = b.sei ~= nil and b.sei.cmd ~= nil and b.sei.cmd.kind or nil, sg = b.sg and b.sg.currentstate and b.sg.currentstate.name }
+    local n = 0
+    for _, v in G.pairs(G.Ents) do
+        if v:IsValid() and v.prefab == "resurrectionstatue" and v.components.attunable ~= nil and v.components.attunable:IsAttuned(b) then n = n + 1 end
+    end
+    o.effigies = n
+    out("ghostinfo", o)
+end
+
+-- Turn the helper's rez-source scan on or off and forget what it knows, so a
+-- touch stone that happens to stand near the spawn cannot revive her early.
+function SW.rezScan(on)
+    local m = ghostModule()
+    if m == nil then out("rezscan", { ok = false }) return end
+    if m._sw_scan == nil then m._sw_scan = m.Scan end
+    m.Scan = on and m._sw_scan or function() end
+    m.Reset()
+    local b = SW.body()
+    if b ~= nil and b.sei ~= nil then b.sei.rez = nil end
+    out("rezscan", { ok = true, on = on == true })
+end
+
+-- A Meat Effigy `dist` away, linked to the body the way building one does.
+function SW.effigy(dist)
+    local b = SW.body()
+    if b == nil then out("effigy", { ok = false }) return end
+    local e = SW.near("resurrectionstatue", dist or 20)
+    if e == nil then out("effigy", { ok = false }) return end
+    local ok, err = G.pcall(function() e.components.attunable:LinkToPlayer(b) end)
+    out("effigy", { ok = ok, err = not ok and G.tostring(err) or nil, attuned = e.components.attunable:IsAttuned(b), guid = e.GUID })
+end
+
+-- `userid` hands the body a telltale heart (the GIVE action's trader path).
+function SW.heart(userid)
+    local b = SW.body()
+    local p = SW.find(userid)
+    if b == nil or p == nil then out("heart", { ok = false }) return end
+    local it = G.SpawnPrefab("reviver")
+    local ok, res = G.pcall(function() return b.components.trader:AcceptGift(p, it) end)
+    if it:IsValid() and not (ok and res) then it:Remove() end
+    out("heart", { ok = ok and res == true, err = not ok and G.tostring(res) or nil })
+end
+
+-- Revive a player stand-in (a ghost host) with a heart from nobody in
+-- particular: the same respawnfromghost a heart pushes.
+function SW.reviveHost(userid)
+    local p = SW.find(userid)
+    if p == nil or not p:HasTag("playerghost") then out("revivehost", { ok = false }) return end
+    local it = G.SpawnPrefab("reviver")
+    p:PushEvent("respawnfromghost", { source = it, user = p })
+    it:DoTaskInTime(5, function() if it:IsValid() then it:Remove() end end)
+    out("revivehost", { ok = true })
+end

@@ -94,6 +94,11 @@ helper ignores them):
   item's own `GetSaveRecord()` (a backpack's record holds its contents),
   with inf/nan numbers replaced by 0 so the JSON stays valid.
 
+Ghost mode (helper 0.3.5+, 261212): `ghost: true` on a follow offer means
+the body that left the other shard was a ghost, so the new one is made a
+ghost on arrival (the path the game takes for a player loaded as a ghost);
+taking the stairs never revives her.
+
 A follow or respawn offer for a host who is on no shard's list (between
 shards) waits for them: main holds it until a heartbeat lists them, and it
 goes only to that shard (`strict`, main side only, never sent to the mod).
@@ -182,6 +187,8 @@ Command kinds (`sei/commands.lua` dispatch):
 | `container` | `op` (store/take), `container`, `item`, `count` | slotted | `stored 2 log` |
 | `lightfire` | `recipe?` | slotted (ADDFUEL, else build campfire) | `fed the campfire with log` |
 | `give` (0.3.0) | `item` (prefab), `count?`, `guid` or `userid` (player) | slotted (walks over, then gives) | `gave 2 berries to Steve` / `no berries in inventory` |
+| `revive` (0.3.5) | `source?` (`touchstone` / `effigy` / `amulet` / `portal`), `timeoutS?` (default 240) | slotted: only while a ghost; floats to the best way back she knows and haunts it (an effigy: the remote resurrect action), up to 3 tries | `coming back to life (touchstone)` / `nothing you know of can revive you here: ... A player can give you a telltale heart` / `you are not a ghost` |
+| `deathmode` (0.3.5) | `mode` (`ghost` / `respawn`) | immediate; the app sends it on every spawn when ghost mode is on | `ok` |
 | `resync` | | immediate | `ok` |
 | `despawn` | | immediate; body removed | `despawning`, then `despawned` event |
 
@@ -196,9 +203,11 @@ result is `replaced by <kind>`). Every slotted command has a deadline
 
 | kind | fields |
 |---|---|
-| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older), `caves` (0.3.4+: spawned on a cave shard), `carried` (0.3.4+: items restored from the offer's `carry`) |
+| `spawned` | `guid`, `prefab`, `name`, `x`, `z`, `session`, `world`, `near`, `mod` (0.3.0+: the helper's version; absent = older), `caves` (0.3.4+: spawned on a cave shard), `carried` (0.3.4+: items restored from the offer's `carry`), `ghost` (0.3.5+: arrived as a ghost), `ghosts` (0.3.5+: the world makes player ghosts at all; false with ghosts off or a revivable-corpse game mode) |
+| `ghost` | 0.3.5+: `x`, `z`, `rez` (`[{k, d}]`, ways back best first, `k` = `touchstone` / `effigy` / `amulet` / `portal`), `spent` / `charging` (touch stones she knows but cannot use), `loading` (made a ghost on arrival, not by a death), `caves`. Posted when the body turns into a ghost (`ms_becameghost`) |
+| `revived` | 0.3.5+: `by` (`heart` / `touchstone` / `effigy` / `amulet` / `watch` / `portal` / `other`), `hp`, `hpmax` (with the revive penalty). Posted on `ms_respawnedfromghost` |
 | `spawnfailed` | `reason` |
-| `despawned` | `reason`; 0.3.4+ on a follow: `migrate` = `{userid, name, worldid, from}` (the host and the shard they left for) and `carry` (records, see section 1) |
+| `despawned` | `reason`; 0.3.4+ on a follow: `migrate` = `{userid, name, worldid, from, ghost?}` (the host and the shard they left for; `ghost` 0.3.5+: she left as a ghost) and `carry` (records, see section 1) |
 | `caughtup` | 0.3.4+: `player`, `userid`, `dist`, `why` (`far` / `stuck`): the body was put back near the player it follows (sei/leader.lua). Never while an order, a fight, sleep, a flee or a survival reflex (running away, walking to a light, warming at a fire) holds her. The app starts a brain turn for the first catch-up in 3 minutes only |
 | `leaderghost` | 0.3.4+: `player`, `userid`, `ghost` (the player it follows turned into a ghost, or came back) |
 | `result` | `id`, `ok`, `text` (answers a command) |
@@ -275,6 +284,30 @@ through this.
   never migrated by the game: the mod swallows the world's player-despawn
   events for the companion (playerspawner's handler would call her
   missing playercontroller and stop the server).
+- Ghost mode (helper 0.3.5+, 261212, UserConfig.dst_death_mode `ghost`):
+  the runtime sends `deathmode {mode: "ghost"}` to every body. A death then
+  keeps the body: the game turns it into a player ghost (SGwilson's death
+  state pushes `makeplayerghost`), the mod posts `ghost`, and the runtime
+  gives the brain ONE death turn (`outcome: 'ghost'`, the known ways back)
+  with no despawn, no new token and no respawn count. Ways back: a
+  telltale heart a player gives her (trader), haunting a touch stone (one
+  use per stone per player; the mod keeps the used stone ids for the
+  server run so a new body remembers), a Meat Effigy linked to her (the mod
+  lets the ownerless body attune, links are not saved), a Life Giving
+  Amulet on the ground, or the portal on worlds that revive there. The
+  runtime sends `revive` once per kind of source it learns of; the brain
+  has a `revive` tool too. While a ghost the mod refuses every slotted
+  command but `goto` and `revive` (and the immediate say / stop / follow
+  ones), and the adapter refuses the other verbs before they are sent.
+  After 10 minutes as a ghost the brain gets one note. `revived` ends it:
+  the game applies its own penalties, the brain gets a revival turn, the
+  dropped inventory stays where she fell. A ghost follows the host between
+  shards and arrives as a ghost (`ghost` on `migrate` and the offer). A
+  world reload ends the session as before (the body is never saved), and
+  Play again gives a living body. `dst-lives` adds `ghostMode` (`respawn` /
+  `ghost` / `ghost_unsupported`), `ghostSeconds`, `revivals`, `revivedBy`.
+  A helper before 0.3.5, a world with ghosts off, or a death that makes no
+  ghost within 10 s falls back to the respawn path.
 - Stop: the runtime queues `despawn`, waits up to 2.5 s for `despawned`,
   stops the brain, closes the listener. The mod drops the inventory on the
   ground before `inst:Remove()` (the body is never saved with the world).

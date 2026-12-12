@@ -175,6 +175,15 @@ function writeResults() {
 // ── scenarios ────────────────────────────────────────────────────────────────
 
 const lua = (s: string) => s;
+
+/** Kill her body on `shard` and wait for the death and the ghost (ghost mode). */
+async function ghostDeath(x: Ctx, s: Session, shard: Shard) {
+  const t = Date.now();
+  x.c.con(shard, body('b.components.health:Kill()'));
+  const d = await s.waitMod('death', 15_000, undefined, t);
+  const g = await s.waitMod('ghost', 20_000, undefined, t);
+  return { t, d, g };
+}
 const body = (fn: string) => `local b=SW.body(); if b~=nil then ${fn} end`;
 
 const SCENARIOS: Scenario[] = [
@@ -1077,6 +1086,296 @@ const SCENARIOS: Scenario[] = [
       const st2 = await x.state('Master');
       x.check(st2?.bodies === 1, 'Play again after the reload gives one body');
       await x.endSession();
+    },
+  },
+  // ── ghost mode (261212, helper 0.3.5) ────────────────────────────────────
+  {
+    id: 'ghost-default', title: 'ghost mode off (the default): a death still despawns the corpse and respawns her beside the host',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon();
+      await sleep(1500);
+      const gi = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
+      x.check(gi?.ok && gi.ghostMode === false, `the body is not in ghost mode (${gi?.ghostMode})`);
+      const t = Date.now();
+      x.c.con('Master', body('b.components.health:Kill()'));
+      const sp = await s.waitMod('spawned', 30_000, undefined, t);
+      x.check(sp, 'respawned (a fresh body)');
+      await sleep(2500);
+      const st = await x.state('Master');
+      x.check(st?.bodies === 1 && st.body && !st.body.ghost, `one living body (${st?.bodies}, ghost ${st?.body?.ghost})`);
+      const turn = await s.waitBrain('onDeath', 5000, undefined, t);
+      x.check(turn?.evt?.detail?.outcome === 'respawned', `death turn outcome ${turn?.evt?.detail?.outcome}`);
+      await x.endSession();
+      const lives = x.app.lives.take('c1');
+      x.check(lives.ghost_mode === 'respawn' && lives.respawns === 1 && lives.ghost_seconds === undefined, `analytics: ${JSON.stringify(lives)}`);
+    },
+  },
+  {
+    id: 'ghost-death', title: 'ghost mode: she dies and stays a ghost (no despawn, no respawn), her things stay where she fell, she follows, work is refused, one long-ghost note',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost', ghost_stuck_ms: 30_000 } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      x.c.con('Master', 'SW.give("log", 5)');
+      await sleep(1500);
+      const gi = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
+      x.check(gi?.ok && gi.ghostMode === true, `the body heard the death mode (${gi?.ghostMode})`);
+      const { t, d, g } = await ghostDeath(x, s, 'Master');
+      x.check(d, `death event (${d?.cause})`);
+      x.check(g, `ghost event (rez ${JSON.stringify(g?.rez)}, spent ${g?.spent})`);
+      const turn = await s.waitBrain('onDeath', 8000, (c) => c.evt?.detail?.outcome === 'ghost', t);
+      x.check(/You are a ghost now/.test(turn?.prompt ?? ''), `ghost death turn: ${turn?.prompt?.slice(0, 260)}`);
+      await sleep(8000);
+      const st = await x.state('Master');
+      x.check(st?.bodies === 1 && st.body?.ghost === true, `still one body, a ghost, 8 s later (${st?.bodies}, ghost ${st?.body?.ghost}, sg ${st?.body?.sg})`);
+      x.check(!s.modEvents.some((e) => (e.kind === 'despawned' || e.kind === 'spawned') && e.at >= t), 'no despawn, no respawn');
+      x.check(s.brain.filter((c) => c.kind === 'onDeath' && c.at >= t).length === 1, 'one death turn');
+      const gr = d ? await x.c.ask('Master', 'ground', `SW.groundAt(${d.x}, ${d.z}, 5)`) : null;
+      x.check((gr?.log ?? 0) === 5, `her things stay where she fell (${JSON.stringify(gr)})`);
+      const r1 = await s.adapter.executeAction('gather', { item: 'twigs', count: 1 }, { signal: new AbortController().signal });
+      x.check(/you are a ghost/.test(String(r1)), `the adapter refuses work: ${String(r1).slice(0, 80)}`);
+      const r2 = await s.send({ kind: 'gather', prefab: 'twigs', count: 1 }, 10_000).catch((e) => String(e));
+      x.check(/you are a ghost/.test(String(r2)), `the helper refuses work too: ${String(r2).slice(0, 80)}`);
+      const r3 = await s.send({ kind: 'revive', timeoutS: 10 }, 15_000).catch((e) => String(e));
+      x.check(/nothing you know of can revive you.*telltale heart/.test(String(r3)), `revive with nothing known: ${String(r3).slice(0, 140)}`);
+      x.c.con('Master', `local p=SW.find("${HOST}"); local x0,_,z0=p.Transform:GetWorldPosition(); p.Transform:SetPosition(x0+14,0,z0)`);
+      await sleep(8000);
+      const st2 = await x.state('Master');
+      x.check(st2?.body?.ghost && (st2.body.followd ?? 99) < 8, `the ghost follows the host (${st2?.body?.followd?.toFixed?.(1)} away)`);
+      const stuck = await s.waitBrain('onAttacked', 40_000, (c) => c.evt?.survivalKind === 'ghoststuck', t);
+      x.check(/ghost for about/.test(stuck?.prompt ?? ''), `long-ghost turn: ${stuck?.prompt?.slice(0, 160)}`);
+      await sleep(12_000);
+      x.check(s.brain.filter((c) => c.at >= t && c.evt?.survivalKind === 'ghoststuck').length === 1, 'the long-ghost note comes once');
+      x.check(s.rt.lives.deaths === 1 && s.rt.lives.respawns === 0 && s.rt.lives.ghost === true, `lives ${JSON.stringify(s.rt.lives)}`);
+      await x.endSession();
+      const st3 = await x.state('Master');
+      x.check(st3?.bodies === 0, `stop removes the ghost (${st3?.bodies})`);
+      const lives = x.app.lives.take('c1');
+      x.check(lives.ghost_mode === 'ghost' && (lives.ghost_seconds ?? 0) >= 30 && lives.revivals === 0 && lives.deaths === 1, `analytics: ${JSON.stringify(lives)}`);
+      x.c.con('Master', 'SW.rezScan(true)');
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'ghost-heart', title: 'ghost mode: the host gives her a telltale heart; she comes back with the penalty, the brain resumes, her things stay on the ground',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      x.c.con('Master', 'SW.give("cutgrass", 4)');
+      await sleep(1500);
+      const { t, d, g } = await ghostDeath(x, s, 'Master');
+      x.check(g, 'ghost');
+      await sleep(3000);
+      const h = await x.c.ask('Master', 'heart', `SW.heart("${HOST}")`);
+      x.check(h?.ok, `the heart is accepted (${JSON.stringify(h)})`);
+      const rv = await s.waitMod('revived', 20_000, undefined, t);
+      x.check(rv?.by === 'heart', `revived event (by ${rv?.by}, hp ${rv?.hp}/${rv?.hpmax})`);
+      await sleep(3000);
+      const gi = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
+      x.check(gi?.ok && !gi.ghost && gi.hp > 0 && (gi.penalty ?? 0) > 0, `alive with the revive penalty (hp ${gi?.hp}, max ${gi?.maxhp}, penalty ${gi?.penalty})`);
+      const turn = await s.waitBrain('onAttacked', 5000, (c) => c.evt?.survivalKind === 'revived', t);
+      x.check(/ALIVE again: a telltale heart/.test(turn?.prompt ?? ''), `revival turn: ${turn?.prompt?.slice(0, 200)}`);
+      const gr = d ? await x.c.ask('Master', 'ground', `SW.groundAt(${d.x}, ${d.z}, 5)`) : null;
+      x.check((gr?.cutgrass ?? 0) === 4, `her things are still on the ground (${JSON.stringify(gr)})`);
+      x.c.con('Master', 'SW.give("log", 1)');
+      await sleep(800);
+      await waitUntil(() => s.self?.inv?.some((i: any) => i.prefab === 'log'), 5000);
+      const r = await s.adapter.executeAction('drop', { item: 'log' }, { signal: new AbortController().signal }).catch((e: unknown) => String(e));
+      x.check(!/you are a ghost/.test(String(r)), `commands work again: ${String(r).slice(0, 80)}`);
+      x.check(s.rt.lives.revivals === 1 && s.rt.lives.revivedBy === 'heart' && s.rt.lives.ghost === false, `lives ${JSON.stringify(s.rt.lives)}`);
+      await x.endSession();
+      const lives = x.app.lives.take('c1');
+      x.check(lives.revived_by === 'heart' && lives.revivals === 1, `analytics: ${JSON.stringify(lives)}`);
+      x.c.con('Master', 'SW.rezScan(true)');
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'ghost-touchstone', title: 'ghost mode: she floats to a touch stone she saw and haunts it; dead again, that stone is spent for her, also in a new body',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(true)');
+      const stone = await x.c.ask('Master', 'near', 'SW.near("resurrectionstone", 10)');
+      x.check(stone?.ok, 'a touch stone 10 away');
+      await sleep(4000);
+      const { t, g } = await ghostDeath(x, s, 'Master');
+      x.check(g?.rez?.[0]?.k === 'touchstone', `ghost event knows the stone (${JSON.stringify(g?.rez)})`);
+      const turn = await s.waitBrain('onDeath', 8000, (c) => c.evt?.detail?.outcome === 'ghost', t);
+      x.check(/floating to a touch stone/.test(turn?.prompt ?? ''), `death turn: ${turn?.prompt?.slice(0, 220)}`);
+      const rv = await s.waitMod('revived', 60_000, undefined, t);
+      x.check(rv?.by === 'touchstone', `revived by the touch stone (${rv?.by}, hp ${rv?.hp}/${rv?.hpmax})`);
+      await sleep(3000);
+      let st = await x.state('Master');
+      x.check(st?.bodies === 1 && st.body && !st.body.ghost, 'alive, one body');
+      // Dead again: the stone is spent for her (one use per player per stone).
+      await sleep(22_000);
+      const d2 = await ghostDeath(x, s, 'Master');
+      x.check(d2.g && !d2.g.rez?.some((o: any) => o.k === 'touchstone') && (d2.g.spent ?? 0) + (d2.g.charging ?? 0) >= 1, `second ghost: stone not offered (rez ${JSON.stringify(d2.g?.rez)}, spent ${d2.g?.spent}, charging ${d2.g?.charging})`);
+      const again = await s.waitMod('revived', 15_000, undefined, d2.t);
+      x.check(!again, 'no second revival from the same stone');
+      const r = await s.send({ kind: 'revive', source: 'touchstone', timeoutS: 10 }, 15_000).catch((e) => String(e));
+      x.check(/no touch stone you can use/.test(String(r)), `revive at the spent stone: ${String(r).slice(0, 120)}`);
+      await x.endSession();
+      const lives = x.app.lives.take('c1');
+      x.check(lives.revived_by === 'touchstone' && lives.revivals === 1 && lives.deaths === 2, `analytics: ${JSON.stringify(lives)}`);
+      // A new body (Play again) remembers the stone too.
+      const s2 = await x.summon({ dst: { death_mode: 'ghost' } });
+      await sleep(4000);
+      const d3 = await ghostDeath(x, s2, 'Master');
+      x.check(d3.g && !d3.g.rez?.some((o: any) => o.k === 'touchstone') && (d3.g.spent ?? 0) >= 1, `new body: still spent (spent ${d3.g?.spent}, rez ${JSON.stringify(d3.g?.rez)})`);
+      await x.endSession();
+      x.app.lives.take('c1');
+      x.c.con('Master', 'SW.rezScan(true)');
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'ghost-effigy', title: 'ghost mode: a Meat Effigy linked to her (ownerless attune) brings her back there',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      await sleep(1000);
+      const ef = await x.c.ask('Master', 'effigy', 'SW.effigy(25)');
+      x.check(ef?.ok && ef.attuned, `effigy linked to her (${JSON.stringify(ef)})`);
+      const gi0 = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
+      x.check(gi0?.effigies === 1, `one effigy holds her (${gi0?.effigies})`);
+      const { t, g } = await ghostDeath(x, s, 'Master');
+      x.check(g?.rez?.some((o: any) => o.k === 'effigy'), `ghost event knows the effigy (${JSON.stringify(g?.rez)})`);
+      const rv = await s.waitMod('revived', 60_000, undefined, t);
+      x.check(rv?.by === 'effigy', `revived by the effigy (${rv?.by}, hp ${rv?.hp}/${rv?.hpmax})`);
+      await sleep(4000);
+      const gi = await x.c.ask('Master', 'ghostinfo', 'SW.ghostinfo()');
+      x.check(gi?.ok && !gi.ghost && gi.effigies === 0, `alive, the effigy is used up (ghost ${gi?.ghost}, effigies ${gi?.effigies})`);
+      const turn = await s.waitBrain('onAttacked', 5000, (c) => c.evt?.survivalKind === 'revived', t);
+      x.check(/your Meat Effigy brought you back/.test(turn?.prompt ?? ''), 'revival turn names the effigy');
+      await x.endSession();
+      const lives = x.app.lives.take('c1');
+      x.check(lives.revived_by === 'effigy', `analytics: ${JSON.stringify(lives)}`);
+      x.c.con('Master', 'SW.rezScan(true)');
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'ghost-amulet', title: 'ghost mode: a Life Giving Amulet on the ground next to her ghost revives her',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      await sleep(1000);
+      const { t, g } = await ghostDeath(x, s, 'Master');
+      x.check(g, 'ghost');
+      x.c.con('Master', 'SW.near("amulet", 5)');
+      const rv = await s.waitMod('revived', 60_000, undefined, t);
+      x.check(rv?.by === 'amulet', `revived by the amulet (${rv?.by})`);
+      await x.endSession();
+      const lives = x.app.lives.take('c1');
+      x.check(lives.revived_by === 'amulet', `analytics: ${JSON.stringify(lives)}`);
+      x.c.con('Master', 'SW.rezScan(true)');
+      x.c.con('Master', 'SW.cleanup()');
+    },
+  },
+  {
+    id: 'ghost-host-ghost', title: 'ghost mode: she is a ghost and the host dies too; the brain hears both are ghosts; both come back',
+    async run(x) {
+      await x.host('Master', true);
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      await sleep(1500);
+      const { t, g } = await ghostDeath(x, s, 'Master');
+      x.check(g, 'she is a ghost');
+      await sleep(3000);
+      x.c.con('Master', `local p=SW.find("${HOST}"); p.components.health:SetInvincible(false); p.components.health:Kill()`);
+      const lg = await s.waitMod('leaderghost', 20_000, (e) => e.ghost === true, t);
+      x.check(lg, 'leaderghost (host died)');
+      const turn = await s.waitBrain('onAttacked', 5000, (c) => c.evt?.survivalKind === 'hostghost', t);
+      x.check(/you are both ghosts now/.test(turn?.prompt ?? ''), `both-ghosts turn: ${turn?.prompt?.slice(0, 160)}`);
+      await sleep(4000);
+      const st = await x.state('Master');
+      x.check(st?.body?.ghost && st.players.find((p: any) => p.userid === HOST)?.ghost, 'both ghosts in the world');
+      x.c.con('Master', `SW.reviveHost("${HOST}")`);
+      const back = await s.waitMod('leaderghost', 20_000, (e) => e.ghost === false, t);
+      x.check(back, 'host alive again');
+      await sleep(3000);
+      const h = await x.c.ask('Master', 'heart', `SW.heart("${HOST}")`);
+      const rv = await s.waitMod('revived', 20_000, undefined, t);
+      x.check(h?.ok && rv?.by === 'heart', `she is back too (${rv?.by})`);
+      x.c.con('Master', `local p=SW.find("${HOST}"); if p then p.components.health:SetInvincible(true) end`);
+      await x.endSession();
+      x.app.lives.take('c1');
+      x.c.con('Master', 'SW.rezScan(true)');
+    },
+  },
+  {
+    id: 'ghost-caves', title: 'ghost mode: the host takes the stairs while she is a ghost; she follows as a ghost and is revived in the caves',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      await sleep(1500);
+      const { t, g } = await ghostDeath(x, s, 'Master');
+      x.check(g, 'ghost');
+      await sleep(3000);
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(5000);
+      const t2 = Date.now();
+      x.c.con('Master', `SW.migrate("${HOST}","${CAVES_ID}")`);
+      const gone = await s.waitMod('despawned', 10_000, (e) => !!e.migrate, t2);
+      x.check(gone?.migrate?.ghost === true, `the ghost leaves with the host (migrate.ghost ${gone?.migrate?.ghost})`);
+      await sleep(4000);
+      x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+      const sp = await s.waitMod('spawned', 20_000, undefined, t2);
+      x.check(sp, `a body beside the host in the caves (spawned ghost ${sp?.ghost})`);
+      await sleep(4000);
+      x.c.con('Caves', 'SW.rezScan(false)');
+      const c = await x.state('Caves');
+      const m = await x.state('Master');
+      x.check(c?.bodies === 1 && c.body?.ghost === true && m?.bodies === 0, `still a ghost in the caves (caves ${c?.bodies}, ghost ${c?.body?.ghost}; surface ${m?.bodies})`);
+      const moved = await s.waitBrain('onAttacked', 5000, (b) => b.evt?.survivalKind === 'moved', t2);
+      x.check(/You are still a ghost/.test(moved?.prompt ?? ''), `moved turn: ${moved?.prompt?.slice(0, 200)}`);
+      x.check(s.rt.lives.deaths === 1 && s.brain.filter((b) => b.kind === 'onDeath' && b.at >= t).length === 1, 'no second death, one death turn');
+      const h = await x.c.ask('Caves', 'heart', `SW.heart("${HOST}")`);
+      const rv = await s.waitMod('revived', 20_000, undefined, t2);
+      x.check(h?.ok && rv?.by === 'heart', `revived in the caves (${rv?.by})`);
+      await x.endSession();
+      const lives = x.app.lives.take('c1');
+      x.check(lives.migrations === 1 && lives.revivals === 1, `analytics: ${JSON.stringify(lives)}`);
+      // Back to the surface for the next scenarios.
+      x.c.con('Caves', `SW.removePlayer("${HOST}")`);
+      await sleep(2000);
+      x.c.con('Master', 'SW.rezScan(true)');
+    },
+  },
+  {
+    id: 'ghost-save-reload', title: 'ghost mode: c_save + c_reset while she is a ghost; Play again gives one living body',
+    async run(x) {
+      await x.host('Master');
+      const s = await x.summon({ dst: { death_mode: 'ghost' } });
+      x.c.con('Master', 'SW.rezScan(false)');
+      await sleep(1500);
+      const { g } = await ghostDeath(x, s, 'Master');
+      x.check(g, 'ghost');
+      await sleep(2000);
+      x.c.con('Master', 'c_save()');
+      await sleep(5000);
+      x.c.con('Master', 'c_reset()');
+      const end = await s.waitEnded(45_000);
+      x.notes.push(`session after reload: ${end ? end.error : 'still live'}`);
+      await waitUntil(() => x.app.heartbeat()?.players !== undefined && x.c.alive.Master, 60_000);
+      await sleep(20_000);
+      x.session = null;
+      const st = await x.state('Master');
+      x.check(st && st.bodies === 0, `no leftover body or ghost after the reload (${st?.bodies})`);
+      await x.host('Master');
+      await x.summon({ dst: { death_mode: 'ghost' } });
+      await sleep(2000);
+      const st2 = await x.state('Master');
+      x.check(st2?.bodies === 1 && st2.body && !st2.body.ghost, `Play again: one living body (${st2?.bodies}, ghost ${st2?.body?.ghost})`);
+      await x.endSession();
+      x.app.lives.take('c1');
     },
   },
 ];

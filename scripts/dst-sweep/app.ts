@@ -150,7 +150,7 @@ export class App {
       },
     };
     s.rt = await createRuntime(config, hooks);
-    for (const kind of ['spawned', 'spawnfailed', 'despawned', 'death', 'attacked', 'survival', 'moderror', 'hostmigrating', 'bodymoved', 'bodydied', 'caughtup', 'leaderghost', 'actionfailed', 'result']) {
+    for (const kind of ['spawned', 'spawnfailed', 'despawned', 'death', 'attacked', 'survival', 'moderror', 'hostmigrating', 'bodymoved', 'bodydied', 'caughtup', 'leaderghost', 'actionfailed', 'result', 'ghost', 'revived', 'bodyrevived', 'ghoststuck']) {
       s.rt.link.events.on(kind, (ev: any) => s.modEvents.push({ kind, ev, at: Date.now() }));
     }
     this.sessions.set('c1', s);

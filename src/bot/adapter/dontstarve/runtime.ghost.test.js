@@ -144,6 +144,9 @@ describe('createRuntime ghost mode + fake mod', () => {
     const rt = await createRuntime(dstConfig({ ghost_event_wait_ms: 100, ghost_check_ms: 50, ghost_stuck_ms: 300 }), h)
     cleanup.push(() => rt.stop())
     const mod = await bringLive(h)
+    // The body is a ghost (perception), the `ghost` event just never comes.
+    mod.self.ghost = true
+    await waitFor(() => rt.link.state.self?.ghost === true)
     await mod.event('death', { x: 1, z: 2, cause: 'cold' })
     await waitFor(() => h.handlers.onDeath.mock.calls.length === 1)
     expect(h.handlers.onDeath.mock.calls[0][0].detail).toMatchObject({ outcome: 'ghost', rez: [] })
@@ -189,6 +192,29 @@ describe('createRuntime ghost mode + fake mod', () => {
     expect(rt.link.body.ghost).toBe(true)
     expect(rt.lives).toMatchObject({ deaths: 1, ghost: true })
     expect(h.onError).not.toHaveBeenCalled()
+  })
+
+  it('a world with ghosts off, or a death that never makes a ghost, takes the respawn path', async () => {
+    for (const how of ['flag', 'noghost']) {
+      const h = hooks()
+      const rt = await createRuntime(dstConfig({ ghost_event_wait_ms: 150 }), h)
+      cleanup.push(() => rt.stop())
+      const { port, token } = h.postPortMessage.mock.calls[0][0]
+      const mod = createFakeMod({ botPort: port, token, modVersion: '0.3.5', spawnExtra: how === 'flag' ? { ghosts: false } : { ghosts: true } })
+      cleanup.push(() => mod.stop())
+      await mod.start()
+      await waitFor(() => h.onConnected.mock.calls.length === 1)
+      await mod.event('death', { x: 1, z: 2, cause: 'spider' })
+      await waitFor(() => listens(h).length === 2, 5_000)
+      expect(listens(h)[1], how).toMatchObject({ respawn: true })
+      expect(mod.received.some((c) => c.kind === 'despawn'), how).toBe(true)
+      expect(h.handlers.onDeath, how).not.toHaveBeenCalled()
+      if (how === 'flag') {
+        expect(mod.received.some((c) => c.kind === 'deathmode')).toBe(false)
+        expect(lives(h).at(-1)).toMatchObject({ ghostMode: 'ghost_unsupported' })
+      }
+      await rt.stop()
+    }
   })
 
   it('an older helper keeps the respawn path and reports ghost_unsupported', async () => {
