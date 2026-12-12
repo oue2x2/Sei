@@ -1,0 +1,90 @@
+/* DstDeathModeControl — the death-mode pick on the DST game page (261212).
+ * Sits on a parchment sheet in either DST panel and uses their --dst-*
+ * custom properties. The choices have no border line (261103 button rule):
+ * they read as the sheet until one is picked, which is inked in. */
+
+.wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  color: var(--dst-paper-text);
+}
+
+.wrap[data-align='start'] {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.wrap[data-align='start'] .choices {
+  justify-content: flex-start;
+}
+
+/* The InfoTip popover reads as a block of text on either panel; on the
+ * dashboard card (right edge of the window) it grows leftward so it is not
+ * cut off. */
+.label [role='tooltip'] {
+  text-align: left;
+}
+
+.wrap[data-align='start'] .label [role='tooltip'] {
+  left: auto;
+  right: 0;
+}
+
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.choices {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+}
+
+.choice {
+  -webkit-appearance: none;
+  appearance: none;
+  font-family: var(--dst-label);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: var(--dst-paper-text);
+  background: transparent;
+  border: none;
+  padding: 5px 10px;
+  border-radius: 9px 5px 8px 6px / 6px 8px 5px 9px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.choice:hover:not(:disabled) {
+  background: rgba(70, 45, 20, 0.12);
+}
+
+.choice:focus-visible {
+  outline: 2px solid var(--dst-hunger);
+  outline-offset: 1px;
+}
+
+.choice[aria-pressed='true'] {
+  color: var(--dst-cream);
+  background: #2a2024;
+  cursor: default;
+}
+
+.choice:disabled {
+  cursor: default;
+}
+
+.note {
+  flex-basis: 100%;
+  font-size: 11px;
+  font-style: italic;
+  line-height: 1.4;
+  color: var(--dst-paper-muted);
+}

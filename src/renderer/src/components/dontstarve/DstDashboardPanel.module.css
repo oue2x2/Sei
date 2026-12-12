@@ -637,6 +637,13 @@
   min-width: 0;
 }
 
+/* The death-mode pick under the card's lines, set off by a faint rule. */
+.cardPart {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(70, 45, 20, 0.25);
+}
+
 .cardName {
   font-family: var(--dst-figure);
   font-size: 20px;

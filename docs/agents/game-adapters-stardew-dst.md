@@ -983,8 +983,10 @@ revives them (the give description mentions it only for helper >= 0.3.4,
 `GHOST_REVIVE_MIN_MOD`); anything else is refused with the reason. `catchups` rides
 `dst-lives` to bot_session_ended.
 
-**Ghost mode (261212, helper 0.3.5).** Settings > Games > Don't Starve
-Together, "When a companion dies": `UserConfig.dst_death_mode` `respawn`
+**Ghost mode (261212, helper 0.3.5).** On the DST game page (launch panel
+survivor sheet, and the dashboard's portrait card during a session, where it
+says it applies from the next Launch; `DstDeathModeControl`, state in
+useDstStore), "When a companion dies": `UserConfig.dst_death_mode` `respawn`
 (absent = this, the respawn above) or `ghost`. Main puts it on the join
 target (`deathMode`), `adapterConfigFrom` maps it to
 `dontstarve.death_mode`, and the runtime uses it only when the helper is

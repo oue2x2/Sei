@@ -21,6 +21,8 @@
  *   help link       "How do I set up launch?", once the setup is done
  *   survivor        "Marv wants to play as Wigfrid" with a change control
  *                   over the eligible roster, on its own sheet
+ *   death mode      "When a companion dies" (261212, DstDeathModeControl)
+ *                   on the same sheet, under a faint rule
  */
 import React, { useEffect } from 'react';
 import { DST_SURVIVORS, dstSurvivor } from '@shared/dstSurvivors';
@@ -34,6 +36,7 @@ import { GamePackCard } from '../games/GamePackCard';
 import { SetupStepper, useSetupWindow, type StepButtonProps, type StepSkin, type StepperSkin } from '../games/SetupStepper';
 import { useDstStore } from './useDstStore';
 import { useDstSetupSteps, DST_GAME_NAME as GAME_NAME } from './DstSteps';
+import { DstDeathModeControl } from './DstDeathModeControl';
 import styles from './DstLaunchPanel.module.css';
 
 /** Same renderer-relative art the picker tile uses (public/img). */
@@ -206,6 +209,9 @@ export function DstLaunchPanel({ characterId }: DstLaunchPanelProps): React.Reac
           ) : (
             <p className={styles.sub}>{pickBusy ? t('{name} is choosing a survivor...', { name }) : t('Survivor not chosen yet.')}</p>
           )}
+          <div className={styles.sheetPart}>
+            <DstDeathModeControl align="center" pending={connecting} />
+          </div>
         </section>
       </div>
     </div>

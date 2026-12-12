@@ -4,9 +4,14 @@
  * truth (src/main/games/dontstarve); this store caches what the launch panel,
  * the setup modal body and the settings section show, and forwards the
  * install / launch / pick actions over the dst:* channels.
+ *
+ * 261212: also the "When a companion dies" pick (UserConfig.dst_death_mode),
+ * shown on the game page (launch panel + dashboard). It lives in the user
+ * config, not a dst:* channel: main reads it when Launch starts a session.
  */
 import { create } from 'zustand';
 import type { DstInstallState, DstSurvivorPick } from '@shared/dstIpc';
+import type { UserConfig } from '@shared/characterSchema';
 import { sei } from '../../lib/ipcClient';
 
 interface DstApi {
@@ -17,7 +22,11 @@ interface DstApi {
   dstSurvivorGet(characterId: string): Promise<DstSurvivorPick>;
   dstSurvivorSet(characterId: string, prefab: string | null): Promise<DstSurvivorPick>;
   onDstInstallProgress(cb: (s: DstInstallState) => void): () => void;
+  getConfig(): Promise<UserConfig>;
+  saveConfig(c: UserConfig): Promise<unknown>;
 }
+
+export type DstDeathMode = 'respawn' | 'ghost';
 
 /** The preload members may not exist in an older build; one narrow cast. */
 function api(): Partial<DstApi> {
@@ -38,6 +47,11 @@ interface DstStoreState {
   openAppManagement: () => Promise<void>;
   loadSurvivor: (characterId: string) => Promise<DstSurvivorPick | null>;
   setSurvivor: (characterId: string, prefab: string | null) => Promise<void>;
+  /** null until loaded. Unset in the config = 'respawn' (the default). */
+  deathMode: DstDeathMode | null;
+  loadDeathMode: () => Promise<DstDeathMode | null>;
+  /** Optimistic; rolls back when the save fails. */
+  setDeathMode: (mode: DstDeathMode) => Promise<void>;
 }
 
 let offProgress: (() => void) | null = null;
@@ -79,6 +93,7 @@ export const useDstStore = create<DstStoreState>((set, get) => {
     launching: false,
     survivors: {},
     survivorBusy: {},
+    deathMode: null,
 
     refreshInstall: async () => {
       const fn = api().dstInstallState;
@@ -164,6 +179,32 @@ export const useDstStore = create<DstStoreState>((set, get) => {
       }
     },
 
+    loadDeathMode: async () => {
+      const fn = api().getConfig;
+      if (!fn) return null;
+      try {
+        const cfg = await fn();
+        const mode: DstDeathMode = cfg?.dst_death_mode === 'ghost' ? 'ghost' : 'respawn';
+        set({ deathMode: mode });
+        return mode;
+      } catch {
+        return null;
+      }
+    },
+
+    setDeathMode: async (mode) => {
+      const { getConfig, saveConfig } = api();
+      const prev = get().deathMode;
+      if (!getConfig || !saveConfig || mode === prev) return;
+      set({ deathMode: mode });
+      try {
+        // Read-merge-write the whole config, as every other renderer writer does.
+        const cfg = await getConfig();
+        await saveConfig({ ...cfg, dst_death_mode: mode });
+      } catch {
+        if (get().deathMode === mode) set({ deathMode: prev });
+      }
+    },
   };
 });
 

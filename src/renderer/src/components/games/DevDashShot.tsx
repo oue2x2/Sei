@@ -10,6 +10,8 @@
  *     http://localhost:5173/?dashshot=stardew
  *     http://localhost:5173/?dashshot=mclaunch     the Minecraft launch panel (add &ready=1 for the set-up state)
  *     http://localhost:5173/?dashshot=dstlaunch    the Don't Starve Together launch panel
+ *         (any DST shot: &theme=light|dark, &deathmode=ghost for a stored ghost pick;
+ *         chatlaunch: &connecting=1 for the waiting-for-world state)
  *     http://localhost:5173/?dashshot=stardewlaunch  the Stardew Valley launch panel
  *     http://localhost:5173/?dashshot=creditwall&part=modal|credits|draw|banner  the credit wall surfaces (DevCreditWallShot)
  *     http://localhost:5173/?dashshot=personamod&part=save|block&reason=...  the persona moderation popup (DevPersonaModShot, 261207)
@@ -86,6 +88,7 @@ import { CharactersScreen } from '../../screens/CharactersScreen';
 import { IconRail } from '../IconRail';
 import { GamesPickerModal } from '../GamesPickerModal';
 import { isUiLanguage } from '@shared/uiLanguage';
+import { applyTheme } from '../../lib/theme';
 
 const DST_ID = 'dashshot-dst';
 const SDV_ID = 'dashshot-sdv';
@@ -199,6 +202,13 @@ function seed(): void {
   const params = new URLSearchParams(window.location.search);
   const shotLang = params.get('lang');
   if (isUiLanguage(shotLang)) useLangStore.getState().setLang(shotLang);
+  // &theme=light|dark (261212): the app chrome around the game panels.
+  const theme = params.get('theme');
+  if (theme === 'light' || theme === 'dark') applyTheme(theme === 'light' ? 'ice' : 'midnight');
+  // &deathmode=ghost (261212): a stored "Stay a ghost until revived" pick.
+  if (params.get('deathmode') === 'ghost') {
+    Object.assign(window.sei as unknown as Record<string, unknown>, { getConfig: async () => ({ dst_death_mode: 'ghost' }) });
+  }
   const which = params.get('dashshot') ?? '';
   // ?dashshot=chatlaunch (260929): a launch panel opened from the games
   // picker, hosted by the real ChatScreen at the real game/chat split.
@@ -206,6 +216,12 @@ function seed(): void {
     const g = params.get('game');
     const game = g === 'dontstarve' || g === 'stardew' ? g : 'minecraft';
     useMcDashboardStore.getState().setLaunch(DST_ID, game);
+    // &connecting=1 (261212): Launch pressed, waiting for the world.
+    if (params.has('connecting')) {
+      useDataStore.setState((s) => ({
+        summons: { ...s.summons, [DST_ID]: { kind: 'connecting', characterId: DST_ID, stage: 'waiting_world' } },
+      }));
+    }
     if (params.has('fs')) useUiStore.getState().setGameFullscreen(true);
   }
   // ?dashshot=chatchess: a game the player resigned, so the result card shows.

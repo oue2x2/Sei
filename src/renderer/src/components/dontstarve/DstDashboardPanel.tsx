@@ -15,7 +15,9 @@
  *   - the INVENTORY BAR: dark slots in rows of fifteen (a backpack adds a
  *     row), the equipped hand item in its own slot at the end;
  *   - the status strip and the controls window in parchment, driven by the
- *     shared useGameControls hook (same store actions as Minecraft's).
+ *     shared useGameControls hook (same store actions as Minecraft's);
+ *   - the portrait card, which also carries the "When a companion dies"
+ *     pick (261212; applies from the next Launch).
  *
  * Telemetry: gamedash:snapshot -> useMcDashboardStore.gameSnapshots,
  * sampled at 1 Hz while this panel is mounted (gameDashboardSetWatching).
@@ -34,6 +36,7 @@ import { DashPortrait } from '../games/DashPortrait';
 import { useUiStore } from '../../lib/stores/useUiStore';
 import { clockSegments, dstItemLabel, meterPct, normalizePhase, normalizeSeason, slotCount, tempBand } from './dstDashboard';
 import type { DstPhase, DstSeason } from './dstDashboard';
+import { DstDeathModeControl } from './DstDeathModeControl';
 import styles from './DstDashboardPanel.module.css';
 
 export interface DstDashboardPanelProps {
@@ -296,6 +299,11 @@ export function DstDashboardPanel({ characterId }: DstDashboardPanelProps): Reac
               <span className={styles.cardSub}>{t('as {survivor}', { survivor: dstSurvivor(snapshot.prefab).name })}</span>
               <span className={styles.cardLine}>{snapshot.held ? t('Holding {item}', { item: dstItemLabel(snapshot.held) }) : t('Empty hands')}</span>
               <span className={styles.cardLine}>{t('at {x}, {z}', { x: Math.round(snapshot.x), z: Math.round(snapshot.z) })}</span>
+              {/* 261212: the death-mode pick. Read when Launch starts a
+                  session, so here it says it applies from the next Launch. */}
+              <div className={styles.cardPart}>
+                <DstDeathModeControl align="start" pending />
+              </div>
             </div>
           </section>
 

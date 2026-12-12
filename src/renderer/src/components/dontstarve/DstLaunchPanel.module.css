@@ -412,6 +412,13 @@
   color: var(--dst-paper-text);
 }
 
+/* A second part of the survivor sheet (the death-mode pick), set off by a
+ * faint ink rule. */
+.sheetPart {
+  padding-top: 8px;
+  border-top: 1px solid rgba(70, 45, 20, 0.25);
+}
+
 .survivorReason {
   margin: 0;
   font-size: 12.5px;

@@ -103,9 +103,12 @@ export const ZH_DONTSTARVE: Record<string, string> = {
   'Enable': '启用',
   'Add': '添加',
   'Game folder': '游戏文件夹',
+
+  // ── death mode (components/dontstarve/DstDeathModeControl.tsx) ──
   "When a companion dies": "同伴死亡时",
   "About ghosts": "关于鬼魂",
-  "As a ghost they stay in your world until you bring them back like a player: a telltale heart, a touch stone, a Meat Effigy or a Life Giving Amulet. Takes effect the next time you press Play.": "变成鬼魂后，他们会留在你的世界里，直到你像复活玩家一样把他们救回来：告密的心、试金石、肉块雕像或重生护符。下次点击开始时生效。",
+  "As a ghost they stay in your world until you bring them back like a player: a telltale heart, a touch stone, a Meat Effigy or a Life Giving Amulet.": "变成鬼魂后，他们会留在你的世界里，直到你像复活玩家一样把他们救回来：告密的心、试金石、肉块雕像或重生护符。",
+  "Applies the next time you press Launch.": "下次点击启动时生效。",
   "Come back on their own": "自己回来",
   "Stay a ghost until revived": "保持鬼魂直到复活",
 

@@ -127,3 +127,52 @@ describe('useDstStore', () => {
     expect(useDstStore.getState().install).toEqual(INSTALLED);
   });
 });
+
+/**
+ * 261212: the "When a companion dies" pick (UserConfig.dst_death_mode) on the
+ * game page. Invariants: unset reads as 'respawn'; a pick merges into the
+ * whole config (other keys kept); a failed save rolls the pick back; picking
+ * the current mode writes nothing.
+ */
+describe('useDstStore death mode', () => {
+  function withConfig(cfg: Record<string, unknown>, saveFails = false) {
+    let stored = { ...cfg };
+    const extra = {
+      getConfig: vi.fn(async () => ({ ...stored })),
+      saveConfig: vi.fn(async (c: Record<string, unknown>) => {
+        if (saveFails) throw new Error('disk full');
+        stored = c;
+      }),
+    };
+    return { bridge: { ...bridge, ...extra } as Bridge, extra, stored: () => stored };
+  }
+
+  it('reads an unset mode as respawn and a stored ghost as ghost', async () => {
+    let w = withConfig({ preferred_name: 'ouen' });
+    let { useDstStore } = await loadStore(w.bridge);
+    expect(await useDstStore.getState().loadDeathMode()).toBe('respawn');
+    w = withConfig({ dst_death_mode: 'ghost' });
+    ({ useDstStore } = await loadStore(w.bridge));
+    await useDstStore.getState().loadDeathMode();
+    expect(useDstStore.getState().deathMode).toBe('ghost');
+  });
+
+  it('writes a new pick through, keeping the rest of the config', async () => {
+    const w = withConfig({ preferred_name: 'ouen' });
+    const { useDstStore } = await loadStore(w.bridge);
+    await useDstStore.getState().loadDeathMode();
+    await useDstStore.getState().setDeathMode('respawn');
+    expect(w.extra.saveConfig).not.toHaveBeenCalled();
+    await useDstStore.getState().setDeathMode('ghost');
+    expect(useDstStore.getState().deathMode).toBe('ghost');
+    expect(w.stored()).toEqual({ preferred_name: 'ouen', dst_death_mode: 'ghost' });
+  });
+
+  it('rolls the pick back when the save fails', async () => {
+    const w = withConfig({}, true);
+    const { useDstStore } = await loadStore(w.bridge);
+    await useDstStore.getState().loadDeathMode();
+    await useDstStore.getState().setDeathMode('ghost');
+    expect(useDstStore.getState().deathMode).toBe('respawn');
+  });
+});
