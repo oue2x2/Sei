@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3'
 import { sessionActionStats } from '../../../brain/actionStats.js'
 import { climbOut, escapeUp, pitInfo, MIN_PIT_DEPTH } from './climbOut.js'
 import { goTo, protectBuiltBlocks, avoidPortals } from './pathfind.js'
+import { passDoors } from './doors.js'
 import { PORTAL_BLOCKS, portalAt, classifyLoss, nextStep, DEATH_RECENT_MS, PORTAL_WALK_MS, PORTAL_WAIT_MS, LAST_SEEN_WALK_MS } from './ownerTrail.js'
 const { pathfinder, Movements, goals } = pkg
 
@@ -20,6 +21,8 @@ export function followMovements(bot) {
   protectBuiltBlocks(bot, m)
   // 261212: trailing past a portal must not carry her through it.
   avoidPortals(bot, m)
+  // 261212: and it goes through doors and gates after the player (doors.js).
+  passDoors(bot, m)
   return m
 }
 

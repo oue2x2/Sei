@@ -1,6 +1,7 @@
 import pkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 const { Movements, goals } = pkg
+import { passDoors } from './doors.js'
 
 /** @typedef {'reached' | 'cant_reach' | 'timeout' | 'no_bot' | 'aborted'} PathfindResult */
 
@@ -92,6 +93,8 @@ export function companionMovements(bot, opts = {}) {
   m.maxDropDown = 4
   protectBuiltBlocks(bot, m)
   if (!opts.portals) avoidPortals(bot, m)
+  // 261212: doors and gates are walked through, not walls (doors.js).
+  passDoors(bot, m)
   if (opts.canDig === false) m.canDig = false
   // (mineflayer-pathfinder spells the field `scafoldingBlocks`.)
   const items = bot?.registry?.itemsByName
