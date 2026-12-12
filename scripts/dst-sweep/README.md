@@ -101,6 +101,8 @@ next one restarts the cluster from its last save.
 | `night-mid-task`, `hounds-mid-task` | night or two hounds land in the middle of a gather |
 | `giants`, `mobs`, `mobs-2`, `mobs-3` | 16 giants and ~70 mobs set on her a few at a time (she cannot die): no Lua error, she still takes orders |
 | `world-events` | lightning, meteor, sinkhole, fire, freeze, knock-out, goo, full moon, earthquake, teleport staff, zero sanity and hunger |
+| `sleep-dismiss` | dismissed, or taken down the stairs by the host, while asleep in a tent: the tent is free again, the new body is awake |
+| `give-worn` | give the axe in her hand, a torch, the backpack she wears; a spare in the bag goes before the worn one |
 | `despawn-throws` | a handler on her removal throws (a boss that left mid-fight): the body is still removed and the next summon works |
 | `survivors-kit` | every survivor: what she spawns with against the game's starting kit, Wormwood and logs, Wigfrid and Wurt diets |
 | `host-quits` | the host saves and quits with her out: what she carried is saved on the ground; Play again gives one body |

@@ -5,6 +5,7 @@
 // alone. See README.md for the list.
 import type { Session } from './app';
 import { waitUntil } from './app';
+import { CAVES_ID } from './cluster';
 import type { Cluster, Shard } from './cluster';
 
 export interface DeepCtx {
@@ -610,6 +611,91 @@ export const DEEP_SCENARIOS: DeepScenario[] = [
     },
   },
   {
+    id: 'sleep-dismiss', title: 'dismissed, or taken down the stairs, while asleep: the tent is free again',
+    async run(x) {
+      const bedState = (guid: number, shard: 'Master' | 'Caves' = 'Master') => q(x, `local t=Ents[${guid}]; if t == nil then return {gone=true} end; local sb=t.components.sleepingbag; return {has=t:HasTag([[hassleeper]]), sleeper=sb ~= nil and sb.sleeper ~= nil, uses=t.components.finiteuses ~= nil and t.components.finiteuses:GetUses() or nil}`, shard);
+      // 1. Dismissed in bed.
+      let s = await stage(x);
+      let tent = await put(x, 'tent', 3, 0);
+      phase(x, 'night');
+      await sleep(1500);
+      let r = await tool(s, 'sleep', {}, 20_000);
+      await sleep(2000);
+      let b = await bedState(tent?.guid);
+      x.check(/asleep in the tent/.test(r) && b?.has === true, `asleep, tent taken: "${r}" (${JSON.stringify(b)})`);
+      await x.endSession();
+      await sleep(1500);
+      b = await bedState(tent?.guid);
+      x.check(b?.has === false && b?.sleeper === false, `after the dismiss the tent is free (${JSON.stringify(b)})`);
+      // Fire on the tent wakes its sleeper: with a stale one this threw.
+      x.c.con('Master', `local t=Ents[${tent?.guid}]; if t ~= nil and t.components.burnable ~= nil then t.components.burnable:Ignite() end`);
+      await sleep(1500);
+      x.c.con('Master', 'SW.clear(28)');
+      phase(x, 'day');
+      // 2. The host takes the stairs while she sleeps beside them.
+      s = await x.summon();
+      x.c.con('Master', `SW.toPortal("${HOST}","${CAVES_ID}")`);
+      await sleep(800);
+      r = await tool(s, 'come', {}, 30_000);
+      tent = await put(x, 'tent', 3, 0);
+      phase(x, 'night');
+      await sleep(1500);
+      r = await tool(s, 'sleep', {}, 20_000);
+      await sleep(2000);
+      b = await bedState(tent?.guid);
+      x.check(/asleep in the tent/.test(r) && b?.has === true, `asleep by the stairs: "${r}" (${JSON.stringify(b)})`);
+      const t = Date.now();
+      x.c.con('Master', `SW.migrate("${HOST}","${CAVES_ID}")`);
+      const gone = await s.waitMod('despawned', 10_000, (e: any) => !!e.migrate, t);
+      await sleep(1500);
+      b = await bedState(tent?.guid);
+      x.check(gone && b?.has === false && b?.sleeper === false, `she left with the host and the tent is free (despawned ${!!gone}, ${JSON.stringify(b)})`);
+      await sleep(6000);
+      x.c.con('Caves', `SW.arrive("${HOST}","Steve","1")`);
+      const sp = await s.waitMod('spawned', 15_000, undefined, t);
+      const c = await x.state('Caves');
+      x.check(sp && c?.bodies === 1 && !/tent|bedroll/.test(String(c?.body?.sg)), `a new body in the caves, awake (${c?.bodies}, state ${c?.body?.sg})`);
+      // Back up, so the next scenario finds the host on the surface.
+      const t2 = Date.now();
+      x.c.con('Caves', `SW.migrate("${HOST}","1")`);
+      await s.waitMod('despawned', 10_000, (e: any) => !!e.migrate, t2);
+      await sleep(5000);
+      x.c.con('Master', `SW.arrive("${HOST}","Steve","${CAVES_ID}")`);
+      const sp2 = await s.waitMod('spawned', 15_000, undefined, t2);
+      x.check(sp2, 'back on the surface');
+      phase(x, 'day');
+      await finish(x);
+    },
+  },
+  {
+    id: 'give-worn', title: 'give what she only wears: the axe in her hand, a lit torch, the backpack on her back',
+    async run(x) {
+      const s = await stage(x);
+      const hostHas = async (p: string) => (await q(x, `local p=SW.find("${HOST}"); local n=select(2, p.components.inventory:Has("${p}", 1)); for _,it in pairs(p.components.inventory.equipslots) do if it.prefab == "${p}" then n=n+1 end end; return {n=n}`))?.n ?? 0;
+      for (const p of ['axe', 'torch', 'backpack']) {
+        const before = await hostHas(p);
+        x.c.con('Master', `local b=SW.body(); local it=SpawnPrefab("${p}"); b.components.inventory:Equip(it)`);
+        await settle();
+        const r = await tool(s, 'give', { item: p });
+        await sleep(500);
+        const after = await hostHas(p);
+        x.check(/^gave 1/.test(r) && after === before + 1, `gives the ${p} she wears: "${r}" (host ${before} -> ${after})`);
+      }
+      // The host wears a backpack now: a second one cannot be worn or bagged.
+      x.c.con('Master', 'SW.body().components.inventory:Equip(SpawnPrefab("backpack"))');
+      await settle();
+      const r2 = await tool(s, 'give', { item: 'backpack' });
+      x.check(/on the ground at their feet/.test(r2) && !/inventory is full/.test(r2), `a second backpack is laid down, and the result says so: "${r2}"`);
+      // One in the hand and one in the bag: the loose one goes, the worn one stays.
+      x.c.con('Master', 'local b=SW.body(); b.components.inventory:Equip(SpawnPrefab("spear")); b.components.inventory:GiveItem(SpawnPrefab("spear"))');
+      await settle();
+      const r = await tool(s, 'give', { item: 'spear' });
+      const hand = await q(x, 'local h=SW.body().components.inventory:GetEquippedItem(EQUIPSLOTS.HANDS); return {p=h and h.prefab or nil}');
+      x.check(/^gave 1/.test(r) && hand?.p === 'spear', `with a spare in the bag she keeps the one in her hand: "${r}" (holding ${hand?.p})`);
+      await finish(x);
+    },
+  },
+  {
     id: 'despawn-throws', title: 'something listening for her removal throws: she is still removed, and the next summon works',
     async run(x) {
       await stage(x);
@@ -620,9 +706,11 @@ export const DEEP_SCENARIOS: DeepScenario[] = [
       await x.endSession();
       await sleep(1500);
       const st = await x.state('Master');
-      // A removal stopped half way also leaves no body in the entity list; that
-      // case shows as the helper's "Remove() failed" error line and a dead summon.
-      x.check(st?.bodies === 0, `no body left in the world (${st?.bodies})`);
+      // A removal stopped half way leaves no body in the entity list but can
+      // leave one in the player list; ask with the error captured.
+      const left = await q(x, 'local ok,r=pcall(function() local n=0; for _,p in ipairs(AllPlayers) do if p:HasTag([[sei_companion]]) then n=n+1 end end; return n end); return {ok=ok, n=ok and r or nil, err=(not ok) and tostring(r) or nil, players=#AllPlayers}', 'Master', 8000);
+      x.notes.push(`player-list probe: ${JSON.stringify(left)}`);
+      x.check(st?.bodies === 0 && left?.n === 0, `no body left behind (${st?.bodies} in the world, ${left?.n} in the player list)`);
       const s = await x.summon();
       const at = (await x.state('Master'))?.body;
       const r = await tool(s, 'goTo', { x: at.x + 3, z: at.z }, 20_000);
