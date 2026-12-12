@@ -18,20 +18,35 @@ const bot = (inv, { table = false } = {}) => ({
 describe('noHarvestToolText', () => {
   it('no pickaxe at all: names the wooden pickaxe and what she has toward it', () => {
     const t = noHarvestToolText(bot([['oak_planks', 8], ['stick', 2], ['oak_log', 1]]), stone)
-    expect(t).toMatch(/^stone drops nothing unless mined with a wooden_pickaxe or better, and you have no pickaxe\./)
-    expect(t).toContain('you have 8 planks, 2 sticks, 1 logs and no crafting table')
+    expect(t).toMatch(/^stone needs a wooden_pickaxe or better to drop anything, and you have no pickaxe\. You can craft one/)
+    expect(t).toContain('(you have 8 planks, 2 sticks, 1 logs, no table)')
   })
   it('a crafting table nearby is mentioned', () => {
-    expect(noHarvestToolText(bot([], { table: true }), stone)).toContain('a crafting table in reach')
+    expect(noHarvestToolText(bot([], { table: true }), stone)).toContain('a table in reach')
   })
   it('a pickaxe of too low a tier: says hers cannot', () => {
     const t = noHarvestToolText(bot([['wooden_pickaxe', 1, 1]]), ironOre)
-    expect(t).toContain('with a stone_pickaxe or better, and your wooden_pickaxe cannot')
-    expect(t).toContain('A stone_pickaxe takes 3 cobblestone')
+    expect(t).toContain('needs a stone_pickaxe or better to drop anything, and your wooden_pickaxe cannot')
+    expect(t).toContain('You can craft one: 3 cobblestone + 2 sticks')
   })
   it('null when she can harvest it, or by hand', () => {
     expect(noHarvestToolText(bot([['wooden_pickaxe', 1, 1]]), stone)).toBeNull()
     expect(noHarvestToolText(bot([]), dirt)).toBeNull()
+  })
+  it('a modded server item (unknown to the registry) lets the dig decide', () => {
+    expect(noHarvestToolText(bot([['unknown', 1, 900]]), stone)).toBeNull()
+    const b = bot([['mythril_pickaxe', 1, 901]])
+    b.registry.itemsByName = { wooden_pickaxe: {}, stone_pickaxe: {}, oak_planks: {} }
+    expect(noHarvestToolText(b, stone)).toBeNull()
+    // A vanilla bag on the same server still gets the answer.
+    const v = bot([['oak_planks', 3, 5]])
+    v.registry.itemsByName = { wooden_pickaxe: {}, stone_pickaxe: {}, oak_planks: {} }
+    expect(noHarvestToolText(v, stone)).toMatch(/^stone needs a wooden_pickaxe/)
+  })
+  it('a modded tool in the hand counts too', () => {
+    const b = bot([])
+    b.heldItem = { name: 'unknown', type: 900 }
+    expect(noHarvestToolText(b, stone)).toBeNull()
   })
   it('cheapest tool skips gold', () => {
     expect(cheapestHarvestTool(bot([]), stone)).toBe('wooden_pickaxe')

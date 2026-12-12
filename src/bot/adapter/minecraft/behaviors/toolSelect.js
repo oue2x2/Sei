@@ -185,6 +185,7 @@ export function noHarvestToolText(bot, block) {
   if (!need) return null
   let items = []
   try { items = bot.inventory?.items?.() ?? [] } catch { items = [] }
+  if (mayBeModdedTool(bot, items, need)) return null
   const count = (re) => items.filter((it) => re.test(it?.name ?? '')).reduce((n, it) => n + (it.count ?? 0), 0)
   const kind = need.replace(/^[a-z]+_/, '') // pickaxe, shovel, ...
   const own = items.filter((it) => (it?.name ?? '').endsWith(`_${kind}`)).map((it) => it.name)
@@ -199,9 +200,11 @@ export function noHarvestToolText(bot, block) {
       const id = bot.registry?.blocksByName?.crafting_table?.id
       table = count(/^crafting_table$/) > 0 || (id != null && !!bot.findBlock?.({ matching: id, maxDistance: 16 }))
     } catch { table = false }
-    craft = ` A wooden_pickaxe takes 3 planks and 2 sticks at a crafting table; you have ${planks} planks, ${sticks} sticks, ${logs} logs and ${table ? 'a crafting table in reach' : 'no crafting table'}.`
+    craft = ` You can craft one: 3 planks + 2 sticks at a crafting table (you have ${planks} planks, ${sticks} sticks, ${logs} logs, ${table ? 'a table in reach' : 'no table'}).`
   } else if (need === 'stone_pickaxe') {
-    craft = ` A stone_pickaxe takes 3 cobblestone and 2 sticks at a crafting table; you have ${count(/^(cobblestone|cobbled_deepslate|blackstone)$/)} cobblestone and ${count(/^stick$/)} sticks.`
+    craft = ` You can craft one: 3 cobblestone + 2 sticks at a crafting table (you have ${count(/^(cobblestone|cobbled_deepslate|blackstone)$/)} cobblestone, ${count(/^stick$/)} sticks).`
+  } else {
+    craft = ' Craft or find one first.'
   }
   let chest = ''
   try {
@@ -214,7 +217,29 @@ export function noHarvestToolText(bot, block) {
       }
     }
   } catch { chest = '' }
-  return `${block.name} drops nothing unless mined with a ${need} or better, and ${ownText}.${chest}${craft}`
+  return `${block.name} needs a ${need} or better to drop anything, and ${ownText}.${chest}${craft}`
+}
+
+/**
+ * True when she may be carrying a tool the vanilla tables do not know: a
+ * modded server (Fabric/Forge) sends item ids past the vanilla registry,
+ * which mineflayer names 'unknown', or a name that is not a vanilla item but
+ * reads as the needed kind ("copper_pickaxe" from a mod on an older version).
+ * The refusal then stands aside and the dig decides, as before 261212.
+ * Not a blanket "modded server" switch: many Fabric worlds only carry client
+ * mods (skins, performance), and there the refusal is still right.
+ */
+export function mayBeModdedTool(bot, items, need) {
+  const kind = String(need ?? '').replace(/^[a-z]+_/, '')
+  const known = bot?.registry?.itemsByName
+  const carried = [...(items ?? [])]
+  try { if (bot?.heldItem) carried.push(bot.heldItem) } catch {}
+  for (const it of carried) {
+    const name = it?.name
+    if (!name || name === 'unknown') return true
+    if (kind && name.includes(kind) && known && !known[name]) return true
+  }
+  return false
 }
 
 /**
