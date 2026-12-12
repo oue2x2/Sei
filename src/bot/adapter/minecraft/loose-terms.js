@@ -23,21 +23,47 @@
 //   (e.g. `find('stone')` returns variants; `find('granite')` returns only
 //   granite via the unknown-key fallthrough).
 
-const WOODS = ['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry']
+const WOODS = ['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry', 'pale_oak']
 const ORE_BASES = ['coal', 'iron', 'gold', 'diamond', 'copper', 'redstone', 'lapis', 'emerald']
 
+const LOGS = [...WOODS.map(w => `${w}_log`), 'crimson_stem', 'warped_stem']
+const oreOf = (o) => [`${o}_ore`, `deepslate_${o}_ore`, ...(o === 'gold' ? ['nether_gold_ore'] : [])]
+
+const FLOWERS = ['dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip', 'orange_tulip', 'white_tulip',
+  'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley', 'sunflower', 'lilac', 'rose_bush', 'peony']
+const COLORS = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan',
+  'purple', 'blue', 'brown', 'green', 'red', 'black']
+
 const TABLE = {
-  wood:   WOODS.map(w => `${w}_log`),
-  log:    WOODS.map(w => `${w}_log`),
+  wood:   LOGS,
+  log:    LOGS,
+  // 261212 (deep sweep): the words a player (and so the model) uses. find
+  // and gather answered "no known IDs for coal" / "no coal in loaded chunks"
+  // standing next to coal ore, for 24 of 27 everyday words tried.
+  tree:   LOGS,
   planks: WOODS.map(w => `${w}_planks`),
   leaves: WOODS.map(w => `${w}_leaves`),
-  ore: [
-    ...ORE_BASES.map(o => `${o}_ore`),
-    ...ORE_BASES.map(o => `deepslate_${o}_ore`),
-  ],
+  ore: ORE_BASES.flatMap(oreOf),
   stone: ['stone', 'cobblestone', 'andesite', 'diorite', 'granite', 'deepslate', 'tuff'],
   dirt:  ['dirt', 'coarse_dirt', 'grass_block', 'podzol', 'rooted_dirt', 'mycelium'],
   sand:  ['sand', 'red_sand'],
+  // What a thing is mined from: the item name finds its source block.
+  ...Object.fromEntries(ORE_BASES.map(o => [o, oreOf(o)])),
+  ...Object.fromEntries(ORE_BASES.map(o => [`${o}_ore`, oreOf(o)])),
+  raw_iron: oreOf('iron'),
+  raw_gold: oreOf('gold'),
+  raw_copper: oreOf('copper'),
+  lapis_lazuli: oreOf('lapis'),
+  quartz: ['nether_quartz_ore'],
+  flint: ['gravel'],
+  cobble: ['cobblestone', 'stone'],
+  grass: ['grass_block'],
+  table: ['crafting_table'],
+  workbench: ['crafting_table'],
+  bed: COLORS.map(c => `${c}_bed`),
+  flower: FLOWERS,
+  // One wood by its bare name or "<wood> wood" / "<wood> tree".
+  ...Object.fromEntries(WOODS.flatMap(w => [[w, [`${w}_log`]], [`${w}_wood`, [`${w}_log`]], [`${w}_tree`, [`${w}_log`]]])),
 }
 
 /**
@@ -54,9 +80,18 @@ const TABLE = {
  *                       to mutate by the caller.
  */
 export function resolveTerm(name) {
-  const lower = String(name ?? '').toLowerCase().trim()
+  // "Oak Logs" / "oak-log" / " coal ore " -> oak_logs / oak_log / coal_ore.
+  const lower = String(name ?? '').toLowerCase().trim().replace(/^minecraft:/, '').replace(/[\s-]+/g, '_')
   if (!lower) return []
   if (TABLE[lower]) return [...TABLE[lower]]
+  // A plural of a known word or of an exact ID ("diamonds", "oak_logs",
+  // "trees"). Words that end in s on their own ("planks", "leaves",
+  // "grass", "glass") are table keys or exact IDs and never get here cut.
+  if (lower.length > 3 && lower.endsWith('s') && !lower.endsWith('ss')) {
+    const one = lower.replace(/ies$/, 'y').replace(/s$/, '')
+    if (TABLE[one]) return [...TABLE[one]]
+    return [lower, one]
+  }
   return [lower]
 }
 
