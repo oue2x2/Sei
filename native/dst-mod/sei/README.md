@@ -199,10 +199,16 @@ headless sweep (`deep.ts`):
   while she sleeps; a command, a fight or the player walking 20 away gets
   her up. A refused sleep says the game's reason, and Wickerbottom is told
   she never sleeps.
+  With no tent near, SLEEPIN takes a straw roll or fur roll she carries as
+  `invobject`.
 - **Honest results.** A hunted animal that leaves alive is "got away", a
   chest that refuses an item says so, a recipe is found by the name the game
   shows, and a tool lying at her feet is picked up before "cannot chop
   without an axe".
+- **Removal.** `Companion.Despawn` runs every `onremove` handler guarded
+  before `inst:Remove()`. One handler that throws (a giant that left the
+  world with her as its target) used to stop the removal half way and the
+  shard stopped answering summons.
 
 ### Headless sweep
 
