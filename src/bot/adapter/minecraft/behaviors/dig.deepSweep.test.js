@@ -53,6 +53,15 @@ describe('a break the server refuses', () => {
     expect(await putBackByServer(bot, new Vec3(1, 64, 0), 'gravel', Date.now(), null)).toBe(false)
   })
 
+  it('gravel two high is dug, not protected: the top one has already fallen in when it looks', async () => {
+    const { bot, map } = world({ '1,64,0': 'gravel', '1,65,0': 'gravel' })
+    // The server drops the upper gravel into the hole right after the break.
+    bot.onDug = () => setTimeout(() => { map.set('1,64,0', 'gravel'); map.delete('1,65,0') }, 20)
+    const r = await digAction({ x: 1, y: 64, z: 0 }, bot, {})
+    expect(r).toMatch(/^dug gravel/)
+    expect(r).not.toMatch(/protected/)
+  })
+
   it('a cuboid stops after two refused breaks and does not count them', async () => {
     const { bot, map } = world({ '1,64,0': 'stone', '1,65,0': 'stone', '1,66,0': 'stone' })
     bot.onDug = (b) => setTimeout(() => map.set(`${b.position.x},${b.position.y},${b.position.z}`, 'stone'), 30)

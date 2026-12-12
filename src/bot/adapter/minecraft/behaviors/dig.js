@@ -179,9 +179,13 @@ export const PUT_BACK_WAIT_MS = 350
 const FALLS = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel)$|concrete_powder$/
 
 /** True when the block that was just broken is standing there again. */
-export async function putBackByServer(bot, pos, blockName, brokeAt, signal, { waitMs = PUT_BACK_WAIT_MS } = {}) {
+export async function putBackByServer(bot, pos, blockName, brokeAt, signal, { waitMs = PUT_BACK_WAIT_MS, sameAbove = false } = {}) {
   // brokeAt null: the block was never seen gone, so there is nothing to compare.
   if (brokeAt == null) return false
+  // sameAbove is read BEFORE the break (see sameFallingAbove). By the time
+  // this runs the one above has already dropped into the hole, so a stack
+  // two high shows air above and the same block back in place.
+  if (sameAbove) return false
   const at = (p) => { try { return bot.blockAt?.(p) ?? null } catch { return null } }
   // Sand or gravel with more of it on top: the next one falls into the hole,
   // and that looks the same as a block put back. Never called protected.
@@ -196,6 +200,14 @@ export async function putBackByServer(bot, pos, blockName, brokeAt, signal, { wa
     await new Promise((r) => setTimeout(r, 50))
   }
   return at(pos)?.name === blockName
+}
+
+/** Sand or gravel with the same block resting on it: breaking it lets the next one fall in. */
+export function sameFallingAbove(bot, block) {
+  try {
+    if (!block?.name || !FALLS.test(block.name)) return false
+    return bot.blockAt?.(block.position.offset(0, 1, 0))?.name === block.name
+  } catch { return false }
 }
 
 export function protectedText(blockName, x, y, z) {
@@ -358,6 +370,7 @@ export async function digAction(args, bot, config) {
   let pickupNote = ''
 
   const fallsOnHer = fallingOnto(bot, block.position)
+  const sameAbove = sameFallingAbove(bot, block)
   bot._seiDigActive = (bot._seiDigActive ?? 0) + 1
   let digReleased = false
   const releaseDig = () => {
@@ -392,7 +405,7 @@ export async function digAction(args, bot, config) {
       // stands in it, and walking after it meant pathing into a 1x1 hole
       // with the player at the bottom.
       if (config?.noDropWalk === true) {
-        if (await putBackByServer(bot, block.position, blockName, brokeAt, signal)) return protectedText(blockName, bx, by, bz)
+        if (await putBackByServer(bot, block.position, blockName, brokeAt, signal, { sameAbove })) return protectedText(blockName, bx, by, bz)
         return `dug ${blockName}${harvest ? '' : harvestNote(blockName)}`
       }
       // 261207 (quality pass 77): an item in water floats up instead of
@@ -423,7 +436,7 @@ export async function digAction(args, bot, config) {
         const r = await goTo(bot, dropPos.x, ly, dropPos.z, 1, PICKUP_TIMEOUT_MS, signal, dropWalkOpts(blockName))
         if (r !== 'reached') pickupNote += ' (pickup walk did not reach)'
       } catch {}
-      if (await putBackByServer(bot, block.position, blockName, brokeAt, signal)) return protectedText(blockName, bx, by, bz)
+      if (await putBackByServer(bot, block.position, blockName, brokeAt, signal, { sameAbove })) return protectedText(blockName, bx, by, bz)
       return `dug ${blockName}${pickupNote}${harvest ? '' : harvestNote(blockName)}`
     })
     .catch((err) => {
