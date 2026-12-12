@@ -24,6 +24,18 @@ export const STARVING_FOOD = 6
 export const FIGHT_EAT_HEALTH = 10
 export const IN_COMBAT_MS = 5000
 export const EAT_FAIL_BACKOFF_MS = 10000
+// What the automatic eating never picks. The first five make her sick, and
+// raw chicken can. 261212 (deep sweep): the plugin picks by saturation, and
+// the two golden apples top that list, so at 17/20 food she ate the player's
+// golden apples and an enchanted golden apple and left 8 bread untouched.
+// Those are kept for a fight (consumeItem still eats them when the model
+// asks). Chorus fruit teleports whoever eats it, and suspicious stew can
+// carry poison or blindness. Our list replaces the plugin's own, which had
+// chorus fruit on it.
+export const AUTO_EAT_BANNED = [
+  'rotten_flesh', 'spider_eye', 'pufferfish', 'poisonous_potato', 'chicken',
+  'golden_apple', 'enchanted_golden_apple', 'chorus_fruit', 'suspicious_stew',
+]
 
 /** Fighting right now: a deliberate target, or a hit taken or swung recently. */
 export function inCombat(bot, now = Date.now()) {
@@ -63,7 +75,7 @@ export function startAutoEat(bot) {
     // ask. 17 = "missing one drumstick" — same threshold vanilla regen needs.
     minHunger: AUTO_EAT_MIN_HUNGER,
     minHealth: AUTO_EAT_MIN_HEALTH,
-    bannedFood: ['rotten_flesh', 'spider_eye', 'pufferfish', 'poisonous_potato', 'chicken'],
+    bannedFood: [...AUTO_EAT_BANNED],
   })
   // Replace the plugin's per-tick trigger before enableAuto binds it (it
   // registers `this.statusCheck`, so pause.js's disable/enable keep working).

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { shouldAutoEat, inCombat, noteCombat, STARVING_FOOD, IN_COMBAT_MS, FIGHT_EAT_HEALTH } from './autoEat.js'
+import { shouldAutoEat, inCombat, noteCombat, startAutoEat, AUTO_EAT_BANNED, STARVING_FOOD, IN_COMBAT_MS, FIGHT_EAT_HEALTH } from './autoEat.js'
 import { keepWeaponInHand } from './weaponSelect.js'
 
 describe('shouldAutoEat (261011)', () => {
@@ -60,5 +60,26 @@ describe('keepWeaponInHand (261011)', () => {
     const eating = bot('bread'); eating.autoEat = { isEating: true }
     expect(keepWeaponInHand(eating)).toBe(false)
     expect(keepWeaponInHand(bot('stone_sword'))).toBe(false)
+  })
+})
+
+describe('what the automatic eating never picks (261212)', () => {
+  it('leaves golden apples, chorus fruit and suspicious stew for the model to choose', () => {
+    for (const item of ['golden_apple', 'enchanted_golden_apple', 'chorus_fruit', 'suspicious_stew', 'rotten_flesh', 'pufferfish']) {
+      expect(AUTO_EAT_BANNED).toContain(item)
+    }
+    expect(AUTO_EAT_BANNED).not.toContain('bread')
+    expect(AUTO_EAT_BANNED).not.toContain('golden_carrot')
+  })
+
+  it('hands that list to the plugin', () => {
+    let opts = null
+    const b = {
+      loadPlugin: () => {},
+      on: () => {},
+      autoEat: { setOpts: (o) => { opts = o }, enableAuto: () => {}, isEating: false },
+    }
+    try { startAutoEat(b) } catch { /* the plugin's later wiring is not under test */ }
+    expect(opts?.bannedFood).toEqual(AUTO_EAT_BANNED)
   })
 })
