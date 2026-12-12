@@ -247,14 +247,27 @@ export async function walkLegs(bot, target, signal, pauseMs = 1500) {
   return r
 }
 
+/**
+ * The /tp that only lands her next to a player standing on the ground. The
+ * server checks it as it runs (`execute if entity @s[nbt={OnGround:1b}]`):
+ * she cannot see a player out of view, and a player gliding with an elytra,
+ * flying in creative or falling dropped her mid-air (a fall that kills,
+ * retried every TP_RETRY_MS). A spectator is skipped too. Exported for tests.
+ */
+export function safeTeleportCommand(self, username) {
+  return `/execute as ${username} if entity @s[nbt={OnGround:1b},gamemode=!spectator] run tp ${self} @s`
+}
+
 /** /tp to the followed player (worlds that let her use commands). */
 async function teleportTo(bot, username, signal) {
   const from = bot.entity?.position?.clone?.()
   const dim = bot.game?.dimension ?? null
+  // gamemode 3 = spectator (from the tab list): nowhere to stand.
+  if (bot.players?.[username]?.gamemode === 3) return 'unsafe (spectator)'
   let moved = false
   const onMove = () => { moved = true }
   bot.once?.('forcedMove', onMove)
-  try { bot.chat(`/tp ${bot.username} ${username}`) } catch { return 'failed' }
+  try { bot.chat(safeTeleportCommand(bot.username, username)) } catch { return 'failed' }
   const end = Date.now() + 4000
   while (Date.now() < end && !signal.aborted && !moved) {
     if ((bot.game?.dimension ?? null) !== dim) { moved = true; break }
