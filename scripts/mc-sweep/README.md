@@ -105,7 +105,7 @@ inventory, held item, follow target), scripted turns (`order(say, calls)`,
 
 Longer chains of real tool calls around what a survival player does, each
 checked against the world afterwards: house-open-door, house-closed-door,
-house-goto-inside, house-door-full-bag, door-toggle-text, autoeat-valuables, hostile-roster,
+house-goto-inside, house-door-full-bag, house-no-shortcut, gate-stacked, door-toggle-text, autoeat-valuables, hostile-roster,
 bed-nether, protected-dig-place, tool-breaks, mine-lava, mine-gravel, dig-gravel-stack,
 build-player-in-spot, chest-edge, smelt-chain, first-night, craft-matrix,
 minecart-follow, village-pets, chat-limits, farm-crops, pen-gate,

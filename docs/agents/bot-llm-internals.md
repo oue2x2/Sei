@@ -994,7 +994,11 @@ built for the loop itself.
   doorway she stopped in, and treats a door that stays shut after 3 uses as a
   wall for a minute; iron doors stay walls. `canOpenDoors` stays OFF:
   mineflayer-pathfinder 2.4.5's own door step throws on the next tick
-  whenever she carries a scaffold block). Riding players: `behaviors/riders.js`
+  whenever she carries a scaffold block. A doorway adds a small path cost so
+  walks go round a house instead of through it; a shut gate at head height
+  is a wall). `behaviors/ladderDescent.js` lets go of forward while a route
+  goes down the ladder she is on (the pathfinder's held forward made her
+  climb back up). Riding players: `behaviors/riders.js`
   moves a rider's entity with its minecart, boat or horse (the server stops
   sending the rider's own position). Gather by name leaves young crops, logs
   that are part of a build, and whole built block types alone
